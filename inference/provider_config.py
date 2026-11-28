@@ -44,6 +44,7 @@ _PROVIDER_KEYS = frozenset(
         "circuit_recovery_seconds",
         "timeout_seconds",
         "connect_timeout_seconds",
+        "required",
     }
 )
 _MODEL_KEYS = frozenset({"provider", "upstream_model", "capabilities", "fallback"})
@@ -66,6 +67,7 @@ class ProviderConfig:
     circuit_recovery_seconds: float | None = None
     timeout_seconds: float | None = None
     connect_timeout_seconds: float | None = None
+    required: bool = True
 
 
 @dataclass(frozen=True)
@@ -236,6 +238,7 @@ def _parse_provider(name: str, raw: Any, source: str | None) -> ProviderConfig:
             f"providers.{name}.connect_timeout_seconds",
             source,
         ),
+        required = data.get("required") is not None and str(data.get("required")).lower() in {"true", "1", "yes"} or data.get("required") is None,
     )
 
 
@@ -314,6 +317,15 @@ def _validate_fallbacks(models: Mapping[str, ModelRoute], source: str | None) ->
                 )
             if target == route.id:
                 raise _error(source, f"models.{route.id}.fallback cannot reference itself")
+            # Chat fallbacks must support the chat capability
+            if route.capabilities != ("chat", "streaming") and "chat" not in route.fallback:
+                # Check if the fallback target itself supports chat
+                target_route = models.get(target)
+                if target_route is None or "chat" not in (target_route.capabilities or ()):
+                    raise _error(
+                        source,
+                        f"models.{route.id}.fallback '{target}' must support the chat capability",
+                    )
 
     visiting: set[str] = set()
     visited: set[str] = set()

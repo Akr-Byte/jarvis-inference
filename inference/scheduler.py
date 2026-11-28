@@ -1261,16 +1261,21 @@ class Scheduler:
             return_exceptions=True,
         )
         unhealthy: list[str] = []
+        optional_unhealthy: list[str] = []
         for runtime, result in zip(runtimes, health, strict=True):
             healthy = result is True
             PROVIDER_HEALTH.labels(provider=runtime.name).set(1 if healthy else 0)
             if not healthy:
-                unhealthy.append(runtime.name)
+                if runtime.required:
+                    unhealthy.append(runtime.name)
+                else:
+                    optional_unhealthy.append(runtime.name)
         if unhealthy:
             return {
                 "ready": False,
                 "reason": "provider_unhealthy",
                 "unhealthy_providers": unhealthy,
+                "optional_unhealthy_providers": optional_unhealthy,
                 "providers": self.providers_status(),
             }
         missing: list[str] = []

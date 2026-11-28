@@ -55,6 +55,7 @@ class ProviderRuntime:
     last_health: bool | None = None
     last_health_at: float | None = None
     models: list[str] = field(default_factory=list)
+    required: bool = True
 
     @property
     def name(self) -> str:
@@ -111,6 +112,7 @@ class ProviderRegistry:
                     timeout_seconds=timeout,
                     max_connections=connections,
                     api_key=api_key,
+                    connect_timeout_seconds=config.connect_timeout_seconds,
                 )
             elif config.type == "llamacpp":
                 backend = LlamaCppBackend(
@@ -118,6 +120,7 @@ class ProviderRegistry:
                     timeout_seconds=timeout,
                     max_connections=connections,
                     api_key=api_key,
+                    connect_timeout_seconds=config.connect_timeout_seconds,
                 )
             else:
                 backend = OpenAICompatibleBackend(
@@ -137,6 +140,7 @@ class ProviderRegistry:
                 if config.max_concurrency is not None
                 else None
             )
+            required = config.required
             models = sorted(
                 route.id for route in self.routes.values() if route.provider == config.name
             )
@@ -147,6 +151,7 @@ class ProviderRegistry:
                 semaphore=semaphore,
                 cache_key=f"provider:{config.name}",
                 models=models,
+                required=required,
             )
 
     def provider(self, name: str) -> ProviderRuntime | None:

@@ -23,7 +23,7 @@ from inference.model_registry import model_details, registry_status
 from inference.models import model_manager
 from inference.resources import status as resource_status
 from inference.scheduler import StreamLease, scheduler
-from inference.schemas import ChatCompletionRequest, EmbeddingRequest, ModelInfo
+from inference.schemas import ChatCompletionRequest, EmbeddingRequest
 
 router = APIRouter()
 
@@ -172,10 +172,42 @@ async def embeddings(
 @router.get("/v1/models", response_model=dict)
 async def models(authorization: str | None = Header(default=None)) -> dict[str, object]:
     _auth(_bearer(authorization))
-    return {
-        "object": "list",
-        "data": [ModelInfo(id=model).model_dump() for model in settings.models],
-    }
+    routes = settings.model_routes
+    data: list[dict[str, object]] = []
+    if routes:
+        for model_id, route in routes.items():
+            data.append(
+                {
+                    "id": model_id,
+                    "object": "model",
+                    "owned_by": "jarvis-inference",
+                    "capabilities": list(route.capabilities),
+                    "provider": route.provider,
+                }
+            )
+        # Also include embedding-only models that are not chat models
+        for model_id, route in routes.items():
+            if route.supports("embeddings") and model_id not in {m["id"] for m in data}:
+                data.append(
+                    {
+                        "id": model_id,
+                        "object": "model",
+                        "owned_by": "jarvis-inference",
+                        "capabilities": list(route.capabilities),
+                        "provider": route.provider,
+                    }
+                )
+    else:
+        for model in settings.models:
+            data.append(
+                {
+                    "id": model,
+                    "object": "model",
+                    "owned_by": "jarvis-inference",
+                    "capabilities": ["chat", "streaming"],
+                }
+            )
+    return {"object": "list", "data": data}
 
 
 @router.get("/v1/capabilities", response_model=dict)

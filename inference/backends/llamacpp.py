@@ -21,6 +21,7 @@ class LlamaCppBackend:
         timeout_seconds: float | None = None,
         max_connections: int | None = None,
         api_key: str | None = None,
+        connect_timeout_seconds: float | None = None,
     ) -> None:
         self._token_count_route_supported: bool | None = None
         # Preserve dynamic legacy settings lookups when no explicit URL was
@@ -28,9 +29,10 @@ class LlamaCppBackend:
         self._explicit_base_url = base_url.rstrip("/") if base_url else None
         timeout_value = timeout_seconds or settings.backend_http_timeout_seconds
         concurrency = max_connections or settings.max_concurrent_requests
+        connect = connect_timeout_seconds or min(10.0, timeout_value)
         timeout = httpx.Timeout(
             timeout_value,
-            connect=min(10.0, timeout_value),
+            connect=connect,
         )
         limits = httpx.Limits(
             # Permit one connection per llama.cpp slot plus a short-headroom

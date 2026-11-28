@@ -257,7 +257,7 @@ def test_capabilities_reflect_configured_routes(tmp_path, monkeypatch) -> None:
 
     models = client.get("/v1/models")
     assert models.status_code == 200
-    assert [item["id"] for item in models.json()["data"]] == ["chat-a", "chat-b"]
+    assert [item["id"] for item in models.json()["data"]] == ["chat-a", "chat-b", "embed-a"]
 
     providers = client.get("/v1/providers")
     assert providers.status_code == 200
