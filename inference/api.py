@@ -19,6 +19,7 @@ from jarvis_core import (
     safe_request_id,
 )
 from jarvis_core.error_envelope import ErrorEnvelope
+
 try:
     from jarvis_core.protocol import (
         CORRELATION_ID_HEADER,
@@ -64,7 +65,9 @@ UNSUPPORTED_CHAT_PARAMS = frozenset(
 )
 
 
-def _error_headers(request_id: str, exc: InferenceError | None = None, correlation_id: str | None = None) -> dict[str, str]:
+def _error_headers(
+    request_id: str, exc: InferenceError | None = None, correlation_id: str | None = None
+) -> dict[str, str]:
     headers = {REQUEST_ID_HEADER: request_id}
     if correlation_id:
         headers[CORRELATION_ID_HEADER] = correlation_id
@@ -75,7 +78,9 @@ def _error_headers(request_id: str, exc: InferenceError | None = None, correlati
     return headers
 
 
-def _error_response(exc: InferenceError, request_id: str, correlation_id: str | None = None) -> JSONResponse:
+def _error_response(
+    exc: InferenceError, request_id: str, correlation_id: str | None = None
+) -> JSONResponse:
     """OpenAI-compatible `{"error": {...}}` envelope (GW-7)."""
     envelope = ErrorEnvelope(
         code=exc.code,
@@ -202,7 +207,9 @@ async def embeddings(
 
 
 @router.get("/v1/models", response_model=dict)
-async def models(request: Request, authorization: str | None = Header(default=None)) -> JSONResponse:
+async def models(
+    request: Request, authorization: str | None = Header(default=None)
+) -> JSONResponse:
     _auth(_bearer(authorization))
     _check_protocol_header(request)
     request_id = _request_id(request)
