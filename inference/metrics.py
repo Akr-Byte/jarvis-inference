@@ -59,6 +59,46 @@ CIRCUIT_STATE = Gauge(
     "Whether the backend circuit is open (1) or closed.",
     ["backend"],
 )
+PROVIDER_REQUESTS = Counter(
+    "inference_provider_requests_total",
+    "Requests routed to an inference provider.",
+    ["provider", "model", "status"],
+)
+PROVIDER_LATENCY = Histogram(
+    "inference_provider_request_duration_seconds",
+    "Provider request duration.",
+    ["provider", "model"],
+)
+PROVIDER_ERRORS = Counter(
+    "inference_provider_errors_total",
+    "Provider failures by stable error code.",
+    ["provider", "code"],
+)
+PROVIDER_CIRCUIT = Gauge(
+    "inference_provider_circuit_open",
+    "Whether a provider circuit is open (1) or closed.",
+    ["provider"],
+)
+PROVIDER_HEALTH = Gauge(
+    "inference_provider_healthy",
+    "Last observed provider health (1 healthy, 0 unhealthy).",
+    ["provider"],
+)
+PROVIDER_ACTIVE = Gauge(
+    "inference_provider_active_requests",
+    "Currently executing requests per provider.",
+    ["provider"],
+)
+PROVIDER_CONCURRENCY_LIMIT = Gauge(
+    "inference_provider_concurrency_limit",
+    "Configured per-provider concurrency limit (0 means gateway-wide).",
+    ["provider"],
+)
+FALLBACKS = Counter(
+    "inference_fallbacks_total",
+    "Requests served by an explicitly configured fallback model.",
+    ["model", "fallback", "reason"],
+)
 ACTIVE_MODEL = Gauge("inference_active_model", "Whether the model is active.", ["model"])
 MODEL_WARM = Gauge("inference_model_warm", "Whether the model is currently warm.", ["model"])
 HOST_MEMORY_AVAILABLE = Gauge(

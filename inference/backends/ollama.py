@@ -13,28 +13,48 @@ from inference.models import supports_thinking
 
 class OllamaBackend:
     name = "ollama"
+    protocol = "ollama"
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        base_url: str | None = None,
+        *,
+        timeout_seconds: float | None = None,
+        max_connections: int | None = None,
+        api_key: str | None = None,
+    ) -> None:
+        # Keep the legacy environment lookup dynamic when no explicit URL was
+        # supplied: existing tests and operators change OLLAMA_URL at runtime.
+        self._explicit_base_url = base_url.rstrip("/") if base_url else None
+        timeout_value = timeout_seconds or settings.backend_http_timeout_seconds
+        concurrency = max_connections or settings.max_concurrent_requests
         timeout = httpx.Timeout(
-            settings.backend_http_timeout_seconds,
-            connect=min(10.0, settings.backend_http_timeout_seconds),
+            timeout_value,
+            connect=min(10.0, timeout_value),
         )
         limits = httpx.Limits(
             # Permit one connection per backend slot plus a short-headroom
             # spare, so gateway-level concurrency is never serialized inside
             # the HTTP pool.
-            max_connections=max(4, settings.max_concurrent_requests + 2),
-            max_keepalive_connections=max(2, settings.max_concurrent_requests),
+            max_connections=max(4, concurrency + 2),
+            max_keepalive_connections=max(2, concurrency),
             keepalive_expiry=30.0,
         )
-        self._client = httpx.AsyncClient(timeout=timeout, limits=limits, trust_env=False)
+        headers = {"Authorization": f"Bearer {api_key}"} if api_key else None
+        self._client = httpx.AsyncClient(
+            timeout=timeout, limits=limits, trust_env=False, headers=headers
+        )
+
+    @property
+    def base_url(self) -> str:
+        return getattr(self, "_explicit_base_url", None) or settings.ollama_url
 
     async def close(self) -> None:
         await self._client.aclose()
 
     async def health(self) -> bool:
         try:
-            response = await self._client.get(f"{settings.ollama_url}/api/tags", timeout=3)
+            response = await self._client.get(f"{self.base_url}/api/tags", timeout=3)
             response.raise_for_status()
             return True
         except httpx.HTTPError:
@@ -46,7 +66,7 @@ class OllamaBackend:
         return name[: -len(":latest")] if name.endswith(":latest") else name
 
     async def available_models(self) -> list[str]:
-        response = await self._client.get(f"{settings.ollama_url}/api/tags", timeout=3)
+        response = await self._client.get(f"{self.base_url}/api/tags", timeout=3)
         response.raise_for_status()
         return [
             self._canonical_model_name(str(item["name"]))
@@ -54,7 +74,7 @@ class OllamaBackend:
         ]
 
     async def loaded_models(self) -> list[str]:
-        response = await self._client.get(f"{settings.ollama_url}/api/ps", timeout=3)
+        response = await self._client.get(f"{self.base_url}/api/ps", timeout=3)
         response.raise_for_status()
         return [
             self._canonical_model_name(str(item["name"]))
@@ -69,7 +89,7 @@ class OllamaBackend:
             # instead of paying HTTP/setup overhead once per string, while
             # preserving response order for callers such as Qdrant upserts.
             response = await self._client.post(
-                f"{settings.ollama_url}/api/embed",
+                f"{self.base_url}/api/embed",
                 json={"model": model, "input": inputs},
             )
             response.raise_for_status()
@@ -102,7 +122,7 @@ class OllamaBackend:
     async def chat(self, model: str, payload: dict[str, Any]) -> dict[str, Any]:
         try:
             response = await self._client.post(
-                f"{settings.ollama_url}/api/chat",
+                f"{self.base_url}/api/chat",
                 json=self._body(model, payload, False),
             )
             response.raise_for_status()
@@ -124,7 +144,7 @@ class OllamaBackend:
         try:
             async with self._client.stream(
                 "POST",
-                f"{settings.ollama_url}/api/chat",
+                f"{self.base_url}/api/chat",
                 json=self._body(model, payload, True),
             ) as response:
                 response.raise_for_status()

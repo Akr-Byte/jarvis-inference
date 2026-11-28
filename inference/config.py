@@ -5,6 +5,8 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from inference.provider_config import ModelRoute, ProviderDocument, load_provider_document
+
 
 def _int(name: str, default: int) -> int:
     value = os.getenv(name, "").strip()
@@ -14,6 +16,11 @@ def _int(name: str, default: int) -> int:
 def _float(name: str, default: float) -> float:
     value = os.getenv(name, "").strip()
     return float(value) if value else default
+
+
+def _optional_path(name: str) -> Path | None:
+    value = os.getenv(name, "").strip()
+    return Path(value).expanduser() if value else None
 
 
 def _csv(name: str, default: str) -> tuple[str, ...]:
@@ -168,6 +175,9 @@ class Settings:
     # keeps the legacy derivation: LLAMACPP_URL / LLAMACPP_MANAGED selects
     # llama.cpp, anything else falls back to Ollama.
     backend: str = field(default_factory=lambda: os.getenv("INFERENCE_BACKEND", "").strip().lower())
+    providers_config_file: Path | None = field(
+        default_factory=lambda: _optional_path("INFERENCE_PROVIDERS_CONFIG")
+    )
     llamacpp_url: str = field(default_factory=lambda: os.getenv("LLAMACPP_URL", "").rstrip("/"))
     llamacpp_managed: bool = field(
         default_factory=lambda: (
@@ -344,7 +354,24 @@ class Settings:
         return entries
 
     @property
+    def provider_document(self) -> ProviderDocument | None:
+        """Parsed provider/model routing document, or None for legacy mode."""
+        return load_provider_document(self.providers_config_file)
+
+    @property
+    def model_routes(self) -> dict[str, ModelRoute]:
+        document = self.provider_document
+        return dict(document.models) if document is not None else {}
+
+    @property
     def models(self) -> tuple[str, ...]:
+        routes = self.model_routes
+        if routes:
+            return tuple(
+                model_id
+                for model_id, route in routes.items()
+                if route.supports("chat")
+            )
         fallback = ",".join(self.llamacpp_model_map) or self.llamacpp_alias
         if not fallback and self.llamacpp_model:
             fallback = _model_id_from_path(self.llamacpp_model)
@@ -352,17 +379,52 @@ class Settings:
         return _csv("MODEL_REGISTRY", fallback)
 
     @property
+    def embedding_models(self) -> tuple[str, ...]:
+        routes = self.model_routes
+        if routes:
+            return tuple(
+                model_id
+                for model_id, route in routes.items()
+                if route.supports("embeddings")
+            )
+        if (self.llamacpp_managed or self.llamacpp_url) and not self.llamacpp_embeddings:
+            return ()
+        return (self.embedding_model,)
+
+    @property
+    def default_embedding_model(self) -> str:
+        document = self.provider_document
+        if document is not None and document.models:
+            configured = document.default_embedding_model
+            if configured:
+                return configured
+        return self.embedding_model
+
+    @property
     def inference_models(self) -> tuple[str, ...]:
+        if self.model_routes:
+            ordered: list[str] = []
+            for model in (*self.models, *self.embedding_models):
+                if model not in ordered:
+                    ordered.append(model)
+            return tuple(ordered)
         if (self.llamacpp_managed or self.llamacpp_url) and not self.llamacpp_embeddings:
             return self.models
         return (*self.models, self.embedding_model)
 
     @property
     def ollama_models(self) -> tuple[str, ...]:
+        if self.model_routes:
+            return self.inference_models
         return _csv("OLLAMA_MODELS", ",".join(self.inference_models))
 
 
 settings = Settings()
+
+
+def validate_provider_config() -> None:
+    """Fail startup on an invalid or unreadable provider document."""
+    settings.provider_document
 
 
 def validate_security_config() -> None:

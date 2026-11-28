@@ -10,7 +10,7 @@ from fastapi.responses import JSONResponse
 from starlette.datastructures import Headers
 
 from inference.api import router
-from inference.config import settings, validate_security_config
+from inference.config import settings, validate_provider_config, validate_security_config
 from inference.llamacpp_runtime import runtime, validate_runtime_tuning
 from inference.scheduler import scheduler
 
@@ -80,6 +80,7 @@ class BodyLimitMiddleware:
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     validate_security_config()
+    validate_provider_config()
     validate_runtime_tuning()
     if settings.llamacpp_managed:
         await runtime.start()

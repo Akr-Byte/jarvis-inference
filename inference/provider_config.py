@@ -1,0 +1,431 @@
+"""Typed provider and model routing configuration.
+
+The gateway keeps its legacy environment-driven backend selection when no
+provider file is configured.  When ``INFERENCE_PROVIDERS_CONFIG`` points at a
+YAML document, that document becomes the source of truth for providers and
+model-to-provider routes.
+
+Only non-secret values live in the document.  Remote credentials are read from
+an environment variable or a mounted secret file at provider construction time.
+"""
+
+from __future__ import annotations
+
+import re
+import threading
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
+
+import yaml
+
+PROVIDER_TYPES = {
+    "ollama": "ollama",
+    "llamacpp": "llamacpp",
+    "llama.cpp": "llamacpp",
+    "openai": "openai_compatible",
+    "openai_compatible": "openai_compatible",
+    "openai-compatible": "openai_compatible",
+}
+CAPABILITIES = frozenset({"chat", "streaming", "embeddings"})
+_SAFE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$")
+_ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+_PROVIDER_KEYS = frozenset(
+    {
+        "type",
+        "base_url",
+        "api_key_env",
+        "api_key_file",
+        "max_concurrency",
+        "circuit_failure_threshold",
+        "circuit_recovery_seconds",
+        "timeout_seconds",
+        "connect_timeout_seconds",
+    }
+)
+_MODEL_KEYS = frozenset({"provider", "upstream_model", "capabilities", "fallback"})
+_TOP_LEVEL_KEYS = frozenset({"providers", "models", "embedding_model"})
+
+
+class ProviderConfigError(ValueError):
+    """Raised when provider/model routing configuration is invalid."""
+
+
+@dataclass(frozen=True)
+class ProviderConfig:
+    name: str
+    type: str
+    base_url: str = ""
+    api_key_env: str | None = None
+    api_key_file: str | None = None
+    max_concurrency: int | None = None
+    circuit_failure_threshold: int | None = None
+    circuit_recovery_seconds: float | None = None
+    timeout_seconds: float | None = None
+    connect_timeout_seconds: float | None = None
+
+
+@dataclass(frozen=True)
+class ModelRoute:
+    id: str
+    provider: str
+    upstream_model: str
+    capabilities: tuple[str, ...] = ("chat", "streaming")
+    fallback: tuple[str, ...] = ()
+
+    def supports(self, capability: str) -> bool:
+        return capability in self.capabilities
+
+
+@dataclass(frozen=True)
+class ProviderDocument:
+    providers: Mapping[str, ProviderConfig]
+    models: Mapping[str, ModelRoute]
+    embedding_model: str | None = None
+    source: str | None = None
+
+    @property
+    def chat_models(self) -> tuple[str, ...]:
+        return tuple(
+            model_id
+            for model_id, route in self.models.items()
+            if route.supports("chat")
+        )
+
+    @property
+    def embedding_models(self) -> tuple[str, ...]:
+        return tuple(
+            model_id
+            for model_id, route in self.models.items()
+            if route.supports("embeddings")
+        )
+
+    @property
+    def default_embedding_model(self) -> str | None:
+        if self.embedding_model:
+            return self.embedding_model
+        embedding = self.embedding_models
+        return embedding[0] if embedding else None
+
+
+def _error(source: str | None, message: str) -> ProviderConfigError:
+    prefix = f"{source}: " if source else ""
+    return ProviderConfigError(prefix + message)
+
+
+def _mapping(value: Any, label: str, source: str | None) -> dict[str, Any]:
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise _error(source, f"{label} must be a mapping")
+    result: dict[str, Any] = {}
+    for key, item in value.items():
+        if not isinstance(key, str):
+            raise _error(source, f"{label} keys must be strings")
+        result[key] = item
+    return result
+
+
+def _string(value: Any, label: str, source: str | None, *, required: bool = True) -> str:
+    if value is None:
+        if required:
+            raise _error(source, f"{label} is required")
+        return ""
+    if not isinstance(value, str) or not value.strip():
+        raise _error(source, f"{label} must be a non-empty string")
+    return value.strip()
+
+
+def _positive_int(value: Any, label: str, source: str | None) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise _error(source, f"{label} must be a positive integer")
+    return value
+
+
+def _positive_float(value: Any, label: str, source: str | None) -> float | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+        raise _error(source, f"{label} must be a positive number")
+    return float(value)
+
+
+def _validate_base_url(value: str, label: str, source: str | None) -> str:
+    parsed = urlsplit(value)
+    if parsed.scheme not in {"http", "https"}:
+        raise _error(source, f"{label} must use http or https")
+    if not parsed.hostname:
+        raise _error(source, f"{label} must include a host")
+    if parsed.username or parsed.password:
+        # Credentials must come from api_key_env/api_key_file, never a URL.
+        raise _error(source, f"{label} must not contain embedded credentials")
+    if parsed.query or parsed.fragment:
+        raise _error(source, f"{label} must not contain a query or fragment")
+    return value.rstrip("/")
+
+
+def _parse_provider(
+    name: str, raw: Any, source: str | None
+) -> ProviderConfig:
+    if not _SAFE_NAME.fullmatch(name):
+        raise _error(source, f"provider name '{name}' is not a safe identifier")
+    data = _mapping(raw, f"providers.{name}", source)
+    if "api_key" in data:
+        raise _error(
+            source,
+            f"providers.{name}.api_key is not allowed; use api_key_env or api_key_file",
+        )
+    unknown = sorted(set(data) - _PROVIDER_KEYS)
+    if unknown:
+        raise _error(
+            source,
+            f"providers.{name} has unsupported key(s): {', '.join(unknown)}",
+        )
+    raw_type = _string(data.get("type"), f"providers.{name}.type", source).lower()
+    provider_type = PROVIDER_TYPES.get(raw_type)
+    if provider_type is None:
+        raise _error(
+            source,
+            f"providers.{name}.type '{raw_type}' is not supported",
+        )
+    base_url = _string(
+        data.get("base_url"),
+        f"providers.{name}.base_url",
+        source,
+        required=provider_type == "openai_compatible",
+    )
+    if base_url:
+        base_url = _validate_base_url(base_url, f"providers.{name}.base_url", source)
+    api_key_env = data.get("api_key_env")
+    if api_key_env is not None:
+        api_key_env = _string(api_key_env, f"providers.{name}.api_key_env", source)
+        if not _ENV_NAME.fullmatch(api_key_env):
+            raise _error(
+                source,
+                f"providers.{name}.api_key_env must be an environment variable name",
+            )
+    api_key_file = data.get("api_key_file")
+    if api_key_file is not None:
+        api_key_file = _string(api_key_file, f"providers.{name}.api_key_file", source)
+    if api_key_env and api_key_file:
+        raise _error(
+            source,
+            f"providers.{name} must set only one of api_key_env or api_key_file",
+        )
+    return ProviderConfig(
+        name=name,
+        type=provider_type,
+        base_url=base_url,
+        api_key_env=api_key_env,
+        api_key_file=api_key_file,
+        max_concurrency=_positive_int(
+            data.get("max_concurrency"), f"providers.{name}.max_concurrency", source
+        ),
+        circuit_failure_threshold=_positive_int(
+            data.get("circuit_failure_threshold"),
+            f"providers.{name}.circuit_failure_threshold",
+            source,
+        ),
+        circuit_recovery_seconds=_positive_float(
+            data.get("circuit_recovery_seconds"),
+            f"providers.{name}.circuit_recovery_seconds",
+            source,
+        ),
+        timeout_seconds=_positive_float(
+            data.get("timeout_seconds"), f"providers.{name}.timeout_seconds", source
+        ),
+        connect_timeout_seconds=_positive_float(
+            data.get("connect_timeout_seconds"),
+            f"providers.{name}.connect_timeout_seconds",
+            source,
+        ),
+    )
+
+
+def _parse_capabilities(value: Any, label: str, source: str | None) -> tuple[str, ...]:
+    if value is None:
+        return ("chat", "streaming")
+    if not isinstance(value, list) or not value:
+        raise _error(source, f"{label} must be a non-empty list")
+    capabilities: list[str] = []
+    for item in value:
+        if not isinstance(item, str) or item not in CAPABILITIES:
+            raise _error(
+                source,
+                f"{label} entries must be one of: {', '.join(sorted(CAPABILITIES))}",
+            )
+        if item not in capabilities:
+            capabilities.append(item)
+    if "streaming" in capabilities and "chat" not in capabilities:
+        raise _error(source, f"{label} streaming requires chat")
+    return tuple(capabilities)
+
+
+def _parse_fallback(value: Any, label: str, source: str | None) -> tuple[str, ...]:
+    if value is None:
+        return ()
+    if isinstance(value, str):
+        items = [value]
+    elif isinstance(value, list):
+        items = value
+    else:
+        raise _error(source, f"{label} must be a model id or list of model ids")
+    result: list[str] = []
+    for item in items:
+        if not isinstance(item, str) or not item.strip():
+            raise _error(source, f"{label} entries must be model ids")
+        if item.strip() not in result:
+            result.append(item.strip())
+    return tuple(result)
+
+
+def _parse_model(model_id: str, raw: Any, source: str | None) -> ModelRoute:
+    if not _SAFE_NAME.fullmatch(model_id):
+        raise _error(source, f"model id '{model_id}' is not a safe identifier")
+    data = _mapping(raw, f"models.{model_id}", source)
+    unknown = sorted(set(data) - _MODEL_KEYS)
+    if unknown:
+        raise _error(
+            source,
+            f"models.{model_id} has unsupported key(s): {', '.join(unknown)}",
+        )
+    provider = _string(data.get("provider"), f"models.{model_id}.provider", source)
+    upstream = _string(
+        data.get("upstream_model"),
+        f"models.{model_id}.upstream_model",
+        source,
+        required=False,
+    )
+    return ModelRoute(
+        id=model_id,
+        provider=provider,
+        upstream_model=upstream or model_id,
+        capabilities=_parse_capabilities(
+            data.get("capabilities"), f"models.{model_id}.capabilities", source
+        ),
+        fallback=_parse_fallback(
+            data.get("fallback"), f"models.{model_id}.fallback", source
+        ),
+    )
+
+
+def _validate_fallbacks(models: Mapping[str, ModelRoute], source: str | None) -> None:
+    for route in models.values():
+        for target in route.fallback:
+            if target not in models:
+                raise _error(
+                    source,
+                    f"models.{route.id}.fallback references unknown model '{target}'",
+                )
+            if target == route.id:
+                raise _error(source, f"models.{route.id}.fallback cannot reference itself")
+
+    visiting: set[str] = set()
+    visited: set[str] = set()
+
+    def visit(model_id: str, path: list[str]) -> None:
+        if model_id in visited:
+            return
+        if model_id in visiting:
+            cycle = " -> ".join([*path, model_id])
+            raise _error(source, f"fallback cycle detected: {cycle}")
+        visiting.add(model_id)
+        for target in models[model_id].fallback:
+            visit(target, [*path, model_id])
+        visiting.remove(model_id)
+        visited.add(model_id)
+
+    for model_id in models:
+        visit(model_id, [])
+
+
+def parse_provider_document(raw: Any, *, source: str | None = None) -> ProviderDocument:
+    data = _mapping(raw, "document", source)
+    unknown = sorted(set(data) - _TOP_LEVEL_KEYS)
+    if unknown:
+        raise _error(source, f"unsupported top-level key(s): {', '.join(unknown)}")
+    providers_raw = _mapping(data.get("providers"), "providers", source)
+    models_raw = _mapping(data.get("models"), "models", source)
+    if not providers_raw:
+        raise _error(source, "providers must define at least one provider")
+    if not models_raw:
+        raise _error(source, "models must define at least one model route")
+    providers = {
+        name: _parse_provider(name, value, source)
+        for name, value in providers_raw.items()
+    }
+    models = {
+        model_id: _parse_model(model_id, value, source)
+        for model_id, value in models_raw.items()
+    }
+    for route in models.values():
+        if route.provider not in providers:
+            raise _error(
+                source,
+                f"models.{route.id}.provider '{route.provider}' is not defined",
+            )
+    _validate_fallbacks(models, source)
+
+    embedding_model = data.get("embedding_model")
+    if embedding_model is not None:
+        embedding_model = _string(embedding_model, "embedding_model", source)
+        route = models.get(embedding_model)
+        if route is None:
+            raise _error(
+                source,
+                f"embedding_model '{embedding_model}' is not defined in models",
+            )
+        if not route.supports("embeddings"):
+            raise _error(
+                source,
+                f"embedding_model '{embedding_model}' does not declare the embeddings capability",
+            )
+    return ProviderDocument(
+        providers=providers,
+        models=models,
+        embedding_model=embedding_model,
+        source=source,
+    )
+
+
+_cache_lock = threading.Lock()
+_cache: dict[Path, tuple[tuple[int, int], ProviderDocument]] = {}
+
+
+def load_provider_document(path: Path | None) -> ProviderDocument | None:
+    """Load and validate a provider document, caching by path mtime and size."""
+    if path is None:
+        return None
+    resolved = Path(path).expanduser()
+    try:
+        stat = resolved.stat()
+    except OSError as exc:
+        raise ProviderConfigError(
+            f"unable to read provider configuration '{resolved}': {exc}"
+        ) from exc
+    stamp = (stat.st_mtime_ns, stat.st_size)
+    with _cache_lock:
+        cached = _cache.get(resolved)
+        if cached is not None and cached[0] == stamp:
+            return cached[1]
+    try:
+        raw = yaml.safe_load(resolved.read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError) as exc:
+        raise ProviderConfigError(
+            f"unable to parse provider configuration '{resolved}': {exc}"
+        ) from exc
+    document = parse_provider_document(raw, source=str(resolved))
+    with _cache_lock:
+        _cache[resolved] = (stamp, document)
+    return document
+
+
+def clear_provider_cache() -> None:
+    """Test helper: drop parsed documents so a rewritten file is re-read."""
+    with _cache_lock:
+        _cache.clear()

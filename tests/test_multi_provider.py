@@ -1,0 +1,268 @@
+"""End-to-end routing tests across multiple configured providers."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from inference.config import settings
+from inference.errors import InferenceError
+from inference.main import app
+from inference.models import model_manager
+from inference.provider_config import clear_provider_cache
+from inference.provider_registry import ProviderRegistry
+from inference.scheduler import Scheduler
+
+CONFIG = """
+providers:
+  alpha:
+    type: ollama
+    base_url: http://alpha:11434
+    max_concurrency: 2
+    circuit_failure_threshold: 1
+  beta:
+    type: ollama
+    base_url: http://beta:11434
+    max_concurrency: 3
+    circuit_failure_threshold: 5
+models:
+  chat-a:
+    provider: alpha
+    upstream_model: upstream-a
+  chat-b:
+    provider: beta
+    upstream_model: upstream-b
+  embed-a:
+    provider: beta
+    upstream_model: upstream-embed
+    capabilities: [embeddings]
+"""
+
+
+class FakeProvider:
+    def __init__(self, name: str, models: list[str], protocol: str = "openai") -> None:
+        self.name = name
+        self.protocol = protocol
+        self.models = list(models)
+        self.healthy = True
+        self.failure: Exception | None = None
+        self.chat_calls: list[tuple[str, dict]] = []
+        self.stream_calls: list[str] = []
+        self.embedding_calls: list[tuple[str, list[str]]] = []
+
+    async def health(self) -> bool:
+        return self.healthy
+
+    async def available_models(self) -> list[str]:
+        return list(self.models)
+
+    async def loaded_models(self) -> list[str]:
+        return list(self.models)
+
+    async def close(self) -> None:
+        return None
+
+    def _raise_failure(self) -> None:
+        if self.failure is not None:
+            raise self.failure
+
+    async def chat(self, model: str, payload: dict) -> dict:
+        self.chat_calls.append((model, dict(payload)))
+        self._raise_failure()
+        return {
+            "model": model,
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"}}],
+            "usage": {"prompt_tokens": 2, "completion_tokens": 3},
+        }
+
+    async def stream(self, model: str, payload: dict):
+        self.stream_calls.append(model)
+        self._raise_failure()
+        yield json.dumps({"model": model, "choices": [{"delta": {"content": "he"}}]})
+        yield json.dumps(
+            {
+                "model": model,
+                "choices": [{"delta": {"content": "llo"}}],
+                "usage": {"prompt_tokens": 1, "completion_tokens": 2},
+            }
+        )
+        yield "[DONE]"
+
+    async def embeddings(self, model: str, inputs: list[str]) -> list[list[float]]:
+        self.embedding_calls.append((model, list(inputs)))
+        self._raise_failure()
+        return [[float(index), 0.5] for index, _ in enumerate(inputs)]
+
+
+@pytest.fixture(autouse=True)
+def _clear_provider_cache():
+    clear_provider_cache()
+    yield
+    clear_provider_cache()
+
+
+def _build(
+    tmp_path: Path, monkeypatch, config: str = CONFIG
+) -> tuple[Scheduler, FakeProvider, FakeProvider]:
+    clear_provider_cache()
+    path = tmp_path / "providers.yaml"
+    path.write_text(config, encoding="utf-8")
+    monkeypatch.setattr(settings, "providers_config_file", path)
+    registry = ProviderRegistry.from_settings(settings)
+    assert registry is not None
+    alpha = FakeProvider("alpha", ["upstream-a"])
+    beta = FakeProvider("beta", ["upstream-b", "upstream-embed"])
+    registry.providers["alpha"].backend = alpha
+    registry.providers["beta"].backend = beta
+    instance = Scheduler(registry=registry)
+    instance._semaphore = asyncio.Semaphore(8)
+    instance._queue = asyncio.Queue(maxsize=16)
+    model_manager._available.clear()
+    model_manager._loaded.clear()
+    model_manager._last_refresh = 0
+    model_manager._provider_states.clear()
+    return instance, alpha, beta
+
+
+@pytest.mark.asyncio
+async def test_chat_routes_each_model_to_its_provider(tmp_path, monkeypatch) -> None:
+    scheduler, alpha, beta = _build(tmp_path, monkeypatch)
+
+    first, second = await asyncio.gather(
+        scheduler.chat({"model": "chat-a", "messages": []}),
+        scheduler.chat({"model": "chat-b", "messages": []}),
+    )
+
+    assert first["model"] == "chat-a"
+    assert second["model"] == "chat-b"
+    assert [call[0] for call in alpha.chat_calls] == ["upstream-a"]
+    assert [call[0] for call in beta.chat_calls] == ["upstream-b"]
+
+
+@pytest.mark.asyncio
+async def test_stream_routes_to_provider_and_keeps_public_model(tmp_path, monkeypatch) -> None:
+    scheduler, alpha, _ = _build(tmp_path, monkeypatch)
+
+    lease = await scheduler.prepare_stream({"model": "chat-a", "messages": []})
+    assert lease.provider == "alpha"
+    assert lease.protocol == "openai"
+    stream = await scheduler.stream({"model": "chat-a"}, lease=lease)
+    lines = [line async for line in stream]
+
+    assert alpha.stream_calls == ["upstream-a"]
+    assert lines[-1] == "[DONE]"
+    assert json.loads(lines[0])["model"] == "upstream-a"
+
+
+@pytest.mark.asyncio
+async def test_embeddings_route_only_to_embedding_capable_model(tmp_path, monkeypatch) -> None:
+    scheduler, _, beta = _build(tmp_path, monkeypatch)
+
+    vectors = await scheduler.embeddings("embed-a", ["one", "two"])
+    assert vectors == [[0.0, 0.5], [1.0, 0.5]]
+    assert beta.embedding_calls == [("upstream-embed", ["one", "two"])]
+
+    with pytest.raises(InferenceError) as exc:
+        await scheduler.embeddings("chat-a", ["one"])
+    assert exc.value.code == "INVALID_EMBEDDING_MODEL"
+
+
+@pytest.mark.asyncio
+async def test_provider_failure_is_isolated(tmp_path, monkeypatch) -> None:
+    scheduler, alpha, beta = _build(tmp_path, monkeypatch)
+    alpha.failure = InferenceError(
+        "PROVIDER_UNAVAILABLE", "alpha down", True, 503, safe_to_retry=True
+    )
+
+    with pytest.raises(InferenceError) as exc:
+        await scheduler.chat({"model": "chat-a", "messages": []})
+    assert exc.value.code == "PROVIDER_UNAVAILABLE"
+    assert scheduler.registry is not None
+    assert scheduler.registry.providers["alpha"].circuit.status()["state"] == "open"
+    assert scheduler.registry.providers["beta"].circuit.status()["state"] == "closed"
+
+    result = await scheduler.chat({"model": "chat-b", "messages": []})
+    assert result["model"] == "chat-b"
+
+    # The open alpha circuit now rejects before reaching its backend.
+    with pytest.raises(InferenceError) as exc:
+        await scheduler.chat({"model": "chat-a", "messages": []})
+    assert exc.value.code == "CIRCUIT_OPEN"
+    assert len(alpha.chat_calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_fallback_only_replays_unambiguous_failures(tmp_path, monkeypatch) -> None:
+    config = CONFIG.replace(
+        "  chat-a:\n    provider: alpha\n    upstream_model: upstream-a\n",
+        "  chat-a:\n    provider: alpha\n    upstream_model: upstream-a\n"
+        "    fallback: [chat-b]\n",
+    )
+    scheduler, alpha, beta = _build(tmp_path, monkeypatch, config)
+    alpha.failure = InferenceError(
+        "PROVIDER_UNAVAILABLE", "alpha down", True, 503, safe_to_retry=True
+    )
+
+    result = await scheduler.chat({"model": "chat-a", "messages": []})
+    assert result["model"] == "chat-b"
+    assert [call[0] for call in beta.chat_calls] == ["upstream-b"]
+
+    # A timeout is ambiguous: the backend may already have generated tokens.
+    scheduler, alpha, beta = _build(tmp_path, monkeypatch, config)
+    alpha.failure = InferenceError("MODEL_TIMEOUT", "timed out", True, 504)
+    with pytest.raises(InferenceError) as exc:
+        await scheduler.chat({"model": "chat-a", "messages": []})
+    assert exc.value.code == "MODEL_TIMEOUT"
+    assert beta.chat_calls == []
+
+
+@pytest.mark.asyncio
+async def test_readiness_requires_all_configured_providers(tmp_path, monkeypatch) -> None:
+    scheduler, alpha, _ = _build(tmp_path, monkeypatch)
+
+    ready = await scheduler.readiness()
+    assert ready["ready"] is True
+    assert set(ready["providers"]) == {"alpha", "beta"}
+
+    alpha.healthy = False
+    not_ready = await scheduler.readiness()
+    assert not_ready["ready"] is False
+    assert not_ready["reason"] == "provider_unhealthy"
+    assert not_ready["unhealthy_providers"] == ["alpha"]
+
+
+def test_capabilities_reflect_configured_routes(tmp_path, monkeypatch) -> None:
+    scheduler, _, _ = _build(tmp_path, monkeypatch)
+    monkeypatch.setattr("inference.api.scheduler", scheduler)
+    client = TestClient(app)
+
+    capabilities = client.get("/v1/capabilities")
+    assert capabilities.status_code == 200
+    body = capabilities.json()
+    assert "provider_routing" in body["features"]
+    assert body["providers"] == ["alpha", "beta"]
+    assert {
+        "id": "embed-a",
+        "capabilities": ["embeddings"],
+        "provider": "beta",
+    } in body["models"]
+    assert {
+        "id": "chat-a",
+        "capabilities": ["chat", "streaming"],
+        "provider": "alpha",
+    } in body["models"]
+
+    models = client.get("/v1/models")
+    assert models.status_code == 200
+    assert [item["id"] for item in models.json()["data"]] == ["chat-a", "chat-b"]
+
+    providers = client.get("/v1/providers")
+    assert providers.status_code == 200
+    detail = providers.json()
+    assert detail["models"]["chat-a"]["provider"] == "alpha"
+    assert detail["models"]["chat-a"]["upstream_model"] == "upstream-a"
+    assert "api_key" not in json.dumps(detail)

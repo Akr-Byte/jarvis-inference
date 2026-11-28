@@ -11,40 +11,61 @@ from inference.errors import InferenceError
 
 class LlamaCppBackend:
     name = "llama.cpp"
+    protocol = "openai"
+    reuse_model_catalog = True
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        base_url: str | None = None,
+        *,
+        timeout_seconds: float | None = None,
+        max_connections: int | None = None,
+        api_key: str | None = None,
+    ) -> None:
         self._token_count_route_supported: bool | None = None
+        # Preserve dynamic legacy settings lookups when no explicit URL was
+        # supplied by the provider registry.
+        self._explicit_base_url = base_url.rstrip("/") if base_url else None
+        timeout_value = timeout_seconds or settings.backend_http_timeout_seconds
+        concurrency = max_connections or settings.max_concurrent_requests
         timeout = httpx.Timeout(
-            settings.backend_http_timeout_seconds,
-            connect=min(10.0, settings.backend_http_timeout_seconds),
+            timeout_value,
+            connect=min(10.0, timeout_value),
         )
         limits = httpx.Limits(
             # Permit one connection per llama.cpp slot plus a short-headroom
             # spare, so gateway-level concurrency is never serialized inside
             # the HTTP pool.
-            max_connections=max(4, settings.max_concurrent_requests + 2),
-            max_keepalive_connections=max(2, settings.max_concurrent_requests),
+            max_connections=max(4, concurrency + 2),
+            max_keepalive_connections=max(2, concurrency),
             keepalive_expiry=30.0,
         )
-        self._client = httpx.AsyncClient(timeout=timeout, limits=limits, trust_env=False)
+        headers = {"Authorization": f"Bearer {api_key}"} if api_key else None
+        self._client = httpx.AsyncClient(
+            timeout=timeout, limits=limits, trust_env=False, headers=headers
+        )
+
+    @property
+    def base_url(self) -> str:
+        return getattr(self, "_explicit_base_url", None) or settings.llamacpp_base_url
 
     async def close(self) -> None:
         await self._client.aclose()
 
     async def health(self) -> bool:
-        if not settings.llamacpp_base_url:
+        if not self.base_url:
             return False
         try:
-            response = await self._client.get(f"{settings.llamacpp_base_url}/health", timeout=3)
+            response = await self._client.get(f"{self.base_url}/health", timeout=3)
             return 200 <= response.status_code < 300
         except httpx.HTTPError:
             return False
 
     async def available_models(self) -> list[str]:
-        if not settings.llamacpp_base_url:
+        if not self.base_url:
             return []
         try:
-            response = await self._client.get(f"{settings.llamacpp_base_url}/v1/models", timeout=3)
+            response = await self._client.get(f"{self.base_url}/v1/models", timeout=3)
             response.raise_for_status()
         except httpx.HTTPError:
             # An unreachable backend must degrade to an empty catalog (the
@@ -60,7 +81,7 @@ class LlamaCppBackend:
 
     async def count_chat_tokens(self, model: str, payload: dict[str, Any]) -> int | None:
         """Ask llama-server to count its rendered chat prompt, when supported."""
-        if not settings.llamacpp_base_url:
+        if not self.base_url:
             return None
         if self._token_count_route_supported is False:
             return None
@@ -69,7 +90,7 @@ class LlamaCppBackend:
         body["model"] = model
         try:
             response = await self._client.post(
-                f"{settings.llamacpp_base_url}/v1/chat/completions/input_tokens",
+                f"{self.base_url}/v1/chat/completions/input_tokens",
                 json=body,
                 timeout=3,
             )
@@ -88,13 +109,13 @@ class LlamaCppBackend:
             return None
 
     async def embeddings(self, model: str, inputs: list[str]) -> list[list[float]]:
-        if not settings.llamacpp_base_url:
+        if not self.base_url:
             raise InferenceError(
                 "BACKEND_NOT_CONFIGURED", "llama.cpp is not configured", False, 503
             )
         try:
             response = await self._client.post(
-                f"{settings.llamacpp_base_url}/v1/embeddings",
+                f"{self.base_url}/v1/embeddings",
                 json={"model": model, "input": inputs},
             )
             response.raise_for_status()
@@ -116,7 +137,7 @@ class LlamaCppBackend:
             raise InferenceError("BACKEND_UNAVAILABLE", str(exc), True, 503) from exc
 
     async def chat(self, model: str, payload: dict[str, Any]) -> dict[str, Any]:
-        if not settings.llamacpp_base_url:
+        if not self.base_url:
             raise InferenceError(
                 "BACKEND_NOT_CONFIGURED", "llama.cpp is not configured", False, 503
             )
@@ -125,7 +146,7 @@ class LlamaCppBackend:
         body["model"] = model
         try:
             response = await self._client.post(
-                f"{settings.llamacpp_base_url}/v1/chat/completions", json=body
+                f"{self.base_url}/v1/chat/completions", json=body
             )
             response.raise_for_status()
         except httpx.TimeoutException as exc:
@@ -143,7 +164,7 @@ class LlamaCppBackend:
         return response.json()
 
     async def stream(self, model: str, payload: dict[str, Any]) -> AsyncIterator[str]:
-        if not settings.llamacpp_base_url:
+        if not self.base_url:
             raise InferenceError(
                 "BACKEND_NOT_CONFIGURED", "llama.cpp is not configured", False, 503
             )
@@ -159,7 +180,7 @@ class LlamaCppBackend:
         body["stream_options"] = stream_options
         try:
             async with self._client.stream(
-                "POST", f"{settings.llamacpp_base_url}/v1/chat/completions", json=body
+                "POST", f"{self.base_url}/v1/chat/completions", json=body
             ) as response:
                 response.raise_for_status()
                 async for line in response.aiter_lines():

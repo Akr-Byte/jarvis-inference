@@ -123,7 +123,7 @@ async def ready() -> dict[str, object]:
         readiness = {"ready": readiness}
     body = {
         "status": "ready" if readiness["ready"] else "not_ready",
-        "backend": scheduler.backend.name,
+        "backend": "multi-provider" if scheduler.registry is not None else scheduler.backend.name,
         "models": list(settings.models),
         **readiness,
     }
@@ -138,7 +138,7 @@ async def embeddings(
 ) -> JSONResponse:
     _auth(_bearer(authorization))
     request_id = _request_id(request)
-    model = payload.model or settings.embedding_model
+    model = payload.model or settings.default_embedding_model
     inputs = [payload.input] if isinstance(payload.input, str) else payload.input
     try:
         vectors = await scheduler.embeddings(model, inputs, request_id=request_id)
@@ -184,19 +184,37 @@ async def capabilities(
 ) -> dict[str, object]:
     """Advertise the inference protocol and model capabilities."""
     _auth(_bearer(authorization))
-    chat_models = list(settings.models)
-    models = []
-    for model in chat_models:
-        models.append({"id": model, "capabilities": ["chat", "streaming"]})
-    embeddings_enabled = scheduler.backend.name == "ollama" or (
-        settings.llamacpp_embeddings
-        and (not settings.llamacpp_managed or runtime.capabilities()["embeddings"] is True)
-    )
-    if embeddings_enabled:
-        models.append({"id": settings.embedding_model, "capabilities": ["embeddings"]})
+    routes = settings.model_routes
+    models: list[dict[str, object]] = []
+    if routes:
+        for model_id, route in routes.items():
+            models.append(
+                {
+                    "id": model_id,
+                    "capabilities": list(route.capabilities),
+                    "provider": route.provider,
+                }
+            )
+        embeddings_enabled = bool(settings.embedding_models)
+    else:
+        for model in settings.models:
+            models.append({"id": model, "capabilities": ["chat", "streaming"]})
+        embeddings_enabled = scheduler.backend.name == "ollama" or (
+            settings.llamacpp_embeddings
+            and (not settings.llamacpp_managed or runtime.capabilities()["embeddings"] is True)
+        )
+        if embeddings_enabled:
+            models.append(
+                {
+                    "id": settings.default_embedding_model,
+                    "capabilities": ["embeddings"],
+                }
+            )
     features = ["chat", "streaming", "model_catalog", "request_ids"]
     if embeddings_enabled:
         features.append("embeddings")
+    if routes:
+        features.append("provider_routing")
     return {
         "protocol": {"current": 1, "min_client": 1, "max_client": 1},
         "service": "jarvis-inference",
@@ -206,6 +224,7 @@ async def capabilities(
             "(only tool_choice=none is applied, by stripping the tools)"
         ],
         "models": models,
+        "providers": sorted(scheduler.providers_status()),
         "limits": {
             "max_concurrent_requests": settings.max_concurrent_requests,
             "max_queue_size": settings.max_queue_size,
@@ -213,6 +232,26 @@ async def capabilities(
             "chat_timeout_seconds": settings.chat_timeout_seconds,
             "stream_timeout_seconds": settings.stream_timeout_seconds,
             "embedding_timeout_seconds": settings.embedding_timeout_seconds,
+        },
+    }
+
+
+@router.get("/v1/providers")
+async def providers(
+    authorization: str | None = Header(default=None),
+) -> dict[str, object]:
+    """Authenticated provider health, circuit and routing status."""
+    _auth(_bearer(authorization))
+    return {
+        "providers": scheduler.providers_status(),
+        "models": {
+            model_id: {
+                "provider": route.provider,
+                "upstream_model": route.upstream_model,
+                "capabilities": list(route.capabilities),
+                "fallback": list(route.fallback),
+            }
+            for model_id, route in settings.model_routes.items()
         },
     }
 
@@ -227,13 +266,18 @@ async def inference_status(
         "engine_runtime": runtime.status(),
         "model_registry": registry_status(),
         "resources": resource_status(),
+        "providers": scheduler.providers_status(),
     }
 
 
 @router.get("/v1/runtime/status")
 async def runtime_status(authorization: str | None = Header(default=None)) -> dict[str, object]:
     _auth(_bearer(authorization))
-    return {"runtime": runtime.status(), "scheduler": scheduler.status()}
+    return {
+        "runtime": runtime.status(),
+        "scheduler": scheduler.status(),
+        "providers": scheduler.providers_status(),
+    }
 
 
 @router.get("/v1/runtime/capabilities")
@@ -469,7 +513,8 @@ async def _stream(
 ) -> AsyncIterator[str]:
     model = str(body["model"])
     model_manager.validate_chat(model)
-    backend = scheduler.backend
+    backend = lease.backend or scheduler.backend
+    protocol = lease.protocol or ("ollama" if backend.name == "ollama" else "openai")
     openai_done_sent = False
     # OpenAI streaming semantics (GW-4a): when the client asks for usage via
     # stream_options.include_usage, the usage object ships in a final
@@ -479,7 +524,7 @@ async def _stream(
     try:
         stream = await scheduler.stream(body, request_id=request_id, lease=lease)
         async for line in stream:
-            if backend.name == "ollama":
+            if protocol == "ollama":
                 # The scheduler already decoded this line for metering. Reuse
                 # that event instead of parsing every token twice.
                 data = getattr(line, "event", None)
@@ -571,26 +616,31 @@ async def _stream(
                     }
                     yield f"data: {json.dumps(usage_chunk)}\n\n"
             else:
-                # llama.cpp streams OpenAI-format chunks verbatim, including
-                # its own terminal `data: [DONE]` sentinel; only append the
-                # gateway sentinel when the backend did not send one (GW-21).
+                # OpenAI-format providers stream chunks, including their own
+                # terminal `data: [DONE]` sentinel; only append the gateway
+                # sentinel when the backend did not send one (GW-21).
                 stripped = line.strip()
                 if stripped == "[DONE]":
                     openai_done_sent = True
                     yield f"data: {line}\n\n"
                     continue
+                event = getattr(line, "event", None)
+                if not isinstance(event, dict):
+                    try:
+                        event = json.loads(stripped)
+                    except (TypeError, ValueError):
+                        event = None
+                if isinstance(event, dict) and event.get("model") not in {None, model}:
+                    # Never leak an upstream provider alias back to clients.
+                    event = dict(event)
+                    event["model"] = model
+                    line = json.dumps(event)
+                    stripped = line
                 if not include_usage and '"usage"' in stripped:
                     # The backend is always asked for a usage chunk so the
-                    # gateway can meter tokens (see LlamaCppBackend.stream).
-                    # Clients that did not set stream_options.include_usage
-                    # must not receive the usage-only chunk (OpenAI contract).
-                    # The scheduler's decoded event is reused when available.
-                    event = getattr(line, "event", None)
-                    if not isinstance(event, dict):
-                        try:
-                            event = json.loads(stripped)
-                        except (TypeError, ValueError):
-                            event = None
+                    # gateway can meter tokens. Clients that did not set
+                    # stream_options.include_usage must not receive the
+                    # usage-only chunk (OpenAI contract).
                     if isinstance(event, dict) and event.get("usage") and not event.get("choices"):
                         continue
                 yield f"data: {line}\n\n"
