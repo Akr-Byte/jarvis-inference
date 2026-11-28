@@ -9,12 +9,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /app
 
 # The pinned base image predates CVE-2026-85091; install the patched zlib1g build.
-# git is required only for the temporary Core protocol-v1 git dependency pin.
 COPY requirements.txt ./
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends curl zlib1g ca-certificates git \
+    && apt-get install -y --no-install-recommends curl zlib1g ca-certificates \
     && pip install --no-cache-dir -r requirements.txt \
-    && apt-get purge -y --auto-remove git \
     && rm -rf /var/lib/apt/lists/* \
              /usr/local/lib/python3.15/site-packages/pip \
              /usr/local/lib/python3.15/site-packages/pip-*.dist-info \
