@@ -2,6 +2,10 @@ import re
 import subprocess
 from pathlib import Path
 
+import yaml
+
+from inference.provider_config import parse_provider_document
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -62,6 +66,32 @@ def test_model_directory_can_point_at_host_home() -> None:
     installer = (ROOT / "scripts" / "install.sh").read_text(encoding="utf-8")
     assert "MODEL_DIRECTORY" in installer
     assert "$HOME" in installer, "installer must expand ~ to the host home directory"
+
+
+def test_example_provider_document_is_valid_and_opt_in() -> None:
+    raw = yaml.safe_load((ROOT / "config" / "providers.example.yaml").read_text())
+    document = parse_provider_document(raw, source="providers.example.yaml")
+
+    assert document.providers["local"].required is True
+    assert document.providers["remote"].required is False
+    assert document.providers["remote"].connect_timeout_seconds == 30
+    assert document.models["remote-chat"].fallback == ("local-chat",)
+    assert document.default_embedding_model == "text-embedding-3-small"
+
+    env_example = (ROOT / ".env.example").read_text(encoding="utf-8")
+    assert "# INFERENCE_PROVIDERS_CONFIG=/etc/jarvis/providers.yaml" in env_example
+    assert "\nINFERENCE_PROVIDERS_CONFIG=" not in env_example
+
+
+def test_provider_compose_override_mounts_read_only_config() -> None:
+    compose = yaml.safe_load((ROOT / "docker-compose.providers.yml").read_text())
+    gateway = compose["services"]["jarvis-inference"]
+
+    assert gateway["environment"]["INFERENCE_PROVIDERS_CONFIG"] == ("/etc/jarvis/providers.yaml")
+    assert any(mount.endswith(":/etc/jarvis/providers.yaml:ro") for mount in gateway["volumes"])
+    assert (ROOT / "scripts" / "test_provider_container.sh").is_file()
+    ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    assert "scripts/test_provider_container.sh" in ci
 
 
 def test_remote_gateway_configuration_is_documented() -> None:

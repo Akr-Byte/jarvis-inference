@@ -6,6 +6,7 @@ from typing import Any
 
 import httpx
 
+from inference.backends.openai_compatible import redact_secrets
 from inference.config import settings
 from inference.errors import InferenceError
 from inference.models import supports_thinking
@@ -42,10 +43,14 @@ class OllamaBackend:
             max_keepalive_connections=max(2, concurrency),
             keepalive_expiry=30.0,
         )
-        headers = {"Authorization": f"Bearer {api_key}"} if api_key else None
+        self._api_key = api_key or ""
+        headers = {"Authorization": f"Bearer {self._api_key}"} if self._api_key else None
         self._client = httpx.AsyncClient(
             timeout=timeout, limits=limits, trust_env=False, headers=headers
         )
+
+    def _safe_text(self, text: str) -> str:
+        return redact_secrets(text[:500], [self._api_key])
 
     @property
     def base_url(self) -> str:
@@ -112,7 +117,7 @@ class OllamaBackend:
             retryable = exc.response.status_code >= 500
             raise InferenceError(
                 "BACKEND_ERROR",
-                f"Ollama returned HTTP {exc.response.status_code}: {exc.response.text[:500]}",
+                f"Ollama returned HTTP {exc.response.status_code}: {self._safe_text(exc.response.text)}",
                 retryable,
                 503 if retryable else 400,
             ) from exc
@@ -134,7 +139,7 @@ class OllamaBackend:
             retryable = exc.response.status_code >= 500
             raise InferenceError(
                 "BACKEND_ERROR",
-                f"Ollama returned HTTP {exc.response.status_code}: {exc.response.text[:500]}",
+                f"Ollama returned HTTP {exc.response.status_code}: {self._safe_text(exc.response.text)}",
                 retryable,
                 503 if retryable else 400,
             ) from exc
@@ -159,7 +164,7 @@ class OllamaBackend:
             retryable = exc.response.status_code >= 500
             raise InferenceError(
                 "BACKEND_ERROR",
-                f"Ollama returned HTTP {exc.response.status_code}: {exc.response.text[:500]}",
+                f"Ollama returned HTTP {exc.response.status_code}: {self._safe_text(exc.response.text)}",
                 retryable,
                 503 if retryable else 400,
             ) from exc

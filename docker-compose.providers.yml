@@ -1,0 +1,17 @@
+# Multi-provider override for the default llama.cpp stack.
+#
+# Setup:
+#   cp config/providers.example.yaml config/providers.yaml
+#   export OPENAI_API_KEY=<your key>      # or put it in .env with chmod 600
+#   docker compose -f docker-compose.yml -f docker-compose.providers.yml up -d --build
+#
+# The host YAML is mounted read-only. The gateway never writes provider config.
+services:
+  jarvis-inference:
+    volumes:
+      - ${INFERENCE_PROVIDERS_CONFIG_HOST:-./config/providers.yaml}:/etc/jarvis/providers.yaml:ro
+    environment:
+      INFERENCE_PROVIDERS_CONFIG: /etc/jarvis/providers.yaml
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"

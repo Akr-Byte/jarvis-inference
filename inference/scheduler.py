@@ -380,10 +380,10 @@ class Scheduler:
         if self._registry is None:
             return self._legacy_route(model)
         route = self._registry.route(model)
-        if route is None:
+        if route is None or not route.supports("chat"):
             raise InferenceError(
                 "UNKNOWN_MODEL",
-                f"Unknown model '{model}'",
+                f"Unknown chat model '{model}'",
                 False,
                 400,
             )
@@ -689,7 +689,7 @@ class Scheduler:
             TOKENS_PER_SECOND.labels(model=model).observe(completion / generation)
 
     async def _prepare(self, model: str, *, chat: bool = True) -> bool:
-        route = self._resolve_model(model)
+        route = self._resolve_model(model) if chat else self._resolve_embedding(model)
         if chat:
             model_manager.validate_chat(model)
         else:
@@ -885,6 +885,12 @@ class Scheduler:
             return None
         for candidate in route.fallback:
             if candidate in attempted:
+                continue
+            target = self._registry.route(candidate) if self._registry else None
+            source = route.route
+            if target is None or (
+                source is not None and not target.supports_capabilities(source.capabilities)
+            ):
                 continue
             try:
                 return self._resolve_model(candidate)
@@ -1254,64 +1260,141 @@ class Scheduler:
         self._runtime_maintenance = False
 
     async def _registry_readiness(self) -> dict[str, Any]:
+        """Gate readiness on usable required routes, not on every provider.
+
+        Optional providers may be down or missing models without making the
+        gateway unready. A required provider's route remains usable when a
+        capability-compatible fallback is available, so a single remote
+        failure does not take down a gateway that can still serve the route.
+        """
         assert self._registry is not None
         runtimes = list(self._registry.providers.values())
-        health = await asyncio.gather(
+        health_results = await asyncio.gather(
             *(runtime.check_health() for runtime in runtimes),
             return_exceptions=True,
         )
-        unhealthy: list[str] = []
+        health_by_name: dict[str, bool] = {}
+        unhealthy_required: list[str] = []
         optional_unhealthy: list[str] = []
-        for runtime, result in zip(runtimes, health, strict=True):
+        for runtime, result in zip(runtimes, health_results, strict=True):
             healthy = result is True
+            health_by_name[runtime.name] = healthy
             PROVIDER_HEALTH.labels(provider=runtime.name).set(1 if healthy else 0)
             if not healthy:
                 if runtime.required:
-                    unhealthy.append(runtime.name)
+                    unhealthy_required.append(runtime.name)
                 else:
                     optional_unhealthy.append(runtime.name)
-        if unhealthy:
-            return {
-                "ready": False,
-                "reason": "provider_unhealthy",
-                "unhealthy_providers": unhealthy,
-                "optional_unhealthy_providers": optional_unhealthy,
-                "providers": self.providers_status(),
-            }
-        missing: list[str] = []
+
+        refreshed: dict[str, bool] = {}
+        available_by_provider: dict[str, set[str]] = {}
         for runtime in runtimes:
-            if not await model_manager.refresh(runtime.backend, cache_key=runtime.cache_key):
-                return {
-                    "ready": False,
-                    "reason": "model_state_unavailable",
-                    "provider": runtime.name,
-                    "providers": self.providers_status(),
-                }
-            available = model_manager.available_models_for(runtime.cache_key)
-            for route in self._registry.routes.values():
-                if route.provider == runtime.name and route.upstream_model not in available:
-                    missing.append(route.id)
-        if missing:
-            return {
-                "ready": False,
-                "reason": "models_missing",
-                "missing_models": sorted(set(missing)),
-                "providers": self.providers_status(),
-            }
-        open_providers = [
+            try:
+                ok = await model_manager.refresh(runtime.backend, cache_key=runtime.cache_key)
+            except Exception:  # a broken catalog is unusable, not a crash
+                ok = False
+            refreshed[runtime.name] = ok
+            available_by_provider[runtime.name] = (
+                set(model_manager.available_models_for(runtime.cache_key)) if ok else set()
+            )
+        open_providers = {
             runtime.name for runtime in runtimes if runtime.circuit.status()["state"] == "open"
-        ]
-        if open_providers:
-            return {
-                "ready": False,
-                "reason": "circuit_open",
-                "providers": self.providers_status(),
+        }
+
+        def primary_usable(provider: str) -> bool:
+            return (
+                health_by_name.get(provider, False)
+                and refreshed.get(provider, False)
+                and provider not in open_providers
+            )
+
+        def route_usable(route: ModelRoute, seen: frozenset[str]) -> bool:
+            runtime = self._registry.provider(route.provider)
+            if runtime is None:
+                return False
+            if primary_usable(route.provider) and (
+                route.upstream_model in available_by_provider.get(route.provider, set())
+            ):
+                return True
+            for candidate in route.fallback:
+                if candidate in seen:
+                    continue
+                target = self._registry.route(candidate)
+                if target is None or not target.supports_capabilities(route.capabilities):
+                    continue
+                if route_usable(target, seen | {candidate}):
+                    return True
+            return False
+
+        unusable: list[dict[str, str]] = []
+        for route in self._registry.routes.values():
+            if route_usable(route, frozenset({route.id})):
+                continue
+            runtime = self._registry.provider(route.provider)
+            if runtime is None or not runtime.required:
+                continue
+            if not health_by_name.get(route.provider, False):
+                reason = "provider_unhealthy"
+            elif not refreshed.get(route.provider, False):
+                reason = "model_state_unavailable"
+            elif route.provider in open_providers:
+                reason = "circuit_open"
+            else:
+                reason = "models_missing"
+            unusable.append({"provider": route.provider, "model": route.id, "reason": reason})
+        # A required provider with no routes still has to be healthy itself.
+        for runtime in runtimes:
+            if not runtime.required or runtime.models:
+                continue
+            if not health_by_name.get(runtime.name, False):
+                unusable.append({"provider": runtime.name, "reason": "provider_unhealthy"})
+            elif runtime.name in open_providers:
+                unusable.append({"provider": runtime.name, "reason": "circuit_open"})
+
+        degraded = bool(unhealthy_required or optional_unhealthy)
+        degraded_models = sorted(
+            {
+                route.id
+                for route in self._registry.routes.values()
+                if not route_usable(route, frozenset({route.id}))
             }
-        return {
-            "ready": True,
-            "missing_models": [],
+        )
+        degraded = degraded or bool(degraded_models)
+        common: dict[str, Any] = {
+            "degraded": degraded,
+            "unhealthy_providers": unhealthy_required,
+            "optional_unhealthy_providers": optional_unhealthy,
+            "unavailable_models": degraded_models,
             "providers": self.providers_status(),
         }
+        if unusable:
+            priority = (
+                "provider_unhealthy",
+                "model_state_unavailable",
+                "circuit_open",
+                "models_missing",
+            )
+            reason = next(
+                item for item in priority if any(row["reason"] == item for row in unusable)
+            )
+            body: dict[str, Any] = {"ready": False, "reason": reason, **common}
+            body["unhealthy_providers"] = sorted(
+                {
+                    row["provider"]
+                    for row in unusable
+                    if row["reason"] == reason and "provider" in row
+                }
+            )
+            if reason == "models_missing":
+                body["missing_models"] = [row["model"] for row in unusable if "model" in row]
+            if reason == "model_state_unavailable":
+                body["provider"] = next(
+                    row["provider"]
+                    for row in unusable
+                    if row["reason"] == reason and "provider" in row
+                )
+            return body
+        return {"ready": True, "missing_models": [], **common}
 
     async def readiness(self) -> dict[str, Any]:
         if self._registry is not None:

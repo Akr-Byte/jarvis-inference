@@ -175,6 +175,7 @@ async def models(authorization: str | None = Header(default=None)) -> dict[str, 
     routes = settings.model_routes
     data: list[dict[str, object]] = []
     if routes:
+        # Include every configured route, including embedding-only models.
         for model_id, route in routes.items():
             data.append(
                 {
@@ -185,18 +186,6 @@ async def models(authorization: str | None = Header(default=None)) -> dict[str, 
                     "provider": route.provider,
                 }
             )
-        # Also include embedding-only models that are not chat models
-        for model_id, route in routes.items():
-            if route.supports("embeddings") and model_id not in {m["id"] for m in data}:
-                data.append(
-                    {
-                        "id": model_id,
-                        "object": "model",
-                        "owned_by": "jarvis-inference",
-                        "capabilities": list(route.capabilities),
-                        "provider": route.provider,
-                    }
-                )
     else:
         for model in settings.models:
             data.append(

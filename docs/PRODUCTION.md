@@ -42,6 +42,49 @@ llama-server image, starts both services, waits for readiness, and runs smoke ch
 `INFERENCE_API_KEY` before deploying; the service refuses startup without one unless the explicit
 development-only override is enabled.
 
+## Multi-provider deployment
+
+`scripts/install.sh` validates the legacy llama.cpp stack and does not apply to the provider
+override. For local llama.cpp plus a remote OpenAI-compatible provider:
+
+```bash
+cp .env.example .env
+cp config/providers.example.yaml config/providers.yaml
+chmod 600 .env config/providers.yaml
+# Set INFERENCE_API_KEY and OPENAI_API_KEY in .env, then edit model IDs in providers.yaml.
+docker compose -f docker-compose.yml -f docker-compose.providers.yml up -d --build
+```
+
+`docker-compose.providers.yml` mounts the host YAML read-only at
+`/etc/jarvis/providers.yaml`. The gateway fails closed if the configured file is missing or
+invalid. Keep secrets in `.env`, environment injection, or a read-only secret mount — never in the
+provider document.
+
+Readiness policy:
+
+- Required providers (`required: true`, the default) gate `/ready`. Optional providers are reported
+  as degraded in `optional_unhealthy_providers` / `unavailable_models` but do not produce a 503.
+- A required route is usable when its primary provider is healthy, its upstream model appears in
+  the provider catalog, its circuit is closed, or a capability-compatible fallback is usable.
+  Invalid fallbacks (for example chat to an embeddings-only model) are rejected at startup.
+- Only explicit pre-generation failures fall back. Timeouts, ambiguous generation errors, and
+  streams are never replayed to a fallback.
+- `connect_timeout_seconds` is applied to all provider types; `timeout_seconds` bounds complete
+  requests.
+
+Verification:
+
+```bash
+bash scripts/test_provider_container.sh
+curl -fsS http://127.0.0.1:8080/ready
+curl -fsS -H "Authorization: Bearer $INFERENCE_API_KEY" http://127.0.0.1:8080/v1/models
+curl -fsS -H "Authorization: Bearer $INFERENCE_API_KEY" http://127.0.0.1:8080/v1/providers
+```
+
+For a manual remote-endpoint smoke test, call the configured upstream with its own key, then call
+the gateway with `INFERENCE_API_KEY` and the public model ID; response bodies and logs must never
+contain either secret.
+
 ## Operations
 
 ```bash

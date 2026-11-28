@@ -117,6 +117,33 @@ async def test_ollama_http_error_maps_to_backend_unavailable(monkeypatch) -> Non
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "backend_factory",
+    [
+        lambda: OllamaBackend(base_url="http://ollama:11434", api_key="sk-upstream-secret"),
+        lambda: LlamaCppBackend(base_url="http://llama:8080", api_key="sk-upstream-secret"),
+    ],
+)
+async def test_backend_http_errors_redact_api_key(monkeypatch, backend_factory) -> None:
+    class ErrorBodyClient(FakeClient):
+        async def post(self, url, json):
+            return FakeResponse(
+                status_code=500,
+                text="upstream rejected Bearer sk-upstream-secret",
+            )
+
+    monkeypatch.setattr("inference.backends.ollama.httpx.AsyncClient", ErrorBodyClient)
+    monkeypatch.setattr("inference.backends.llamacpp.httpx.AsyncClient", ErrorBodyClient)
+    backend = backend_factory()
+
+    with pytest.raises(InferenceError) as exc:
+        await backend.chat("model", {"messages": []})
+
+    assert "sk-upstream-secret" not in exc.value.message
+    assert "[redacted]" in exc.value.message
+
+
+@pytest.mark.asyncio
 async def test_llamacpp_unconfigured_chat_and_stream() -> None:
     backend = LlamaCppBackend()
 

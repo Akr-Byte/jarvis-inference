@@ -1,73 +1,58 @@
-# Provider configuration example for jarvis-inference multi-provider gateway.
+# Provider configuration example for the jarvis-inference multi-provider gateway.
 #
-# This file demonstrates the YAML format for INFERENCE_PROVIDERS_CONFIG.
-# Remote credentials (api_key_env, api_key_file) must be provided via environment
-# variables or mounted secrets at runtime — never store plaintext keys in this file.
+# Copy to config/providers.yaml and start the default llama.cpp stack with:
+#   docker compose -f docker-compose.yml -f docker-compose.providers.yml up -d --build
 #
-# To use: set INFERENCE_PROVIDERS_CONFIG=/path/to/providers.yaml at startup.
-# The gateway will read this file on startup and initialise typed providers,
-# circuits, and model-to-provider routing.
-#
-# When INFERENCE_PROVIDERS_CONFIG is not set, the gateway falls back to the
-# legacy single-backend behaviour (Ollama or llama.cpp via environment vars).
+# credentials come from environment variables or mounted secret files at
+# startup. Never put plaintext keys in this document. When
+# INFERENCE_PROVIDERS_CONFIG is unset the gateway keeps its legacy
+# single-backend behaviour (Ollama or llama.cpp from environment variables).
 
-# --- Provider definitions ---
-
-# local ollama runtime (Docker host or network hostname)
 providers:
-  ollama:
-    type: ollama
-    base_url: http://host.docker.internal:11434
-    # api_key_env and/or api_key_file are optional; if omitted, credentials
-    # are expected to be available in the ambient environment.
-    # max_concurrency: number of concurrent requests allowed (gateway-wide default applies)
-    # circuit_failure_threshold: how many failures before the circuit opens
-    # circuit_recovery_seconds: seconds before a half-open trial re-checks the backend
-    # timeout_seconds: per-request timeout for all backend calls
-    # connect_timeout_seconds: connection establishment timeout
+  # Required local llama.cpp engine from docker-compose.yml. Its model ID is
+  # the LLAMACPP_ALIAS served by the llama-server container (default: default-model).
+  local:
+    type: llamacpp
+    base_url: http://llama-server:8080
+    # required defaults to true; a required provider gates /ready unless every
+    # route it serves has a usable, capability-compatible fallback.
+    # required: true
+    # timeout_seconds: 300
+    # connect_timeout_seconds: 10
+    # max_concurrency: 1
+    # circuit_failure_threshold: 3
+    # circuit_recovery_seconds: 15
 
-# remote OpenAI-compatible HTTP provider (e.g. OpenAI, Anthropic, or a self-hosted server)
+  # Optional remote OpenAI-compatible provider. An unhealthy optional provider
+  # degrades health reporting but does not make /ready return 503.
   remote:
     type: openai
     base_url: https://api.openai.com/v1
-    # Credentials must come from environment or secret files — never inline.
-    # api_key_env: NAME of the environment variable containing the bearer token
-    # api_key_file: path to a file containing the bearer token (one line)
-    #   the file is read at provider initialisation; its contents must not contain
-    #   trailing whitespace or blank lines beyond the token itself
     api_key_env: OPENAI_API_KEY
-    # api_key_file: /run/secrets/openai-key
-
-    # per-provider limits (override gateway-wide defaults)
+    required: false
     max_concurrency: 4
     circuit_failure_threshold: 5
     circuit_recovery_seconds: 30
     timeout_seconds: 120
     connect_timeout_seconds: 30
+    # For a mounted secret instead of an environment variable, set:
+    # api_key_file: /run/secrets/openai-key
 
-# --- Model-to-provider routes ---
-
-# Chat-capable models routed to local ollama
 models:
-  llama2:7b:
-    provider: ollama
-    upstream_model: llama2:7b
-  mistral:7b:
-    provider: ollama
-    upstream_model: mistral:7b
+  local-chat:
+    provider: local
+    upstream_model: default-model
 
-# Chat models routed to remote OpenAI-compatible provider
-  gpt-4o-mini:
+  remote-chat:
     provider: remote
     upstream_model: gpt-4o-mini
-    # Optional: explicitly set capabilities; defaults to ("chat", "streaming")
-    # capabilities: ["chat", "streaming"]
+    # Safe pre-generation failures may replay on a chat-capable fallback.
+    # Timeouts, ambiguous generation errors and streams never fall back.
+    fallback: [local-chat]
 
-  # Embedding-only model routed to the remote provider
   text-embedding-3-small:
     provider: remote
     upstream_model: text-embedding-3-small
-    capabilities: ["embeddings"]
+    capabilities: [embeddings]
 
-# --- Optional embedding model (fallback when no per-model route declares it) ---
 embedding_model: text-embedding-3-small

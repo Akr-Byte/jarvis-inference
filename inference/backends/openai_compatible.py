@@ -37,6 +37,7 @@ class OpenAICompatibleBackend:
         *,
         api_key: str | None = None,
         timeout_seconds: float = 600.0,
+        connect_timeout_seconds: float | None = None,
         max_connections: int = 4,
         name: str = "openai-compatible",
     ) -> None:
@@ -45,7 +46,7 @@ class OpenAICompatibleBackend:
         self._api_key = api_key or ""
         timeout = httpx.Timeout(
             max(1.0, timeout_seconds),
-            connect=min(10.0, max(1.0, timeout_seconds)),
+            connect=connect_timeout_seconds or min(10.0, max(1.0, timeout_seconds)),
         )
         limits = httpx.Limits(
             max_connections=max(4, max_connections + 2),

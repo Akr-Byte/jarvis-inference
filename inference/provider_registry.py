@@ -73,6 +73,7 @@ class ProviderRuntime:
             "base_url": self.config.base_url or None,
             "models": list(self.models),
             "max_concurrency": self.config.max_concurrency,
+            "required": self.required,
             "health": self.last_health,
             "health_checked_seconds_ago": (
                 round(max(0.0, time.time() - self.last_health_at), 2)
@@ -127,6 +128,7 @@ class ProviderRegistry:
                     config.base_url,
                     api_key=api_key,
                     timeout_seconds=timeout,
+                    connect_timeout_seconds=config.connect_timeout_seconds,
                     max_connections=connections,
                     name=config.name,
                 )

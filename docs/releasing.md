@@ -28,6 +28,12 @@ already an ancestor of `origin/main`. Merge first, then tag.
 - [ ] Run `python scripts/check_release_consistency.py` — it verifies all three files agree and
       that the release workflow points at an existing Dockerfile.
 - [ ] Run the full CI gate locally (see below).
+- [ ] Re-run the `CI` and `Security` workflows on the release branch (`gh workflow run ci` and
+      `gh workflow run security`, or rerun the existing checks) and confirm both are green.
+- [ ] Test against the existing local llama.cpp setup: start the gateway with the mounted
+      `config/providers.yaml`, confirm `/ready`, send one chat and one embedding request, and
+      verify a remote failure leaves local chat available.
+- [ ] Run `bash scripts/test_provider_container.sh` to verify provider YAML startup in the image.
 - [ ] Merge the release commit into `main` (the workflow verifies ancestry and will fail otherwise).
 - [ ] Tag the commit on `main`, then push the annotated tag:
       `git tag -a vX.Y.Z -m "vX.Y.Z" && git push origin vX.Y.Z`.
@@ -43,6 +49,8 @@ sh -n modules/llama/entrypoint.sh
 python scripts/check_release_consistency.py
 python -m pytest -q --cov=inference --cov-report=term-missing --cov-fail-under=70
 docker compose build
+docker compose -f docker-compose.yml -f docker-compose.providers.yml config >/dev/null
+bash scripts/test_provider_container.sh
 python -m build
 python -m twine check dist/*.whl dist/*.tar.gz
 ```

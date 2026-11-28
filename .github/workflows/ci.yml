@@ -3,6 +3,7 @@ name: CI
 on:
   push:
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -25,6 +26,8 @@ jobs:
       - run: python scripts/check_release_consistency.py
       - name: Build container images
         run: docker compose build
+      - name: Provider-config container startup smoke test
+        run: bash scripts/test_provider_container.sh
       - run: python -m pytest -q --cov=inference --cov-report=term-missing --cov-fail-under=70
       - name: Write commit-bound certification manifest
         if: always()

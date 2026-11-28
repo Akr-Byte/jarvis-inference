@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+### Added
+
+- Optional typed multi-provider gateway configuration (`INFERENCE_PROVIDERS_CONFIG`), with a
+  documented YAML schema, a read-only Compose mount, local llama.cpp + remote examples, and a
+  container-startup smoke test.
+- Per-provider `required` policy: optional providers report degraded health without making
+  `/ready` fail, while required routes stay usable through capability-compatible fallbacks.
+- `connect_timeout_seconds` for Ollama, llama.cpp, and OpenAI-compatible providers, and all
+  configured model routes (including embedding-only models) in `/v1/models`.
+
+### Changed
+
+- Fresh installs keep legacy single-backend mode by default. Operators who want typed providers
+  must copy `config/providers.example.yaml`, set `INFERENCE_PROVIDERS_CONFIG_HOST`, and use
+  `docker-compose.providers.yml`; credentials remain outside the YAML document.
+
+### Fixed
+
+- Fallback validation now rejects chat fallbacks to models that do not advertise `chat`, and
+  runtime chat resolution rejects embedding-only models.
+- Upstream HTTP errors from Ollama and llama.cpp are redacted before reaching clients.
+- The Ollama Compose healthcheck uses shell semantics so a failed probe is detected correctly.
+
 ## 0.6.0 - 2026-11-24
 
 ### Added

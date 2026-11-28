@@ -77,6 +77,41 @@ def test_registry_builds_typed_backends(tmp_path: Path, monkeypatch) -> None:
     assert registry.provider("local").models == ["nomic-embed-text", "qwen3:1.7b"]
 
 
+def test_registry_applies_connect_timeout_to_every_backend(tmp_path: Path, monkeypatch) -> None:
+    config = """
+providers:
+  local:
+    type: ollama
+    base_url: http://ollama:11434
+    connect_timeout_seconds: 2
+  engine:
+    type: llamacpp
+    base_url: http://llama:8081
+    connect_timeout_seconds: 3
+  remote:
+    type: openai
+    base_url: https://api.example.com/v1
+    api_key_env: REMOTE_API_KEY
+    connect_timeout_seconds: 4
+models:
+  a: {provider: local}
+  b: {provider: engine}
+  c: {provider: remote}
+"""
+    path = tmp_path / "providers.yaml"
+    path.write_text(config, encoding="utf-8")
+    monkeypatch.setattr(settings, "providers_config_file", path)
+    monkeypatch.setenv("REMOTE_API_KEY", "sk-remote-secret")
+
+    registry = ProviderRegistry.from_settings(settings)
+    assert registry is not None
+    assert registry.providers["local"].backend._client.timeout.connect == 2.0
+    assert registry.providers["engine"].backend._client.timeout.connect == 3.0
+    assert registry.providers["remote"].backend._client.timeout.connect == 4.0
+    assert registry.providers["local"].status()["required"] is True
+    assert registry.providers["remote"].status()["required"] is True
+
+
 def test_registry_status_never_exposes_secrets(tmp_path: Path, monkeypatch) -> None:
     path = _write(tmp_path)
     monkeypatch.setattr(settings, "providers_config_file", path)
