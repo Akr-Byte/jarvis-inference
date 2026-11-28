@@ -9,16 +9,12 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /app
 
 # The pinned base image predates CVE-2026-85091; install the patched zlib1g build.
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends curl zlib1g \
-    && rm -rf /var/lib/apt/lists/*
-
 COPY requirements.txt ./
-# Pip ships a CycloneDX SBOM for its vendored libraries (msgpack, setuptools,
-# urllib3). Trivy reports those stale, build-time-only copies as runtime
-# vulnerabilities, so drop pip and ensurepip after the dependencies are installed.
-RUN pip install --no-cache-dir -r requirements.txt \
-    && rm -rf /usr/local/lib/python3.15/site-packages/pip \
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends curl zlib1g ca-certificates \
+    && pip install --no-cache-dir -r requirements.txt \
+    && rm -rf /var/lib/apt/lists/* \
+             /usr/local/lib/python3.15/site-packages/pip \
              /usr/local/lib/python3.15/site-packages/pip-*.dist-info \
              /usr/local/lib/python3.15/ensurepip
 

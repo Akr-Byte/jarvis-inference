@@ -1,14 +1,20 @@
 # Changelog
 
+## 0.7.0
+
+### Added
+
+- Protocol v1 groundwork: inference protocol header/correlation/request-id propagation on key endpoints, capability response enriched with protocol metadata, and alignment with Core 0.20.0 protocol primitives.
+
 ## 0.6.1
 
 ### Changed
 
 - Shared service primitives (env parsing, bearer auth, request-id validation,
   constant-time credential comparison, secret redaction and OpenAI-compatible
-  error envelopes) now come from `jarvis-agent-core==0.19.0`. The gateway owns
+  error envelopes) now come from `jarvis-agent-core==0.20.0`. The gateway owns
   model scheduling, backend routing and supervision.
-- Pinned `jarvis-agent-core==0.19.0` and aligned deployment-layout tests with
+- Pinned `jarvis-agent-core==0.20.0` and aligned deployment-layout tests with
   the current bind-address default.
 
 ### Added
