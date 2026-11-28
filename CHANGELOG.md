@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Changed
+
+- Shared service primitives (env parsing, bearer auth, request-id validation,
+  constant-time credential comparison, secret redaction and OpenAI-compatible
+  error envelopes) now come from `jarvis-agent-core==0.19.0`. The gateway owns
+  model scheduling, backend routing and supervision.
+
 ### Added
 
 - Optional typed multi-provider gateway configuration (`INFERENCE_PROVIDERS_CONFIG`), with a

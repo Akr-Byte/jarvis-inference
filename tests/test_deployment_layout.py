@@ -116,7 +116,7 @@ def test_provider_config_permissions_allow_container_app_user() -> None:
 def test_remote_gateway_configuration_is_documented() -> None:
     env_example = (ROOT / ".env.example").read_text(encoding="utf-8")
     compose = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
-    assert "INFERENCE_BIND_ADDRESS=127.0.0.1" in env_example
+    assert "INFERENCE_BIND_ADDRESS=0.0.0.0" in env_example
     assert "INFERENCE_BIND_ADDRESS:-127.0.0.1" in compose
     assert "${MODEL_DIRECTORY:-./models}:/models:ro" in compose
     assert "LLAMACPP_URL: http://llama-server:8080" in compose

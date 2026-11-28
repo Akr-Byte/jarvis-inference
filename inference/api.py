@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import base64
-import hmac
 import json
 import logging
 import re
@@ -13,6 +12,13 @@ from pathlib import Path
 
 from fastapi import APIRouter, Header, HTTPException, Request
 from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
+from jarvis_core import (
+    bearer_token,
+    keys_equal,
+    retry_after_seconds,
+    safe_request_id,
+)
+from jarvis_core.error_envelope import ErrorEnvelope
 from starlette.background import BackgroundTask
 
 from inference.config import settings
@@ -28,10 +34,6 @@ from inference.schemas import ChatCompletionRequest, EmbeddingRequest
 router = APIRouter()
 
 logger = logging.getLogger("jarvis.api")
-
-# Client-supplied request ids are echoed into response headers and payload id
-# fields; only bounded alphanumeric ids are accepted (GW-13).
-_SAFE_REQUEST_ID = re.compile(r"[A-Za-z0-9._:@/-]{1,128}")
 
 # Parameters tolerated by the request schema (extra="allow") but not
 # implemented by this gateway. They are rejected with an explicit
@@ -51,10 +53,9 @@ UNSUPPORTED_CHAT_PARAMS = frozenset(
 def _error_headers(request_id: str, exc: InferenceError | None = None) -> dict[str, str]:
     headers = {"X-Request-ID": request_id}
     if exc is not None:
-        if exc.code == "QUEUE_TIMEOUT":
-            headers["Retry-After"] = "5"
-        elif exc.code == "QUEUE_FULL":
-            headers["Retry-After"] = "2"
+        retry_after = retry_after_seconds(exc.code)
+        if retry_after is not None:
+            headers["Retry-After"] = str(retry_after)
     return headers
 
 
@@ -62,18 +63,17 @@ def _error_response(exc: InferenceError, request_id: str) -> JSONResponse:
     """OpenAI-compatible `{"error": {...}}` envelope (GW-7).
 
     FastAPI's default `{"detail": ...}` envelope breaks OpenAI-SDK error
-    handling, so InferenceError paths return this shape directly.
+    handling, so InferenceError paths return the Core envelope directly.
     """
+    envelope = ErrorEnvelope(
+        code=exc.code,
+        message=exc.message,
+        retryable=exc.retryable,
+        request_id=request_id,
+    )
     return JSONResponse(
         status_code=exc.status_code,
-        content={
-            "error": {
-                "code": exc.code,
-                "message": exc.message,
-                "retryable": exc.retryable,
-                "request_id": request_id,
-            }
-        },
+        content=envelope.to_dict(),
         headers=_error_headers(request_id, exc),
     )
 
@@ -90,12 +90,12 @@ def _auth(value: str | None) -> None:
         if settings.allow_insecure_no_auth:
             return
         raise HTTPException(503, "Inference API authentication is not configured")
-    if not hmac.compare_digest(value or "", settings.api_key):
+    if not keys_equal(value, settings.api_key):
         raise HTTPException(401, "Invalid inference API key")
 
 
 def _bearer(value: str | None) -> str | None:
-    return value.removeprefix("Bearer ").strip() if value else None
+    return bearer_token(value)
 
 
 def _request_id(request: Request) -> str:
@@ -105,10 +105,10 @@ def _request_id(request: Request) -> str:
     ids, so it must be bounded and restricted to header-safe characters;
     anything else is replaced with a generated id.
     """
-    candidate = (request.headers.get("X-Request-ID") or "").strip()
-    if candidate and len(candidate) <= 128 and _SAFE_REQUEST_ID.fullmatch(candidate):
-        return candidate
-    return f"chatcmpl-{uuid.uuid4().hex}"
+    candidate = safe_request_id(
+        request.headers.get("X-Request-ID"), fallback=f"chatcmpl-{uuid.uuid4().hex}"
+    )
+    return candidate or f"chatcmpl-{uuid.uuid4().hex}"
 
 
 @router.get("/health")
