@@ -21,7 +21,7 @@ local model backend (Ollama, or an optional llama.cpp server) and speaks the Ope
   request-id validation — comes from `jarvis-agent-core==0.19.0`. The gateway owns model scheduling,
   provider backends and process supervision only.
 
-**Current release: `0.6.1`** — see [CHANGELOG.md](CHANGELOG.md) for release notes.
+**Current release: `0.7.0`** — see [CHANGELOG.md](CHANGELOG.md) for release notes.
 
 ## Table of contents
 

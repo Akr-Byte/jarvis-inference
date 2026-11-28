@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.0
+
+### Added
+
+- Protocol v1 groundwork: inference protocol header/correlation/request-id propagation on key endpoints, capability response enriched with protocol metadata, and alignment with Core 0.20.0 protocol primitives.
+
 ## 0.6.1
 
 ### Changed

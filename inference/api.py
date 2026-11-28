@@ -19,6 +19,20 @@ from jarvis_core import (
     safe_request_id,
 )
 from jarvis_core.error_envelope import ErrorEnvelope
+try:
+    from jarvis_core.protocol import (
+        CORRELATION_ID_HEADER,
+        INFERENCE_PROTOCOL_HEADER,
+        INFERENCE_PROTOCOL_VERSION,
+        REQUEST_ID_HEADER,
+        parse_protocol_header,
+    )
+except Exception:  # pragma: no cover
+    CORRELATION_ID_HEADER = "X-Correlation-ID"
+    INFERENCE_PROTOCOL_HEADER = "X-Jarvis-Inference-Protocol-Version"
+    INFERENCE_PROTOCOL_VERSION = 1
+    REQUEST_ID_HEADER = "X-Request-ID"
+    parse_protocol_header = None
 from starlette.background import BackgroundTask
 
 from inference.config import settings
@@ -50,8 +64,10 @@ UNSUPPORTED_CHAT_PARAMS = frozenset(
 )
 
 
-def _error_headers(request_id: str, exc: InferenceError | None = None) -> dict[str, str]:
-    headers = {"X-Request-ID": request_id}
+def _error_headers(request_id: str, exc: InferenceError | None = None, correlation_id: str | None = None) -> dict[str, str]:
+    headers = {REQUEST_ID_HEADER: request_id}
+    if correlation_id:
+        headers[CORRELATION_ID_HEADER] = correlation_id
     if exc is not None:
         retry_after = retry_after_seconds(exc.code)
         if retry_after is not None:
@@ -59,22 +75,21 @@ def _error_headers(request_id: str, exc: InferenceError | None = None) -> dict[s
     return headers
 
 
-def _error_response(exc: InferenceError, request_id: str) -> JSONResponse:
-    """OpenAI-compatible `{"error": {...}}` envelope (GW-7).
-
-    FastAPI's default `{"detail": ...}` envelope breaks OpenAI-SDK error
-    handling, so InferenceError paths return the Core envelope directly.
-    """
+def _error_response(exc: InferenceError, request_id: str, correlation_id: str | None = None) -> JSONResponse:
+    """OpenAI-compatible `{"error": {...}}` envelope (GW-7)."""
     envelope = ErrorEnvelope(
         code=exc.code,
         message=exc.message,
         retryable=exc.retryable,
         request_id=request_id,
     )
+    payload = envelope.to_dict()
+    if correlation_id:
+        payload["error"]["correlation_id"] = correlation_id
     return JSONResponse(
         status_code=exc.status_code,
-        content=envelope.to_dict(),
-        headers=_error_headers(request_id, exc),
+        content=payload,
+        headers=_error_headers(request_id, exc, correlation_id),
     )
 
 
@@ -99,16 +114,30 @@ def _bearer(value: str | None) -> str | None:
 
 
 def _request_id(request: Request) -> str:
-    """Echo a client-supplied X-Request-ID only when it is safe (GW-13).
-
-    The value is reused in response headers, JSON `id` fields and tool-call
-    ids, so it must be bounded and restricted to header-safe characters;
-    anything else is replaced with a generated id.
-    """
+    """Echo a client-supplied X-Request-ID only when it is safe (GW-13)."""
     candidate = safe_request_id(
-        request.headers.get("X-Request-ID"), fallback=f"chatcmpl-{uuid.uuid4().hex}"
+        request.headers.get(REQUEST_ID_HEADER), fallback=f"chatcmpl-{uuid.uuid4().hex}"
     )
     return candidate or f"chatcmpl-{uuid.uuid4().hex}"
+
+
+def _correlation_id(request: Request) -> str | None:
+    return safe_request_id(request.headers.get(CORRELATION_ID_HEADER))
+
+
+def _check_protocol_header(request: Request) -> None:
+    raw = request.headers.get(INFERENCE_PROTOCOL_HEADER)
+    if not raw or parse_protocol_header is None:
+        return
+    try:
+        requested = parse_protocol_header(raw, header=INFERENCE_PROTOCOL_HEADER)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if requested is not None and requested != INFERENCE_PROTOCOL_VERSION:
+        raise HTTPException(
+            status_code=426,
+            detail=f"Incompatible inference protocol {requested}; server supports {INFERENCE_PROTOCOL_VERSION}",
+        )
 
 
 @router.get("/health")
@@ -137,16 +166,19 @@ async def embeddings(
     authorization: str | None = Header(default=None),
 ) -> JSONResponse:
     _auth(_bearer(authorization))
+    _check_protocol_header(request)
     request_id = _request_id(request)
+    correlation_id = _correlation_id(request)
     model = payload.model or settings.default_embedding_model
     inputs = [payload.input] if isinstance(payload.input, str) else payload.input
     try:
         vectors = await scheduler.embeddings(model, inputs, request_id=request_id)
     except InferenceError as exc:
-        return _error_response(exc, request_id)
-    # Embedding backends do not report token counts; report a conservative
-    # estimate instead of a dishonest zero (GW-11).
+        return _error_response(exc, request_id, correlation_id)
     estimated_tokens = max(1, (sum(len(str(item)) for item in inputs) + 2 * len(inputs)) // 3)
+    headers = {REQUEST_ID_HEADER: request_id}
+    if correlation_id:
+        headers[CORRELATION_ID_HEADER] = correlation_id
     return JSONResponse(
         content={
             "object": "list",
@@ -165,17 +197,19 @@ async def embeddings(
                 "prompt_tokens_estimated": True,
             },
         },
-        headers={"X-Request-ID": request_id},
+        headers=headers,
     )
 
 
 @router.get("/v1/models", response_model=dict)
-async def models(authorization: str | None = Header(default=None)) -> dict[str, object]:
+async def models(request: Request, authorization: str | None = Header(default=None)) -> JSONResponse:
     _auth(_bearer(authorization))
+    _check_protocol_header(request)
+    request_id = _request_id(request)
+    correlation_id = _correlation_id(request)
     routes = settings.model_routes
     data: list[dict[str, object]] = []
     if routes:
-        # Include every configured route, including embedding-only models.
         for model_id, route in routes.items():
             data.append(
                 {
@@ -196,15 +230,22 @@ async def models(authorization: str | None = Header(default=None)) -> dict[str, 
                     "capabilities": ["chat", "streaming"],
                 }
             )
-    return {"object": "list", "data": data}
+    headers = {REQUEST_ID_HEADER: request_id}
+    if correlation_id:
+        headers[CORRELATION_ID_HEADER] = correlation_id
+    return JSONResponse(content={"object": "list", "data": data}, headers=headers)
 
 
 @router.get("/v1/capabilities", response_model=dict)
 async def capabilities(
+    request: Request,
     authorization: str | None = Header(default=None),
-) -> dict[str, object]:
+) -> JSONResponse:
     """Advertise the inference protocol and model capabilities."""
     _auth(_bearer(authorization))
+    _check_protocol_header(request)
+    request_id = _request_id(request)
+    correlation_id = _correlation_id(request)
     routes = settings.model_routes
     models: list[dict[str, object]] = []
     if routes:
@@ -236,10 +277,15 @@ async def capabilities(
         features.append("embeddings")
     if routes:
         features.append("provider_routing")
-    return {
-        "protocol": {"current": 1, "min_client": 1, "max_client": 1},
+    payload = {
+        "protocol": {
+            "kind": "inference",
+            "current": INFERENCE_PROTOCOL_VERSION,
+            "min_client": 1,
+            "max_client": 1,
+        },
         "service": "jarvis-inference",
-        "features": features,
+        "features": features + ["correlation_id", "protocol_header"],
         "limitations": [
             "tool_choice is tolerated but not enforced by the backend "
             "(only tool_choice=none is applied, by stripping the tools)"
@@ -255,6 +301,10 @@ async def capabilities(
             "embedding_timeout_seconds": settings.embedding_timeout_seconds,
         },
     }
+    headers = {REQUEST_ID_HEADER: request_id}
+    if correlation_id:
+        headers[CORRELATION_ID_HEADER] = correlation_id
+    return JSONResponse(content=payload, headers=headers)
 
 
 @router.get("/v1/providers")
