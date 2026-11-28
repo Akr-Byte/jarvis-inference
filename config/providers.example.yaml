@@ -1,0 +1,58 @@
+# Provider configuration example for the jarvis-inference multi-provider gateway.
+#
+# Copy to config/providers.yaml and start the default llama.cpp stack with:
+#   docker compose -f docker-compose.yml -f docker-compose.providers.yml up -d --build
+#
+# credentials come from environment variables or mounted secret files at
+# startup. Never put plaintext keys in this document. When
+# INFERENCE_PROVIDERS_CONFIG is unset the gateway keeps its legacy
+# single-backend behaviour (Ollama or llama.cpp from environment variables).
+
+providers:
+  # Required local llama.cpp engine from docker-compose.yml. Its model ID is
+  # the LLAMACPP_ALIAS served by the llama-server container (default: default-model).
+  local:
+    type: llamacpp
+    base_url: http://llama-server:8080
+    # required defaults to true; a required provider gates /ready unless every
+    # route it serves has a usable, capability-compatible fallback.
+    # required: true
+    # timeout_seconds: 300
+    # connect_timeout_seconds: 10
+    # max_concurrency: 1
+    # circuit_failure_threshold: 3
+    # circuit_recovery_seconds: 15
+
+  # Optional remote OpenAI-compatible provider. An unhealthy optional provider
+  # degrades health reporting but does not make /ready return 503.
+  remote:
+    type: openai
+    base_url: https://api.openai.com/v1
+    api_key_env: OPENAI_API_KEY
+    required: false
+    max_concurrency: 4
+    circuit_failure_threshold: 5
+    circuit_recovery_seconds: 30
+    timeout_seconds: 120
+    connect_timeout_seconds: 30
+    # For a mounted secret instead of an environment variable, set:
+    # api_key_file: /run/secrets/openai-key
+
+models:
+  local-chat:
+    provider: local
+    upstream_model: default-model
+
+  remote-chat:
+    provider: remote
+    upstream_model: gpt-4o-mini
+    # Safe pre-generation failures may replay on a chat-capable fallback.
+    # Timeouts, ambiguous generation errors and streams never fall back.
+    fallback: [local-chat]
+
+  text-embedding-3-small:
+    provider: remote
+    upstream_model: text-embedding-3-small
+    capabilities: [embeddings]
+
+embedding_model: text-embedding-3-small

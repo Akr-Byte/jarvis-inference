@@ -5,6 +5,7 @@ from typing import Any
 
 import httpx
 
+from inference.backends.openai_compatible import redact_secrets
 from inference.config import settings
 from inference.errors import InferenceError
 
@@ -21,6 +22,7 @@ class LlamaCppBackend:
         timeout_seconds: float | None = None,
         max_connections: int | None = None,
         api_key: str | None = None,
+        connect_timeout_seconds: float | None = None,
     ) -> None:
         self._token_count_route_supported: bool | None = None
         # Preserve dynamic legacy settings lookups when no explicit URL was
@@ -28,9 +30,10 @@ class LlamaCppBackend:
         self._explicit_base_url = base_url.rstrip("/") if base_url else None
         timeout_value = timeout_seconds or settings.backend_http_timeout_seconds
         concurrency = max_connections or settings.max_concurrent_requests
+        connect = connect_timeout_seconds or min(10.0, timeout_value)
         timeout = httpx.Timeout(
             timeout_value,
-            connect=min(10.0, timeout_value),
+            connect=connect,
         )
         limits = httpx.Limits(
             # Permit one connection per llama.cpp slot plus a short-headroom
@@ -40,10 +43,14 @@ class LlamaCppBackend:
             max_keepalive_connections=max(2, concurrency),
             keepalive_expiry=30.0,
         )
-        headers = {"Authorization": f"Bearer {api_key}"} if api_key else None
+        self._api_key = api_key or ""
+        headers = {"Authorization": f"Bearer {self._api_key}"} if self._api_key else None
         self._client = httpx.AsyncClient(
             timeout=timeout, limits=limits, trust_env=False, headers=headers
         )
+
+    def _safe_text(self, text: str) -> str:
+        return redact_secrets(text[:500], [self._api_key])
 
     @property
     def base_url(self) -> str:
@@ -129,7 +136,7 @@ class LlamaCppBackend:
             retryable = exc.response.status_code >= 500
             raise InferenceError(
                 "BACKEND_ERROR",
-                f"llama.cpp returned HTTP {exc.response.status_code}: {exc.response.text[:500]}",
+                f"llama.cpp returned HTTP {exc.response.status_code}: {self._safe_text(exc.response.text)}",
                 retryable,
                 503 if retryable else 400,
             ) from exc
@@ -153,7 +160,7 @@ class LlamaCppBackend:
             retryable = exc.response.status_code >= 500
             raise InferenceError(
                 "BACKEND_ERROR",
-                f"llama.cpp returned HTTP {exc.response.status_code}: {exc.response.text[:500]}",
+                f"llama.cpp returned HTTP {exc.response.status_code}: {self._safe_text(exc.response.text)}",
                 retryable,
                 503 if retryable else 400,
             ) from exc
@@ -190,7 +197,7 @@ class LlamaCppBackend:
             retryable = exc.response.status_code >= 500
             raise InferenceError(
                 "BACKEND_ERROR",
-                f"llama.cpp returned HTTP {exc.response.status_code}: {exc.response.text[:500]}",
+                f"llama.cpp returned HTTP {exc.response.status_code}: {self._safe_text(exc.response.text)}",
                 retryable,
                 503 if retryable else 400,
             ) from exc

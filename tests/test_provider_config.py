@@ -91,6 +91,58 @@ def test_parse_document_rejects_unknown_provider() -> None:
         parse_provider_document(raw)
 
 
+def test_required_defaults_true_and_parses_explicit_values() -> None:
+    document = parse_provider_document(_document())
+    assert document.providers["local"].required is True
+    assert document.providers["remote"].required is True
+
+    raw = _document()
+    raw["providers"]["local"]["required"] = False
+    raw["providers"]["remote"]["required"] = "no"
+    document = parse_provider_document(raw)
+    assert document.providers["local"].required is False
+    assert document.providers["remote"].required is False
+
+    raw = _document()
+    raw["providers"]["local"]["required"] = "yes"
+    assert parse_provider_document(raw).providers["local"].required is True
+
+
+def test_required_rejects_invalid_values() -> None:
+    for value in ("maybe", 2, []):
+        raw = _document()
+        raw["providers"]["local"]["required"] = value
+        with pytest.raises(ProviderConfigError, match="must be a boolean"):
+            parse_provider_document(raw)
+
+
+def test_connect_timeout_is_parsed_and_validated() -> None:
+    raw = _document()
+    raw["providers"]["remote"]["connect_timeout_seconds"] = 7
+    assert parse_provider_document(raw).providers["remote"].connect_timeout_seconds == 7.0
+
+    raw["providers"]["remote"]["connect_timeout_seconds"] = 0
+    with pytest.raises(ProviderConfigError, match="positive number"):
+        parse_provider_document(raw)
+
+
+def test_chat_fallback_rejects_embeddings_only_target() -> None:
+    raw = _document()
+    raw["models"]["qwen3:1.7b"]["fallback"] = ["nomic-embed-text"]
+
+    with pytest.raises(ProviderConfigError, match="must support the chat capability"):
+        parse_provider_document(raw)
+
+
+def test_embeddings_fallback_allows_embeddings_only_target() -> None:
+    raw = _document()
+    raw["models"]["alt-embed"] = {"provider": "local", "capabilities": ["embeddings"]}
+    raw["models"]["nomic-embed-text"]["fallback"] = ["alt-embed"]
+
+    document = parse_provider_document(raw)
+    assert document.models["nomic-embed-text"].fallback == ("alt-embed",)
+
+
 def test_parse_document_rejects_fallback_cycle() -> None:
     raw = _document()
     raw["models"]["qwen3:1.7b"]["fallback"] = ["gpt-4o-mini"]

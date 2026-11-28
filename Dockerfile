@@ -25,6 +25,7 @@ RUN pip install --no-cache-dir -r requirements.txt \
 COPY inference/ ./inference/
 
 # Run the gateway as an unprivileged user (Trivy DS-0002, defense in depth).
+# Host-mounted provider YAML must be world-readable (0644) for this UID.
 RUN useradd --create-home --uid 10001 appuser
 USER appuser
 

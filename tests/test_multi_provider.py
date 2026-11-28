@@ -42,6 +42,14 @@ models:
     capabilities: [embeddings]
 """
 
+OPTIONAL_CONFIG = CONFIG.replace(
+    "  beta:\n    type: ollama\n", "  beta:\n    type: ollama\n    required: false\n"
+)
+FALLBACK_CONFIG = CONFIG.replace(
+    "  chat-a:\n    provider: alpha\n    upstream_model: upstream-a\n",
+    "  chat-a:\n    provider: alpha\n    upstream_model: upstream-a\n    fallback: [chat-b]\n",
+)
+
 
 class FakeProvider:
     def __init__(self, name: str, models: list[str], protocol: str = "openai") -> None:
@@ -234,6 +242,85 @@ async def test_readiness_requires_all_configured_providers(tmp_path, monkeypatch
     assert not_ready["unhealthy_providers"] == ["alpha"]
 
 
+@pytest.mark.asyncio
+async def test_optional_provider_unhealthy_only_degrades_readiness(tmp_path, monkeypatch) -> None:
+    scheduler, alpha, beta = _build(tmp_path, monkeypatch, OPTIONAL_CONFIG)
+    beta.healthy = False
+
+    ready = await scheduler.readiness()
+    assert ready["ready"] is True
+    assert ready["degraded"] is True
+    assert ready["unhealthy_providers"] == []
+    assert ready["optional_unhealthy_providers"] == ["beta"]
+    assert "chat-b" in ready["unavailable_models"]
+    assert alpha.healthy is True
+
+
+@pytest.mark.asyncio
+async def test_optional_provider_catalog_and_circuit_do_not_block_readiness(
+    tmp_path, monkeypatch
+) -> None:
+    scheduler, _, beta = _build(tmp_path, monkeypatch, OPTIONAL_CONFIG)
+    beta.models = []
+    for _ in range(5):
+        scheduler.registry.providers["beta"].circuit.failure()
+
+    ready = await scheduler.readiness()
+    assert ready["ready"] is True
+    assert ready["degraded"] is True
+    assert set(ready["unavailable_models"]) == {"chat-b", "embed-a"}
+    assert scheduler.registry.providers["beta"].status()["required"] is False
+
+
+@pytest.mark.asyncio
+async def test_required_route_with_usable_fallback_stays_ready(tmp_path, monkeypatch) -> None:
+    scheduler, alpha, beta = _build(tmp_path, monkeypatch, FALLBACK_CONFIG)
+    alpha.healthy = False
+
+    ready = await scheduler.readiness()
+    assert ready["ready"] is True
+    assert ready["degraded"] is True
+    assert ready["unhealthy_providers"] == ["alpha"]
+    assert "chat-a" not in ready["unavailable_models"]
+    assert beta.healthy is True
+
+
+def test_ready_endpoint_keeps_200_for_degraded_optional_routes(tmp_path, monkeypatch) -> None:
+    scheduler, _, beta = _build(tmp_path, monkeypatch, OPTIONAL_CONFIG)
+    beta.healthy = False
+    beta.models = []
+    monkeypatch.setattr("inference.api.scheduler", scheduler)
+    client = TestClient(app)
+
+    response = client.get("/ready")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "ready"
+    assert body["degraded"] is True
+    assert body["unhealthy_providers"] == []
+    assert body["optional_unhealthy_providers"] == ["beta"]
+    assert set(body["unavailable_models"]) == {"chat-b", "embed-a"}
+    assert body["missing_models"] == []
+    assert body["providers"]["beta"]["required"] is False
+
+
+def test_ready_endpoint_fails_for_required_missing_model(tmp_path, monkeypatch) -> None:
+    scheduler, alpha, _ = _build(tmp_path, monkeypatch)
+    alpha.models = []
+    monkeypatch.setattr("inference.api.scheduler", scheduler)
+    client = TestClient(app)
+
+    response = client.get("/ready")
+
+    assert response.status_code == 503
+    body = response.json()
+    assert body["status"] == "not_ready"
+    assert body["reason"] == "models_missing"
+    assert body["missing_models"] == ["chat-a"]
+    assert "chat-b" not in body["missing_models"]
+
+
 def test_capabilities_reflect_configured_routes(tmp_path, monkeypatch) -> None:
     scheduler, _, _ = _build(tmp_path, monkeypatch)
     monkeypatch.setattr("inference.api.scheduler", scheduler)
@@ -257,7 +344,13 @@ def test_capabilities_reflect_configured_routes(tmp_path, monkeypatch) -> None:
 
     models = client.get("/v1/models")
     assert models.status_code == 200
-    assert [item["id"] for item in models.json()["data"]] == ["chat-a", "chat-b"]
+    data = models.json()["data"]
+    by_id = {item["id"]: item for item in data}
+    assert len(data) == len(by_id) == 3
+    assert set(by_id) == {"chat-a", "chat-b", "embed-a"}
+    assert by_id["embed-a"]["capabilities"] == ["embeddings"]
+    assert by_id["embed-a"]["provider"] == "beta"
+    assert by_id["chat-a"]["capabilities"] == ["chat", "streaming"]
 
     providers = client.get("/v1/providers")
     assert providers.status_code == 200
@@ -265,3 +358,18 @@ def test_capabilities_reflect_configured_routes(tmp_path, monkeypatch) -> None:
     assert detail["models"]["chat-a"]["provider"] == "alpha"
     assert detail["models"]["chat-a"]["upstream_model"] == "upstream-a"
     assert "api_key" not in json.dumps(detail)
+
+
+def test_chat_rejects_embedding_only_model(tmp_path, monkeypatch) -> None:
+    scheduler, _, beta = _build(tmp_path, monkeypatch)
+    monkeypatch.setattr("inference.api.scheduler", scheduler)
+    client = TestClient(app)
+
+    response = client.post(
+        "/v1/chat/completions",
+        json={"model": "embed-a", "messages": [{"role": "user", "content": "hi"}]},
+    )
+
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "UNKNOWN_MODEL"
+    assert beta.chat_calls == []

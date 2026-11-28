@@ -212,6 +212,62 @@ directory read-only at `/models`; the container selects the first GGUF and expos
 | `OLLAMA_CPUS` / `OLLAMA_MEMORY_LIMIT` | `1.5` / `8g` | Backend container CPU/memory caps (constrained-host profile). |
 | `MIN_FREE_DISK_GIB` / `MIN_AVAILABLE_RAM_GIB` | `10` / `1` | Watchdog thresholds. |
 
+### Multi-provider configuration
+
+Typed providers are opt-in. Leave `INFERENCE_PROVIDERS_CONFIG` unset to keep the legacy
+single-backend stack described above. To use local llama.cpp together with a remote
+OpenAI-compatible provider:
+
+```bash
+cp config/providers.example.yaml config/providers.yaml
+chmod 600 .env
+chmod 644 config/providers.yaml
+# Edit config/providers.yaml; set OPENAI_API_KEY in .env.
+docker compose -f docker-compose.yml -f docker-compose.providers.yml up -d --build
+```
+
+The provider override mounts `config/providers.yaml` read-only at
+`/etc/jarvis/providers.yaml` inside the gateway. `INFERENCE_PROVIDERS_CONFIG_HOST` can point at a
+different host path. Keep `.env` at `0600`, but keep the provider YAML at `0644`: the gateway runs
+as UID 10001 and cannot read a `0600` file owned by the host user. Secrets are never stored in the
+YAML: use `api_key_env` (for example `OPENAI_API_KEY`) or a read-only `api_key_file` mount.
+
+Provider behavior:
+
+- `required: true` (the default) means the provider gates `/ready`. Set `required: false` for
+  optional providers. An optional provider being unhealthy, having an open circuit, or missing
+  upstream models never makes `/ready` return 503: `/ready` still returns HTTP 200 with
+  `"status": "ready"` and `"degraded": true`, naming the provider in
+  `optional_unhealthy_providers` and its routes in `unavailable_models`. Those routes are absent
+  from `missing_models` and `unhealthy_providers`, which are reserved for required providers.
+- A required provider's route is considered usable if it has a capability-compatible fallback on
+  a healthy provider. Chat fallbacks must advertise `chat`; streaming fallbacks must advertise
+  `streaming`. Only safe pre-generation failures replay; timeouts, ambiguous generation errors,
+  and streams never fall back.
+- On startup each provider's `/v1/models` (or Ollama `/api/tags`) catalog is discovered. A required
+  route whose upstream model is missing makes `/ready` report `models_missing` unless a fallback
+  is usable; an optional route with the same problem only appears in `unavailable_models`.
+  `/v1/providers` shows each provider's `required` flag, and `/v1/models` still lists every
+  configured route regardless of its runtime availability.
+- `timeout_seconds` bounds a provider request; `connect_timeout_seconds` bounds connection setup
+  for Ollama, llama.cpp, and OpenAI-compatible providers. Both can be set per provider.
+- `/v1/models` lists every configured public route, including embedding-only models. Capabilities
+  and provider ownership remain available in `/v1/capabilities` and `/v1/providers`.
+
+Manual smoke test against a real OpenAI-compatible endpoint (set the model ID to one configured in
+`config/providers.yaml`):
+
+```bash
+curl -sS https://api.openai.com/v1/chat/completions \
+  -H "Authorization: Bearer $OPENAI_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"gpt-4o-mini","messages":[{"role":"user","content":"Reply with OK"}]}'
+```
+
+Then send the same request to the gateway URL with `INFERENCE_API_KEY` and the public model ID.
+`bash scripts/test_provider_container.sh` performs the automated container-startup check with a
+mounted YAML and no external provider.
+
 `MAX_REQUEST_BODY_MIB` (default `8`) bounds request-body size and is enforced before validation;
 prompts that do not fit the effective context are rejected with `CONTEXT_LIMIT_EXCEEDED` at admission.
 

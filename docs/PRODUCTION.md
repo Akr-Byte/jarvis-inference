@@ -42,6 +42,58 @@ llama-server image, starts both services, waits for readiness, and runs smoke ch
 `INFERENCE_API_KEY` before deploying; the service refuses startup without one unless the explicit
 development-only override is enabled.
 
+## Multi-provider deployment
+
+`scripts/install.sh` validates the legacy llama.cpp stack and does not apply to the provider
+override. For local llama.cpp plus a remote OpenAI-compatible provider:
+
+```bash
+cp .env.example .env
+cp config/providers.example.yaml config/providers.yaml
+chmod 600 .env
+chmod 644 config/providers.yaml
+# Set INFERENCE_API_KEY and OPENAI_API_KEY in .env, then edit model IDs in providers.yaml.
+docker compose -f docker-compose.yml -f docker-compose.providers.yml up -d --build
+```
+
+`docker-compose.providers.yml` mounts the host YAML read-only at
+`/etc/jarvis/providers.yaml`. The gateway runs as UID 10001, so the mounted file must remain
+world-readable (`0644`); a `0600` file owned by the host user is not readable in the container.
+The gateway fails closed if the configured file is missing, unreadable, or invalid. Keep secrets in
+`.env`, environment injection, or a read-only secret mount — never in the provider document.
+
+Readiness policy:
+
+- Required providers (`required: true`, the default) gate `/ready`. Optional providers (explicit
+  `required: false`) never gate it: `/ready` returns HTTP 200 with `"status": "ready"` and
+  `"degraded": true` when only optional providers are unhealthy, have open circuits, or are
+  missing upstream models. Their names appear in `optional_unhealthy_providers` and their routes
+  in `unavailable_models`; `unhealthy_providers`, `missing_models`, and a 503 response are used
+  only for required providers.
+- A required route is usable when its primary provider is healthy, its upstream model appears in
+  the provider catalog, its circuit is closed, or a capability-compatible fallback is usable.
+  An optional route is never a gate, but it is still listed in `unavailable_models` when unusable.
+  Invalid fallbacks (for example chat to an embeddings-only model) are rejected at startup.
+- `/v1/models` lists all configured routes, including optional and embedding-only ones, regardless
+  of current runtime availability. `/v1/providers` exposes the `required` flag for each provider.
+- Only explicit pre-generation failures fall back. Timeouts, ambiguous generation errors, and
+  streams are never replayed to a fallback.
+- `connect_timeout_seconds` is applied to all provider types; `timeout_seconds` bounds complete
+  requests.
+
+Verification:
+
+```bash
+bash scripts/test_provider_container.sh
+curl -fsS http://127.0.0.1:8080/ready
+curl -fsS -H "Authorization: Bearer $INFERENCE_API_KEY" http://127.0.0.1:8080/v1/models
+curl -fsS -H "Authorization: Bearer $INFERENCE_API_KEY" http://127.0.0.1:8080/v1/providers
+```
+
+For a manual remote-endpoint smoke test, call the configured upstream with its own key, then call
+the gateway with `INFERENCE_API_KEY` and the public model ID; response bodies and logs must never
+contain either secret.
+
 ## Operations
 
 ```bash

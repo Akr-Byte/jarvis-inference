@@ -44,6 +44,7 @@ _PROVIDER_KEYS = frozenset(
         "circuit_recovery_seconds",
         "timeout_seconds",
         "connect_timeout_seconds",
+        "required",
     }
 )
 _MODEL_KEYS = frozenset({"provider", "upstream_model", "capabilities", "fallback"})
@@ -66,6 +67,7 @@ class ProviderConfig:
     circuit_recovery_seconds: float | None = None
     timeout_seconds: float | None = None
     connect_timeout_seconds: float | None = None
+    required: bool = True
 
 
 @dataclass(frozen=True)
@@ -78,6 +80,10 @@ class ModelRoute:
 
     def supports(self, capability: str) -> bool:
         return capability in self.capabilities
+
+    def supports_capabilities(self, capabilities: tuple[str, ...]) -> bool:
+        """Whether this route can serve every capability required by another route."""
+        return set(capabilities).issubset(self.capabilities)
 
 
 @dataclass(frozen=True)
@@ -147,6 +153,22 @@ def _positive_float(value: Any, label: str, source: str | None) -> float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
         raise _error(source, f"{label} must be a positive number")
     return float(value)
+
+
+def _boolean(value: Any, label: str, source: str | None, *, default: bool = True) -> bool:
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int) and value in (0, 1):
+        return bool(value)
+    if isinstance(value, str):
+        lowered = value.strip().lower()
+        if lowered in {"true", "1", "yes", "on"}:
+            return True
+        if lowered in {"false", "0", "no", "off"}:
+            return False
+    raise _error(source, f"{label} must be a boolean")
 
 
 def _validate_base_url(value: str, label: str, source: str | None) -> str:
@@ -236,6 +258,7 @@ def _parse_provider(name: str, raw: Any, source: str | None) -> ProviderConfig:
             f"providers.{name}.connect_timeout_seconds",
             source,
         ),
+        required=_boolean(data.get("required"), f"providers.{name}.required", source, default=True),
     )
 
 
@@ -314,6 +337,18 @@ def _validate_fallbacks(models: Mapping[str, ModelRoute], source: str | None) ->
                 )
             if target == route.id:
                 raise _error(source, f"models.{route.id}.fallback cannot reference itself")
+            target_route = models[target]
+            if "chat" in route.capabilities and not target_route.supports("chat"):
+                raise _error(
+                    source,
+                    f"models.{route.id}.fallback '{target}' must support the chat capability",
+                )
+            if not target_route.supports_capabilities(route.capabilities):
+                raise _error(
+                    source,
+                    f"models.{route.id}.fallback '{target}' must support capabilities: "
+                    + ", ".join(route.capabilities),
+                )
 
     visiting: set[str] = set()
     visited: set[str] = set()
