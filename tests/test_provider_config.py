@@ -118,12 +118,7 @@ def test_parse_document_rejects_unsafe_model_id() -> None:
 def test_load_document_is_cached_until_file_changes(tmp_path: Path) -> None:
     path = tmp_path / "providers.yaml"
     path.write_text(
-        "providers:\n"
-        "  local:\n"
-        "    type: ollama\n"
-        "models:\n"
-        "  qwen3:1.7b:\n"
-        "    provider: local\n",
+        "providers:\n  local:\n    type: ollama\nmodels:\n  qwen3:1.7b:\n    provider: local\n",
         encoding="utf-8",
     )
     clear_provider_cache()
@@ -134,12 +129,7 @@ def test_load_document_is_cached_until_file_changes(tmp_path: Path) -> None:
     assert load_provider_document(path) is first
 
     path.write_text(
-        "providers:\n"
-        "  local:\n"
-        "    type: ollama\n"
-        "models:\n"
-        "  qwen3:4b:\n"
-        "    provider: local\n",
+        "providers:\n  local:\n    type: ollama\nmodels:\n  qwen3:4b:\n    provider: local\n",
         encoding="utf-8",
     )
     second = load_provider_document(path)

@@ -92,10 +92,7 @@ class ModelManager:
                 previous_loaded = self._loaded
             else:
                 state = self._provider_states.setdefault(cache_key, _ProviderState())
-                if (
-                    not force
-                    and now - state.last_refresh < settings.model_refresh_seconds
-                ):
+                if not force and now - state.last_refresh < settings.model_refresh_seconds:
                     return True
                 previous_loaded = state.loaded
             try:

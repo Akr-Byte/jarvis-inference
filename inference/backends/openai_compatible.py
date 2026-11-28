@@ -52,9 +52,7 @@ class OpenAICompatibleBackend:
             max_keepalive_connections=max(2, max_connections),
             keepalive_expiry=30.0,
         )
-        headers = (
-            {"Authorization": f"Bearer {self._api_key}"} if self._api_key else None
-        )
+        headers = {"Authorization": f"Bearer {self._api_key}"} if self._api_key else None
         # trust_env=False keeps ambient proxy variables from silently routing
         # credentials or prompts to an unexpected network endpoint.
         self._client = httpx.AsyncClient(
@@ -172,9 +170,7 @@ class OpenAICompatibleBackend:
             response.raise_for_status()
             result = response.json()
         except httpx.TimeoutException as exc:
-            raise InferenceError(
-                "MODEL_TIMEOUT", "Inference request timed out", True, 504
-            ) from exc
+            raise InferenceError("MODEL_TIMEOUT", "Inference request timed out", True, 504) from exc
         except httpx.ConnectError as exc:
             raise InferenceError(
                 "PROVIDER_UNAVAILABLE",
@@ -224,9 +220,7 @@ class OpenAICompatibleBackend:
                     if stripped:
                         yield stripped
         except httpx.TimeoutException as exc:
-            raise InferenceError(
-                "MODEL_TIMEOUT", "Inference request timed out", True, 504
-            ) from exc
+            raise InferenceError("MODEL_TIMEOUT", "Inference request timed out", True, 504) from exc
         except httpx.ConnectError as exc:
             raise InferenceError(
                 "PROVIDER_UNAVAILABLE",

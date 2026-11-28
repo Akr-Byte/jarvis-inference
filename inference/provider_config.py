@@ -89,18 +89,12 @@ class ProviderDocument:
 
     @property
     def chat_models(self) -> tuple[str, ...]:
-        return tuple(
-            model_id
-            for model_id, route in self.models.items()
-            if route.supports("chat")
-        )
+        return tuple(model_id for model_id, route in self.models.items() if route.supports("chat"))
 
     @property
     def embedding_models(self) -> tuple[str, ...]:
         return tuple(
-            model_id
-            for model_id, route in self.models.items()
-            if route.supports("embeddings")
+            model_id for model_id, route in self.models.items() if route.supports("embeddings")
         )
 
     @property
@@ -169,9 +163,7 @@ def _validate_base_url(value: str, label: str, source: str | None) -> str:
     return value.rstrip("/")
 
 
-def _parse_provider(
-    name: str, raw: Any, source: str | None
-) -> ProviderConfig:
+def _parse_provider(name: str, raw: Any, source: str | None) -> ProviderConfig:
     if not _SAFE_NAME.fullmatch(name):
         raise _error(source, f"provider name '{name}' is not a safe identifier")
     data = _mapping(raw, f"providers.{name}", source)
@@ -308,9 +300,7 @@ def _parse_model(model_id: str, raw: Any, source: str | None) -> ModelRoute:
         capabilities=_parse_capabilities(
             data.get("capabilities"), f"models.{model_id}.capabilities", source
         ),
-        fallback=_parse_fallback(
-            data.get("fallback"), f"models.{model_id}.fallback", source
-        ),
+        fallback=_parse_fallback(data.get("fallback"), f"models.{model_id}.fallback", source),
     )
 
 
@@ -356,12 +346,10 @@ def parse_provider_document(raw: Any, *, source: str | None = None) -> ProviderD
     if not models_raw:
         raise _error(source, "models must define at least one model route")
     providers = {
-        name: _parse_provider(name, value, source)
-        for name, value in providers_raw.items()
+        name: _parse_provider(name, value, source) for name, value in providers_raw.items()
     }
     models = {
-        model_id: _parse_model(model_id, value, source)
-        for model_id, value in models_raw.items()
+        model_id: _parse_model(model_id, value, source) for model_id, value in models_raw.items()
     }
     for route in models.values():
         if route.provider not in providers:

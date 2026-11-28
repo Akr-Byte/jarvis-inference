@@ -19,9 +19,7 @@ def _backend(handler, *, api_key: str | None = "sk-secret") -> OpenAICompatibleB
         max_connections=2,
     )
     headers = {"Authorization": f"Bearer {api_key}"} if api_key else None
-    backend._client = httpx.AsyncClient(
-        transport=httpx.MockTransport(handler), headers=headers
-    )
+    backend._client = httpx.AsyncClient(transport=httpx.MockTransport(handler), headers=headers)
     return backend
 
 

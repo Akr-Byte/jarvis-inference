@@ -40,9 +40,7 @@ def _read_secret(config: ProviderConfig) -> str | None:
                 f"provider '{config.name}' could not read api_key_file: {exc}"
             ) from exc
         if not value:
-            raise ProviderConfigError(
-                f"provider '{config.name}' api_key_file is empty"
-            )
+            raise ProviderConfigError(f"provider '{config.name}' api_key_file is empty")
         return value
     return None
 
@@ -140,9 +138,7 @@ class ProviderRegistry:
                 else None
             )
             models = sorted(
-                route.id
-                for route in self.routes.values()
-                if route.provider == config.name
+                route.id for route in self.routes.values() if route.provider == config.name
             )
             self.providers[config.name] = ProviderRuntime(
                 config=config,
@@ -166,9 +162,7 @@ class ProviderRegistry:
         return None
 
     def status(self) -> dict[str, Any]:
-        return {
-            name: runtime.status() for name, runtime in self.providers.items()
-        }
+        return {name: runtime.status() for name, runtime in self.providers.items()}
 
     async def close(self) -> None:
         for runtime in self.providers.values():

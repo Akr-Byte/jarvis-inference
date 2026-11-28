@@ -367,11 +367,7 @@ class Settings:
     def models(self) -> tuple[str, ...]:
         routes = self.model_routes
         if routes:
-            return tuple(
-                model_id
-                for model_id, route in routes.items()
-                if route.supports("chat")
-            )
+            return tuple(model_id for model_id, route in routes.items() if route.supports("chat"))
         fallback = ",".join(self.llamacpp_model_map) or self.llamacpp_alias
         if not fallback and self.llamacpp_model:
             fallback = _model_id_from_path(self.llamacpp_model)
@@ -383,9 +379,7 @@ class Settings:
         routes = self.model_routes
         if routes:
             return tuple(
-                model_id
-                for model_id, route in routes.items()
-                if route.supports("embeddings")
+                model_id for model_id, route in routes.items() if route.supports("embeddings")
             )
         if (self.llamacpp_managed or self.llamacpp_url) and not self.llamacpp_embeddings:
             return ()

@@ -199,8 +199,7 @@ async def test_provider_failure_is_isolated(tmp_path, monkeypatch) -> None:
 async def test_fallback_only_replays_unambiguous_failures(tmp_path, monkeypatch) -> None:
     config = CONFIG.replace(
         "  chat-a:\n    provider: alpha\n    upstream_model: upstream-a\n",
-        "  chat-a:\n    provider: alpha\n    upstream_model: upstream-a\n"
-        "    fallback: [chat-b]\n",
+        "  chat-a:\n    provider: alpha\n    upstream_model: upstream-a\n    fallback: [chat-b]\n",
     )
     scheduler, alpha, beta = _build(tmp_path, monkeypatch, config)
     alpha.failure = InferenceError(

@@ -281,9 +281,9 @@ async def _admit_context_window(
         if candidate is not None:
             verified = await tokenizer(model, candidate)
             if verified is not None and verified + output_budget <= effective:
-                CONTEXT_USAGE.labels(
-                    model=metric_model or model
-                ).observe((verified + output_budget) / effective)
+                CONTEXT_USAGE.labels(model=metric_model or model).observe(
+                    (verified + output_budget) / effective
+                )
                 return candidate
     # A heuristic must not re-admit a prompt the engine's tokenizer rejected;
     # when no exact count is available, the heuristic is still the best signal.
@@ -302,7 +302,9 @@ class Scheduler:
         self._queue = asyncio.Queue(maxsize=settings.max_queue_size)
         self._ollama = OllamaBackend()
         self._llama = LlamaCppBackend()
-        self._registry = registry if registry is not None else ProviderRegistry.from_settings(settings)
+        self._registry = (
+            registry if registry is not None else ProviderRegistry.from_settings(settings)
+        )
         self._active: dict[str, dict[str, Any]] = {}
         self._leases: dict[str, StreamLease] = {}
         self._model_active: dict[str, int] = {}
@@ -419,9 +421,7 @@ class Scheduler:
         return self._route_for_runtime(route, runtime)
 
     @staticmethod
-    def _route_for_runtime(
-        route: ModelRoute, runtime: ProviderRuntime
-    ) -> ResolvedRoute:
+    def _route_for_runtime(route: ModelRoute, runtime: ProviderRuntime) -> ResolvedRoute:
         return ResolvedRoute(
             model=route.id,
             upstream_model=route.upstream_model,
@@ -632,9 +632,7 @@ class Scheduler:
             await asyncio.sleep(min(30.0, max(5.0, self.stale_request_seconds / 10.0)))
             self.sweep_stale()
 
-    def _backend_failure(
-        self, exc: InferenceError, route: ResolvedRoute | None = None
-    ) -> None:
+    def _backend_failure(self, exc: InferenceError, route: ResolvedRoute | None = None) -> None:
         provider = route.provider if route is not None else self.backend.name
         circuit = route.circuit if route is not None else self.circuit
         if exc.code in {
@@ -655,9 +653,7 @@ class Scheduler:
     ) -> None:
         circuit = circuit or self.circuit
         provider = provider or self.backend.name
-        CIRCUIT_STATE.labels(backend=provider).set(
-            1 if circuit.status()["state"] == "open" else 0
-        )
+        CIRCUIT_STATE.labels(backend=provider).set(1 if circuit.status()["state"] == "open" else 0)
         PROVIDER_CIRCUIT.labels(provider=provider).set(
             1 if circuit.status()["state"] == "open" else 0
         )
@@ -1185,9 +1181,7 @@ class Scheduler:
             except InferenceError as exc:
                 self._backend_failure(exc, route)
                 REQUESTS.labels(model=model, status="error").inc()
-                PROVIDER_REQUESTS.labels(
-                    provider=route.provider, model=model, status="error"
-                ).inc()
+                PROVIDER_REQUESTS.labels(provider=route.provider, model=model, status="error").inc()
                 raise
             except TimeoutError as exc:
                 error = InferenceError(
@@ -1198,17 +1192,13 @@ class Scheduler:
                 )
                 self._backend_failure(error, route)
                 REQUESTS.labels(model=model, status="error").inc()
-                PROVIDER_REQUESTS.labels(
-                    provider=route.provider, model=model, status="error"
-                ).inc()
+                PROVIDER_REQUESTS.labels(provider=route.provider, model=model, status="error").inc()
                 raise error from exc
             except Exception as exc:
                 error = InferenceError("INFERENCE_ERROR", str(exc), True, 503)
                 self._backend_failure(error, route)
                 REQUESTS.labels(model=model, status="error").inc()
-                PROVIDER_REQUESTS.labels(
-                    provider=route.provider, model=model, status="error"
-                ).inc()
+                PROVIDER_REQUESTS.labels(provider=route.provider, model=model, status="error").inc()
                 raise error from exc
             finally:
                 if started is not None:
@@ -1294,10 +1284,7 @@ class Scheduler:
                 }
             available = model_manager.available_models_for(runtime.cache_key)
             for route in self._registry.routes.values():
-                if (
-                    route.provider == runtime.name
-                    and route.upstream_model not in available
-                ):
+                if route.provider == runtime.name and route.upstream_model not in available:
                     missing.append(route.id)
         if missing:
             return {
@@ -1307,9 +1294,7 @@ class Scheduler:
                 "providers": self.providers_status(),
             }
         open_providers = [
-            runtime.name
-            for runtime in runtimes
-            if runtime.circuit.status()["state"] == "open"
+            runtime.name for runtime in runtimes if runtime.circuit.status()["state"] == "open"
         ]
         if open_providers:
             return {

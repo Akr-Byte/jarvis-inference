@@ -129,6 +129,4 @@ def test_settings_expose_routes_from_document(tmp_path: Path, monkeypatch) -> No
     assert configured.embedding_models == ("nomic-embed-text",)
     assert configured.default_embedding_model == "nomic-embed-text"
     assert "nomic-embed-text" in configured.inference_models
-    assert configured.model_routes["gpt-4o-mini"].upstream_model == (
-        "gpt-4o-mini-2024-07-18"
-    )
+    assert configured.model_routes["gpt-4o-mini"].upstream_model == ("gpt-4o-mini-2024-07-18")

@@ -145,9 +145,7 @@ class LlamaCppBackend:
         body.pop("num_ctx", None)  # Runtime context is configured at process launch.
         body["model"] = model
         try:
-            response = await self._client.post(
-                f"{self.base_url}/v1/chat/completions", json=body
-            )
+            response = await self._client.post(f"{self.base_url}/v1/chat/completions", json=body)
             response.raise_for_status()
         except httpx.TimeoutException as exc:
             raise InferenceError("MODEL_TIMEOUT", "Inference request timed out", True, 504) from exc
