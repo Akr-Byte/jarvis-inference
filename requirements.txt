@@ -1,5 +1,5 @@
 fastapi==0.165.0
-jarvis-agent-core==0.20.0
+jarvis-agent-core @ git+https://github.com/Akr-Byte/jarvis-core.git@1497b08
 httpx==0.28.1
 prometheus-client==0.26.0
 pydantic==2.14.4
