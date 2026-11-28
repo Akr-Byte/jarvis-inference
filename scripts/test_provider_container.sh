@@ -36,10 +36,14 @@ models:
     capabilities: [embeddings]
 embedding_model: smoke-embed
 YAML
+# Match the documented host permission: config is world-readable, secrets are not.
+chmod 0644 "$TMP/providers.yaml"
+[[ "$(stat -c '%a' "$TMP/providers.yaml")" == "644" ]]
 
 docker build -f "$ROOT/Dockerfile" -t "$IMAGE" "$ROOT" >/dev/null
 docker run -d \
   --name "$NAME" \
+  --user appuser \
   --read-only \
   --tmpfs /tmp:size=128m,noexec,nosuid \
   -v "$TMP/providers.yaml:/etc/jarvis/providers.yaml:ro" \
@@ -61,6 +65,12 @@ if [[ "$ready" -ne 1 ]]; then
   docker logs "$NAME" >&2
   exit 1
 fi
+
+# Verify the image's application user (not root) can read the mounted YAML.
+app_uid="$(docker exec "$NAME" id -u)"
+[[ "$app_uid" == "10001" ]]
+docker exec --user "$app_uid" "$NAME" sh -c \
+  'test -r /etc/jarvis/providers.yaml && head -n 1 /etc/jarvis/providers.yaml >/dev/null'
 
 curl -fsS "http://127.0.0.1:${PORT}/health" >/dev/null
 curl -fsS "http://127.0.0.1:${PORT}/ready" >/dev/null

@@ -24,6 +24,8 @@
   runtime chat resolution rejects embedding-only models.
 - Upstream HTTP errors from Ollama and llama.cpp are redacted before reaching clients.
 - The Ollama Compose healthcheck uses shell semantics so a failed probe is detected correctly.
+- Provider YAML permissions are documented as `0644` and verified from the container application
+  user, so host-owned `0600` config files cannot break startup.
 
 ## 0.6.0 - 2026-11-24
 

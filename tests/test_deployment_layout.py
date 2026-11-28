@@ -94,6 +94,25 @@ def test_provider_compose_override_mounts_read_only_config() -> None:
     assert "scripts/test_provider_container.sh" in ci
 
 
+def test_provider_config_permissions_allow_container_app_user() -> None:
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    production = (ROOT / "docs" / "PRODUCTION.md").read_text(encoding="utf-8")
+    compose = (ROOT / "docker-compose.providers.yml").read_text(encoding="utf-8")
+    dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    script = (ROOT / "scripts" / "test_provider_container.sh").read_text(encoding="utf-8")
+
+    assert "chmod 600 .env" in readme
+    assert "chmod 644 config/providers.yaml" in readme
+    assert "chmod 600 .env" in production
+    assert "chmod 644 config/providers.yaml" in production
+    assert "UID 10001" in production
+    assert "chmod 644 config/providers.yaml" in compose
+    assert "world-readable (0644) for this UID" in dockerfile
+    assert "chmod 0644" in script
+    assert "--user appuser" in script
+    assert "test -r /etc/jarvis/providers.yaml" in script
+
+
 def test_remote_gateway_configuration_is_documented() -> None:
     env_example = (ROOT / ".env.example").read_text(encoding="utf-8")
     compose = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")

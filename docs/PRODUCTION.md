@@ -50,15 +50,17 @@ override. For local llama.cpp plus a remote OpenAI-compatible provider:
 ```bash
 cp .env.example .env
 cp config/providers.example.yaml config/providers.yaml
-chmod 600 .env config/providers.yaml
+chmod 600 .env
+chmod 644 config/providers.yaml
 # Set INFERENCE_API_KEY and OPENAI_API_KEY in .env, then edit model IDs in providers.yaml.
 docker compose -f docker-compose.yml -f docker-compose.providers.yml up -d --build
 ```
 
 `docker-compose.providers.yml` mounts the host YAML read-only at
-`/etc/jarvis/providers.yaml`. The gateway fails closed if the configured file is missing or
-invalid. Keep secrets in `.env`, environment injection, or a read-only secret mount — never in the
-provider document.
+`/etc/jarvis/providers.yaml`. The gateway runs as UID 10001, so the mounted file must remain
+world-readable (`0644`); a `0600` file owned by the host user is not readable in the container.
+The gateway fails closed if the configured file is missing, unreadable, or invalid. Keep secrets in
+`.env`, environment injection, or a read-only secret mount — never in the provider document.
 
 Readiness policy:
 

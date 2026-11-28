@@ -2,7 +2,9 @@
 #
 # Setup:
 #   cp config/providers.example.yaml config/providers.yaml
-#   export OPENAI_API_KEY=<your key>      # or put it in .env with chmod 600
+#   chmod 644 config/providers.yaml       # must be readable by container UID 10001
+#   chmod 600 .env                        # secrets stay here, never in the YAML
+#   export OPENAI_API_KEY=<your key>      # or put it in .env
 #   docker compose -f docker-compose.yml -f docker-compose.providers.yml up -d --build
 #
 # The host YAML is mounted read-only. The gateway never writes provider config.

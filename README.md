@@ -220,14 +220,17 @@ OpenAI-compatible provider:
 
 ```bash
 cp config/providers.example.yaml config/providers.yaml
-# Edit config/providers.yaml; set OPENAI_API_KEY in .env (chmod 600 .env).
+chmod 600 .env
+chmod 644 config/providers.yaml
+# Edit config/providers.yaml; set OPENAI_API_KEY in .env.
 docker compose -f docker-compose.yml -f docker-compose.providers.yml up -d --build
 ```
 
 The provider override mounts `config/providers.yaml` read-only at
 `/etc/jarvis/providers.yaml` inside the gateway. `INFERENCE_PROVIDERS_CONFIG_HOST` can point at a
-different host path. Secrets are never stored in the YAML: use `api_key_env` (for example
-`OPENAI_API_KEY`) or a read-only `api_key_file` mount.
+different host path. Keep `.env` at `0600`, but keep the provider YAML at `0644`: the gateway runs
+as UID 10001 and cannot read a `0600` file owned by the host user. Secrets are never stored in the
+YAML: use `api_key_env` (for example `OPENAI_API_KEY`) or a read-only `api_key_file` mount.
 
 Provider behavior:
 
