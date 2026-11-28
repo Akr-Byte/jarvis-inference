@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.1
 
 ### Changed
 
@@ -8,6 +8,8 @@
   constant-time credential comparison, secret redaction and OpenAI-compatible
   error envelopes) now come from `jarvis-agent-core==0.19.0`. The gateway owns
   model scheduling, backend routing and supervision.
+- Pinned `jarvis-agent-core==0.19.0` and aligned deployment-layout tests with
+  the current bind-address default.
 
 ### Added
 

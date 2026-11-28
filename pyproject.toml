@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "jarvis-inference"
-version = "0.6.0"
+version = "0.6.1"
 description = "Production-grade local inference gateway for the Jarvis stack"
 readme = "README.md"
 requires-python = ">=3.11"
