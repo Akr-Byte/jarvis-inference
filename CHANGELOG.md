@@ -27,6 +27,13 @@
 - Provider YAML permissions are documented as `0644` and verified from the container application
   user, so host-owned `0600` config files cannot break startup.
 
+### Tests
+
+- Added a mocked OpenAI-compatible gateway integration test that drives chat and embeddings through
+  the real registry, scheduler, HTTP API, and backend with a mock upstream transport.
+- Added API-level readiness tests that contrast degraded optional routes (HTTP 200) with required
+  routes missing their upstream model (HTTP 503).
+
 ## 0.6.0 - 2026-11-24
 
 ### Added

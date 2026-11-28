@@ -285,6 +285,42 @@ async def test_required_route_with_usable_fallback_stays_ready(tmp_path, monkeyp
     assert beta.healthy is True
 
 
+def test_ready_endpoint_keeps_200_for_degraded_optional_routes(tmp_path, monkeypatch) -> None:
+    scheduler, _, beta = _build(tmp_path, monkeypatch, OPTIONAL_CONFIG)
+    beta.healthy = False
+    beta.models = []
+    monkeypatch.setattr("inference.api.scheduler", scheduler)
+    client = TestClient(app)
+
+    response = client.get("/ready")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "ready"
+    assert body["degraded"] is True
+    assert body["unhealthy_providers"] == []
+    assert body["optional_unhealthy_providers"] == ["beta"]
+    assert set(body["unavailable_models"]) == {"chat-b", "embed-a"}
+    assert body["missing_models"] == []
+    assert body["providers"]["beta"]["required"] is False
+
+
+def test_ready_endpoint_fails_for_required_missing_model(tmp_path, monkeypatch) -> None:
+    scheduler, alpha, _ = _build(tmp_path, monkeypatch)
+    alpha.models = []
+    monkeypatch.setattr("inference.api.scheduler", scheduler)
+    client = TestClient(app)
+
+    response = client.get("/ready")
+
+    assert response.status_code == 503
+    body = response.json()
+    assert body["status"] == "not_ready"
+    assert body["reason"] == "models_missing"
+    assert body["missing_models"] == ["chat-a"]
+    assert "chat-b" not in body["missing_models"]
+
+
 def test_capabilities_reflect_configured_routes(tmp_path, monkeypatch) -> None:
     scheduler, _, _ = _build(tmp_path, monkeypatch)
     monkeypatch.setattr("inference.api.scheduler", scheduler)

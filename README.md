@@ -235,15 +235,20 @@ YAML: use `api_key_env` (for example `OPENAI_API_KEY`) or a read-only `api_key_f
 Provider behavior:
 
 - `required: true` (the default) means the provider gates `/ready`. Set `required: false` for
-  optional providers: they still appear as degraded in `/ready` and `/v1/providers`, but they do
-  not make `/ready` return 503.
+  optional providers. An optional provider being unhealthy, having an open circuit, or missing
+  upstream models never makes `/ready` return 503: `/ready` still returns HTTP 200 with
+  `"status": "ready"` and `"degraded": true`, naming the provider in
+  `optional_unhealthy_providers` and its routes in `unavailable_models`. Those routes are absent
+  from `missing_models` and `unhealthy_providers`, which are reserved for required providers.
 - A required provider's route is considered usable if it has a capability-compatible fallback on
   a healthy provider. Chat fallbacks must advertise `chat`; streaming fallbacks must advertise
   `streaming`. Only safe pre-generation failures replay; timeouts, ambiguous generation errors,
   and streams never fall back.
 - On startup each provider's `/v1/models` (or Ollama `/api/tags`) catalog is discovered. A required
   route whose upstream model is missing makes `/ready` report `models_missing` unless a fallback
-  is usable. Optional providers report unavailable models without blocking the gateway.
+  is usable; an optional route with the same problem only appears in `unavailable_models`.
+  `/v1/providers` shows each provider's `required` flag, and `/v1/models` still lists every
+  configured route regardless of its runtime availability.
 - `timeout_seconds` bounds a provider request; `connect_timeout_seconds` bounds connection setup
   for Ollama, llama.cpp, and OpenAI-compatible providers. Both can be set per provider.
 - `/v1/models` lists every configured public route, including embedding-only models. Capabilities

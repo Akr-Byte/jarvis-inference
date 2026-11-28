@@ -64,11 +64,18 @@ The gateway fails closed if the configured file is missing, unreadable, or inval
 
 Readiness policy:
 
-- Required providers (`required: true`, the default) gate `/ready`. Optional providers are reported
-  as degraded in `optional_unhealthy_providers` / `unavailable_models` but do not produce a 503.
+- Required providers (`required: true`, the default) gate `/ready`. Optional providers (explicit
+  `required: false`) never gate it: `/ready` returns HTTP 200 with `"status": "ready"` and
+  `"degraded": true` when only optional providers are unhealthy, have open circuits, or are
+  missing upstream models. Their names appear in `optional_unhealthy_providers` and their routes
+  in `unavailable_models`; `unhealthy_providers`, `missing_models`, and a 503 response are used
+  only for required providers.
 - A required route is usable when its primary provider is healthy, its upstream model appears in
   the provider catalog, its circuit is closed, or a capability-compatible fallback is usable.
+  An optional route is never a gate, but it is still listed in `unavailable_models` when unusable.
   Invalid fallbacks (for example chat to an embeddings-only model) are rejected at startup.
+- `/v1/models` lists all configured routes, including optional and embedding-only ones, regardless
+  of current runtime availability. `/v1/providers` exposes the `required` flag for each provider.
 - Only explicit pre-generation failures fall back. Timeouts, ambiguous generation errors, and
   streams are never replayed to a fallback.
 - `connect_timeout_seconds` is applied to all provider types; `timeout_seconds` bounds complete
