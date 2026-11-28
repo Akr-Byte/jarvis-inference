@@ -4,12 +4,13 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "jarvis-inference"
-version = "0.6.0"
+version = "0.6.1"
 description = "Production-grade local inference gateway for the Jarvis stack"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
   "fastapi==0.165.0",
+  "jarvis-agent-core==0.19.0",
   "httpx==0.28.1",
   "prometheus-client==0.26.0",
   "pydantic==2.14.4",

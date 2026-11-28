@@ -13,17 +13,14 @@ from collections.abc import AsyncIterator
 from typing import Any
 
 import httpx
+from jarvis_core import redact_text
 
 from inference.errors import InferenceError
 
 
 def redact_secrets(text: str, secrets: list[str] | tuple[str, ...]) -> str:
     """Remove known credentials from text that may be surfaced to clients."""
-    result = text
-    for secret in secrets:
-        if secret:
-            result = result.replace(secret, "[redacted]")
-    return result
+    return redact_text(text, secrets=secrets, replacement="[redacted]")
 
 
 class OpenAICompatibleBackend:

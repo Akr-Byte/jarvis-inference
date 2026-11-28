@@ -5,26 +5,16 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from jarvis_core.env import env_csv as _csv
+from jarvis_core.env import env_float as _float
+from jarvis_core.env import env_int as _int
+
 from inference.provider_config import ModelRoute, ProviderDocument, load_provider_document
-
-
-def _int(name: str, default: int) -> int:
-    value = os.getenv(name, "").strip()
-    return int(value) if value else default
-
-
-def _float(name: str, default: float) -> float:
-    value = os.getenv(name, "").strip()
-    return float(value) if value else default
 
 
 def _optional_path(name: str) -> Path | None:
     value = os.getenv(name, "").strip()
     return Path(value).expanduser() if value else None
-
-
-def _csv(name: str, default: str) -> tuple[str, ...]:
-    return tuple(item.strip() for item in os.getenv(name, default).split(",") if item.strip())
 
 
 def _physical_cores() -> int:
