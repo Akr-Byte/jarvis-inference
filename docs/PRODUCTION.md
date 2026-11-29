@@ -4,8 +4,8 @@
 
 Recommended CPU-only profile:
 
-- 4 vCPU
-- 10-12 GiB RAM
+- 8 vCPU
+- 56 GiB RAM
 - llama-server: `LLAMACPP_THREADS` CPU / `MEMORY_BUDGET_GB` RAM
 - Gateway: `INFERENCE_CPUS` CPU / `INFERENCE_MEMORY_LIMIT` RAM
 - SSD-backed `MODEL_DIRECTORY` mount containing the production GGUF
@@ -17,7 +17,8 @@ Recommended CPU-only profile:
 git clone https://github.com/Akr-Byte/jarvis-inference.git
 cd jarvis-inference
 cp .env.example .env
-cp /path/to/production-model.gguf models/
+mkdir -p ~/models/qwen3-benchmark
+cp /path/to/Qwen3-30B-A3B-Q6_K.gguf ~/models/qwen3-benchmark/
 ```
 
 For cross-VM access:
@@ -125,8 +126,8 @@ available through `docker-compose.ollama.yml`.
 
 | Resource | Production budget |
 | --- | ---: |
-| VM CPU | 4 vCPU |
-| VM RAM | 10-12 GiB |
+| VM CPU | 8 vCPU |
+| VM RAM | 56 GiB |
 | llama-server CPU | `LLAMACPP_THREADS` (quota from Compose `cpus`) |
 | llama-server RAM | `MEMORY_BUDGET_GB` (Compose `mem_limit`) |
 | Gateway CPU | `INFERENCE_CPUS` |
@@ -134,12 +135,13 @@ available through `docker-compose.ollama.yml`.
 | Generation concurrency | `MAX_CONCURRENT_REQUESTS` (keep <= `LLAMACPP_PARALLEL`) |
 | Queue | `MAX_QUEUE_SIZE` |
 | Loaded models | 1 |
-| Per-slot context | `MAX_CONTEXT_LENGTH` |
+| Per-slot context | `MAX_CONTEXT_LENGTH` (262144 with YaRN for the default GGUF) |
 | Total engine context | `MAX_CONTEXT_LENGTH * LLAMACPP_PARALLEL` |
 
 ## Model integrity
 
-`models/manifest.yaml` records production model identities and reviewed digests. Do not silently change a recorded digest.
+`models/manifest.yaml` records production model identities and reviewed digests. The default
+`qwen3-30b-a3b-q6` entry pins the Q6_K GGUF SHA-256. Do not silently change a recorded digest.
 
 The installer verifies that at least one GGUF is mounted but never replaces model files. Model
 digest changes should be reviewed separately before updating the manifest.

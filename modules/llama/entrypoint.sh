@@ -113,9 +113,9 @@ append "${LLAMA_PORT:-8080}"
 alias="${LLAMA_ALIAS:-${LLAMACPP_ALIAS:-}}"
 [ -n "$alias" ] && add_valued --alias "$alias"
 
-context="${LLAMA_CTX_SIZE:-${MAX_CONTEXT_LENGTH:-16384}}"
+context="${LLAMA_CTX_SIZE:-${MAX_CONTEXT_LENGTH:-262144}}"
 parallel="${LLAMACPP_PARALLEL:-1}"
-case "$context" in '' | *[!0-9]*) context=16384 ;; esac
+case "$context" in '' | *[!0-9]*) context=262144 ;; esac
 case "$parallel" in '' | *[!0-9]*) parallel=1 ;; esac
 add_valued --ctx-size "$((context * parallel))"
 

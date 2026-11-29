@@ -123,7 +123,8 @@ def test_remote_gateway_configuration_is_documented() -> None:
     assert "LLAMACPP_BIND_ADDRESS:-127.0.0.1" in compose
     assert "LLAMACPP_THREADS=${LLAMACPP_THREADS:-8}" in compose
     assert "LLAMACPP_BATCH_THREADS=${LLAMACPP_BATCH_THREADS:-8}" in compose
-    assert "MEMORY_BUDGET_GB:-10" in compose
+    assert "MEMORY_BUDGET_GB:-56" in compose
+    assert "LLAMA_CTX_SIZE=${MAX_CONTEXT_LENGTH:-262144}" in compose
     assert "pids_limit: 256" in compose
     assert "start_period: 300s" in compose
     assert "MAX_LOADED_MODELS=1" in env_example

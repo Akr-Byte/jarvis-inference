@@ -40,7 +40,10 @@ OPTIONAL_FLAGS = {
     "--mlock": "mlock",
     "--n-gpu-layers": "gpu_layers",
     "--parallel": "parallel_slots",
+    "--pooling": "pooling",
     "--reasoning-format": "reasoning_format",
+    "--rope-scaling": "rope_scaling",
+    "--rope-scale": "rope_scale",
     "--spec-draft-model": "spec_draft_model",
     "--spec-draft-n-max": "spec_draft_n_max",
     "--spec-draft-n-min": "spec_draft_n_min",
@@ -271,6 +274,25 @@ class LlamaCppRuntime:
                 reasoning_format,
             )
             reasoning_format = ""
+        rope_scaling = settings.llamacpp_rope_scaling
+        if rope_scaling and rope_scaling not in {"none", "linear", "yarn"}:
+            logger.warning(
+                "ignoring unsupported LLAMACPP_ROPE_SCALING=%r; use linear or yarn",
+                rope_scaling,
+            )
+            rope_scaling = ""
+        rope_scale = (
+            settings.llamacpp_rope_scale
+            if rope_scaling in {"linear", "yarn"} and settings.llamacpp_rope_scale > 1
+            else 0.0
+        )
+        pooling = settings.llamacpp_pooling
+        if pooling and pooling not in {"none", "mean", "cls", "last", "rank"}:
+            logger.warning(
+                "ignoring unsupported LLAMACPP_POOLING=%r; use mean, cls, last or rank",
+                pooling,
+            )
+            pooling = ""
         valued: list[tuple[str, str | None, str]] = [
             ("--alias", self.active_model_id or settings.llamacpp_alias or None, "alias"),
             (
@@ -299,6 +321,9 @@ class LlamaCppRuntime:
             ),
             ("--parallel", str(settings.llamacpp_parallel), "parallel_slots"),
             ("--reasoning-format", reasoning_format or None, "reasoning_format"),
+            ("--rope-scaling", rope_scaling or None, "rope_scaling"),
+            ("--rope-scale", f"{rope_scale:g}" if rope_scale else None, "rope_scale"),
+            ("--pooling", pooling or None, "pooling"),
             ("--threads-batch", str(settings.llamacpp_batch_threads), "batch_threads"),
             ("--load-mode", "mlock" if settings.llamacpp_mlock else None, "load_mode"),
         ]
@@ -352,6 +377,15 @@ class LlamaCppRuntime:
             flag,
         )
         return False
+
+    def _effective_context_capacity(self, trained_context: int) -> int:
+        """Trained context extended by an explicit RoPE scaling factor."""
+        if (
+            settings.llamacpp_rope_scaling in {"linear", "yarn"}
+            and settings.llamacpp_rope_scale > 1
+        ):
+            return int(trained_context * settings.llamacpp_rope_scale)
+        return trained_context
 
     async def start(self, model_id: str | None = None) -> None:
         if not settings.llamacpp_managed:
@@ -426,11 +460,14 @@ class LlamaCppRuntime:
                 )
                 if (
                     self.model_context_capability
-                    and settings.max_context_length > self.model_context_capability
+                    and settings.max_context_length
+                    > self._effective_context_capacity(self.model_context_capability)
                 ):
                     raise RuntimeError(
                         f"configured context {settings.max_context_length} exceeds the model's "
-                        f"trained context {self.model_context_capability}"
+                        f"effective context "
+                        f"{self._effective_context_capacity(self.model_context_capability)} "
+                        f"(trained {self.model_context_capability})"
                     )
                 if settings.max_context_length < 1 or settings.llamacpp_parallel < 1:
                     raise RuntimeError("context and parallel sequence settings must be positive")
@@ -824,7 +861,12 @@ def validate_runtime_tuning() -> None:
                 settings.llamacpp_threads,
                 logical,
             )
-    if settings.llamacpp_embeddings and not settings.llamacpp_managed:
+    extra_args = os.getenv("LLAMA_EXTRA_ARGS", "")
+    if (
+        settings.llamacpp_embeddings
+        and not settings.llamacpp_managed
+        and "--embedding" not in extra_args
+    ):
         logger.warning(
             "LLAMACPP_EMBEDDINGS=true but the external llama-server was not started by the gateway; "
             "pass --embedding via LLAMA_EXTRA_ARGS or use managed mode, otherwise embedding "

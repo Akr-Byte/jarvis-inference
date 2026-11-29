@@ -133,4 +133,6 @@ def test_models_endpoint_contains_concrete_ids() -> None:
     response = TestClient(app).get("/v1/models")
 
     assert response.status_code == 200
-    assert all(":" in item["id"] for item in response.json()["data"])
+    ids = [item["id"] for item in response.json()["data"]]
+    assert ids
+    assert "qwen3-30b-a3b-q6" in ids

@@ -57,14 +57,14 @@ gateway normally does not need a restart as long as the public alias stays the s
 1. Put the new GGUF in the host `MODEL_DIRECTORY`:
 
    ```bash
-   cp /path/to/new-model.gguf ~/models/
+   cp /path/to/new-model.gguf ~/models/qwen3-benchmark/
    ```
 
 2. Pin the file when several GGUFs are mounted. Compose forwards `LLAMA_MODEL`; otherwise the
    entrypoint selects the first path in sorted order and warns:
 
    ```bash
-   export LLAMA_MODEL=/models/new-model.gguf
+   export LLAMA_MODEL=/models/qwen3-benchmark/new-model.gguf
    ```
 
 3. Recreate the engine, then verify:
@@ -76,7 +76,7 @@ gateway normally does not need a restart as long as the public alias stays the s
    ```
 
 If the alias also changes, update `LLAMACPP_ALIAS`, `MODEL_REGISTRY` and `DEFAULT_MODEL` in `.env`
-and recreate both services:
+and recreate both services. The shipped default triple is `qwen3-30b-a3b-q6`.
 
 ```bash
 docker compose up -d --force-recreate llama-server jarvis-inference

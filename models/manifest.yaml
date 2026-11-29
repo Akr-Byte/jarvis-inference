@@ -1,22 +1,27 @@
 version: 1
 models:
-  - name: qwen3:1.7b
+  - name: qwen3-30b-a3b-q6
     role: default
     required: true
+    digest: "fe1523ba41af72ac07343c537bd55d7cd06ad88d8e8c1b044252d08e31f80cb2"
+    max_context: 262144
+  - name: qwen3:1.7b
+    role: fallback
+    required: false
     digest: ""
     max_context: 8192
   - name: qwen3:4b
-    role: reasoning
-    required: true
+    role: fallback
+    required: false
     digest: ""
     max_context: 8192
   - name: qwen3:8b
-    role: reasoning
-    required: true
+    role: fallback
+    required: false
     digest: ""
     max_context: 8192
   - name: nomic-embed-text
-    role: embedding
-    required: true
+    role: fallback
+    required: false
     digest: ""
     max_context: 2048

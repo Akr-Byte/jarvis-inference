@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.8.0
+
+### Changed
+
+- Default local model is now `qwen3-30b-a3b-q6`, served from `~/models/qwen3-benchmark/Qwen3-30B-A3B-Q6_K.gguf` (container path `/models/qwen3-benchmark/Qwen3-30B-A3B-Q6_K.gguf`) with a 262144-token context enabled by YaRN scaling.
+- Tracked defaults, the workstation example, Compose engine settings, provider example, manifest digest, docs and tests now match the new default. Native managed mode accepts explicit RoPE scaling and pooling settings so a trained window can be extended safely. The separate 16 GiB constrained-homelab example intentionally keeps its small Ollama models.
+- Chat and embeddings are now served by the same default GGUF by enabling `--embedding --pooling mean`; embedding readiness and preflight no longer depend on a second model.
+
 ## 0.7.0
 
 ### Changed

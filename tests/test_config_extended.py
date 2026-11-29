@@ -88,7 +88,7 @@ def test_context_default_matches_documented_limit(monkeypatch) -> None:
 
     settings = Settings()
 
-    assert settings.max_context_length == 16384
+    assert settings.max_context_length == 262144
 
 
 def test_active_backend_reports_ollama_without_llamacpp(monkeypatch) -> None:

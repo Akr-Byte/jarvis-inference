@@ -35,7 +35,10 @@ def test_unknown_model() -> None:
 def test_models() -> None:
     response = TestClient(app).get("/v1/models")
     assert response.status_code == 200
-    assert all(":" in item["id"] for item in response.json()["data"])
+    ids = [item["id"] for item in response.json()["data"]]
+    assert ids
+    assert all(item["object"] == "model" for item in response.json()["data"])
+    assert "qwen3-30b-a3b-q6" in ids
 
 
 def test_success_preserves_request_id(monkeypatch) -> None:

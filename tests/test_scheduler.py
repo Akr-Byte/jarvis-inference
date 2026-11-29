@@ -150,7 +150,9 @@ async def test_resource_pressure_is_normalized(monkeypatch, scheduler: Scheduler
 
 
 @pytest.mark.asyncio
-async def test_readiness_reports_model_availability(scheduler: Scheduler) -> None:
+async def test_readiness_reports_model_availability(monkeypatch, scheduler: Scheduler) -> None:
+    # This fixture advertises the two legacy Ollama IDs; scope the registry to them.
+    monkeypatch.setenv("MODEL_REGISTRY", "qwen3:1.7b,qwen3:4b")
     scheduler._ollama = FakeBackend()
     result = await scheduler.readiness()
     assert result["ready"] is True

@@ -10,7 +10,7 @@
 
 providers:
   # Required local llama.cpp engine from docker-compose.yml. Its model ID is
-  # the LLAMACPP_ALIAS served by the llama-server container (default: default-model).
+  # the LLAMACPP_ALIAS served by the llama-server container (default: qwen3-30b-a3b-q6).
   local:
     type: llamacpp
     base_url: http://llama-server:8080
@@ -56,7 +56,7 @@ providers:
 models:
   local-chat:
     provider: local
-    upstream_model: default-model
+    upstream_model: qwen3-30b-a3b-q6
 
   remote-chat:
     provider: remote
