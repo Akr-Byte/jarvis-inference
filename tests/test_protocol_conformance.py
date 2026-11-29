@@ -8,6 +8,7 @@ from jarvis_core.protocol import (
     INFERENCE_PROTOCOL_HEADER,
     INFERENCE_PROTOCOL_VERSION,
     REQUEST_ID_HEADER,
+    TENANT_ID_HEADER,
     negotiate,
     parse_protocol_header,
 )
@@ -19,6 +20,7 @@ def test_inference_protocol_constants_match_core():
     assert api.INFERENCE_PROTOCOL_HEADER == INFERENCE_PROTOCOL_HEADER
     assert api.INFERENCE_PROTOCOL_VERSION == INFERENCE_PROTOCOL_VERSION
     assert api.REQUEST_ID_HEADER == REQUEST_ID_HEADER
+    assert api.TENANT_ID_HEADER == TENANT_ID_HEADER
 
 
 def test_negotiation_accepts_current_and_rejects_future():

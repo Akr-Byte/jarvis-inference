@@ -20,14 +20,20 @@ from jarvis_core import (
 )
 from jarvis_core.error_envelope import ErrorEnvelope
 
+TENANT_ID_HEADER = "X-Jarvis-Tenant-ID"
+ACTOR_ID_HEADER = "X-Jarvis-Actor-ID"
+
 try:
     from jarvis_core.protocol import (
         CORRELATION_ID_HEADER,
         INFERENCE_PROTOCOL_HEADER,
         INFERENCE_PROTOCOL_VERSION,
         REQUEST_ID_HEADER,
+        TENANT_ID_HEADER as CORE_TENANT_ID_HEADER,
         parse_protocol_header,
     )
+
+    TENANT_ID_HEADER = CORE_TENANT_ID_HEADER
 except Exception:  # pragma: no cover
     CORRELATION_ID_HEADER = "X-Correlation-ID"
     INFERENCE_PROTOCOL_HEADER = "X-Jarvis-Inference-Protocol-Version"
@@ -39,7 +45,7 @@ from starlette.background import BackgroundTask
 from inference.config import settings
 from inference.errors import InferenceError
 from inference.llamacpp_runtime import runtime
-from inference.metrics import render
+from inference.metrics import ATTRIBUTED_REQUESTS, render
 from inference.model_registry import model_details, registry_status
 from inference.models import model_manager
 from inference.resources import status as resource_status
@@ -65,6 +71,51 @@ UNSUPPORTED_CHAT_PARAMS = frozenset(
 )
 
 
+def _safe_attribution(value: str | None, *, limit: int = 128) -> str | None:
+    """Sanitize an attribution header for safe echo and logging.
+
+    Values are caller-controlled, so strip control characters and cap length
+    before reflecting them into response headers or log records.
+    """
+    if not value:
+        return None
+    cleaned = "".join(c for c in value if c.isprintable()).strip()[:limit]
+    return cleaned or None
+
+
+def _attribution(request: Request | None) -> tuple[str | None, str | None]:
+    if request is None:
+        return None, None
+    return (
+        _safe_attribution(request.headers.get(TENANT_ID_HEADER)),
+        _safe_attribution(request.headers.get(ACTOR_ID_HEADER)),
+    )
+
+
+def _attribution_headers(request: Request | None) -> dict[str, str]:
+    """Echo sanitized consumer attribution back to the caller."""
+    headers: dict[str, str] = {}
+    tenant, actor = _attribution(request)
+    if tenant:
+        headers[TENANT_ID_HEADER] = tenant
+    if actor:
+        headers[ACTOR_ID_HEADER] = actor
+    return headers
+
+
+def _record_attribution(request: Request, model: str) -> None:
+    """Emit a bounded attribution metric and a redacted access log line."""
+    tenant, actor = _attribution(request)
+    scope = "tenant" if tenant else "user" if actor else "none"
+    ATTRIBUTED_REQUESTS.labels(model=model, scope=scope).inc()
+    logger.info(
+        "inference.attribution request_id=%s model=%s scope=%s",
+        _request_id(request),
+        model,
+        scope,
+    )
+
+
 def _trace_headers(request_id: str, correlation_id: str | None = None) -> dict[str, str]:
     """Response headers that carry trace context back to the caller."""
     headers = {REQUEST_ID_HEADER: request_id}
@@ -85,7 +136,10 @@ def _error_headers(
 
 
 def _error_response(
-    exc: InferenceError, request_id: str, correlation_id: str | None = None
+    exc: InferenceError,
+    request_id: str,
+    correlation_id: str | None = None,
+    request: Request | None = None,
 ) -> JSONResponse:
     """OpenAI-compatible `{"error": {...}}` envelope (GW-7)."""
     envelope = ErrorEnvelope(
@@ -100,7 +154,10 @@ def _error_response(
     return JSONResponse(
         status_code=exc.status_code,
         content=payload,
-        headers=_error_headers(request_id, exc, correlation_id),
+        headers={
+            **_error_headers(request_id, exc, correlation_id),
+            **_attribution_headers(request),
+        },
     )
 
 
@@ -185,11 +242,12 @@ async def embeddings(
     try:
         vectors = await scheduler.embeddings(model, inputs, request_id=request_id)
     except InferenceError as exc:
-        return _error_response(exc, request_id, correlation_id)
+        return _error_response(exc, request_id, correlation_id, request)
     estimated_tokens = max(1, (sum(len(str(item)) for item in inputs) + 2 * len(inputs)) // 3)
-    headers = {REQUEST_ID_HEADER: request_id}
-    if correlation_id:
-        headers[CORRELATION_ID_HEADER] = correlation_id
+    headers = {
+        **_trace_headers(request_id, correlation_id),
+        **_attribution_headers(request),
+    }
     return JSONResponse(
         content={
             "object": "list",
@@ -243,9 +301,10 @@ async def models(
                     "capabilities": ["chat", "streaming"],
                 }
             )
-    headers = {REQUEST_ID_HEADER: request_id}
-    if correlation_id:
-        headers[CORRELATION_ID_HEADER] = correlation_id
+    headers = {
+        **_trace_headers(request_id, correlation_id),
+        **_attribution_headers(request),
+    }
     return JSONResponse(content={"object": "list", "data": data}, headers=headers)
 
 
@@ -314,9 +373,10 @@ async def capabilities(
             "embedding_timeout_seconds": settings.embedding_timeout_seconds,
         },
     }
-    headers = {REQUEST_ID_HEADER: request_id}
-    if correlation_id:
-        headers[CORRELATION_ID_HEADER] = correlation_id
+    headers = {
+        **_trace_headers(request_id, correlation_id),
+        **_attribution_headers(request),
+    }
     return JSONResponse(content=payload, headers=headers)
 
 
@@ -533,13 +593,17 @@ async def chat(
     _auth(_bearer(authorization))
     request_id = _request_id(request)
     correlation_id = _correlation_id(request)
-    trace_headers = _trace_headers(request_id, correlation_id)
+    trace_headers = {
+        **_trace_headers(request_id, correlation_id),
+        **_attribution_headers(request),
+    }
     body = payload.model_dump(exclude_none=True)
     body["model"] = body.get("model") or settings.default_model
+    _record_attribution(request, str(body["model"]))
     try:
         model_manager.validate_chat(str(body["model"]))
     except InferenceError as exc:
-        return _error_response(exc, request_id, correlation_id)
+        return _error_response(exc, request_id, correlation_id, request)
     # Honest rejection for tolerated-but-unimplemented parameters (GW-11):
     # silently dropping them makes clients believe their settings took effect.
     unsupported = sorted(set(body).intersection(UNSUPPORTED_CHAT_PARAMS))
@@ -556,7 +620,10 @@ async def chat(
                     "request_id": request_id,
                 }
             },
-            headers=_error_headers(request_id, correlation_id=correlation_id),
+            headers={
+                **_error_headers(request_id, correlation_id=correlation_id),
+                **_attribution_headers(request),
+            },
         )
     # tool_choice honesty (GW-11): the backend ignores tool_choice entirely.
     # The only enforceable value is "none", which the gateway applies itself
@@ -570,7 +637,7 @@ async def chat(
         try:
             lease = await scheduler.prepare_stream(body, request_id=request_id)
         except InferenceError as exc:
-            return _error_response(exc, request_id, correlation_id)
+            return _error_response(exc, request_id, correlation_id, request)
         return StreamingResponse(
             _stream(body, request_id, lease),
             media_type="text/event-stream",
@@ -584,7 +651,7 @@ async def chat(
     try:
         result = await scheduler.chat(body, request_id=request_id)
     except InferenceError as exc:
-        return _error_response(exc, request_id, correlation_id)
+        return _error_response(exc, request_id, correlation_id, request)
     result.pop("_inference", None)
     result.setdefault("id", request_id)
     result.setdefault("created", int(time.time()))
