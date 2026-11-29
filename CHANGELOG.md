@@ -2,6 +2,10 @@
 
 ## 0.7.0
 
+### Changed
+
+- CI evidence-artifact uploads are best-effort: an exhausted organization artifact storage quota can no longer fail a validation run. Retention remains organization-configured.
+
 ### Added
 
 - Protocol v1 groundwork: inference protocol header/correlation/request-id propagation on key endpoints, capability response enriched with protocol metadata, and alignment with Core 0.20.0 protocol primitives.
