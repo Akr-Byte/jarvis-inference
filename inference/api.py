@@ -61,6 +61,85 @@ UNSUPPORTED_CHAT_PARAMS = frozenset(
     }
 )
 
+# Qwen3's bundled chat template emits `<think>\n\n</think>` when reasoning is
+# explicitly disabled. That empty wrapper is a template artifact, not model
+# output: strip it so clients do not have to parse provider-specific markup.
+_THINK_OPEN = "<think>"
+_THINK_CLOSE = "</think>"
+
+
+def _ends_with_partial(text: str, token: str) -> bool:
+    return any(text.endswith(token[:size]) for size in range(1, len(token)))
+
+
+class _EmptyThinkFilter:
+    """Remove only empty think wrappers, even when split across SSE chunks."""
+
+    def __init__(self) -> None:
+        self._buffer = ""
+        self._in_think = False
+
+    def feed(self, text: str) -> str:
+        if not isinstance(text, str):
+            return text
+        self._buffer += text
+        emitted: list[str] = []
+        while self._buffer:
+            if not self._in_think:
+                index = self._buffer.find(_THINK_OPEN)
+                if index < 0:
+                    # Keep a possible partial opening tag for the next chunk.
+                    safe = len(self._buffer) - (len(_THINK_OPEN) - 1)
+                    if safe > 0:
+                        emitted.append(self._buffer[:safe])
+                        self._buffer = self._buffer[safe:]
+                    break
+                if index:
+                    emitted.append(self._buffer[:index])
+                    self._buffer = self._buffer[index:]
+                self._in_think = True
+            close = self._buffer.find(_THINK_CLOSE, len(_THINK_OPEN))
+            if close >= 0:
+                inner = self._buffer[len(_THINK_OPEN) : close]
+                if not inner.strip():
+                    self._buffer = self._buffer[close + len(_THINK_CLOSE) :].lstrip()
+                    self._in_think = False
+                    continue
+                # Non-empty reasoning is real output; preserve it verbatim.
+                emitted.append(self._buffer)
+                self._buffer = ""
+                self._in_think = False
+                break
+            inner = self._buffer[len(_THINK_OPEN) :]
+            if inner.strip() and not _ends_with_partial(inner, _THINK_CLOSE):
+                emitted.append(self._buffer)
+                self._buffer = ""
+                self._in_think = False
+                break
+            break
+        return "".join(emitted)
+
+    def flush(self) -> str:
+        value = self._buffer
+        self._buffer = ""
+        self._in_think = False
+        return value
+
+
+def _strip_empty_think(text: str) -> str:
+    filter_ = _EmptyThinkFilter()
+    return filter_.feed(text) + filter_.flush()
+
+
+def _stream_content_chunk(request_id: str, model: str, content: str) -> dict:
+    return {
+        "id": request_id,
+        "object": "chat.completion.chunk",
+        "created": int(time.time()),
+        "model": model,
+        "choices": [{"index": 0, "delta": {"content": content}, "finish_reason": None}],
+    }
+
 
 def _safe_attribution(value: str | None, *, limit: int = 128) -> str | None:
     """Sanitize an attribution header for safe echo and logging.
@@ -683,6 +762,10 @@ async def chat(
     except InferenceError as exc:
         return _error_response(exc, request_id, correlation_id, request)
     result.pop("_inference", None)
+    for choice in result.get("choices", []):
+        message = choice.get("message")
+        if isinstance(message, dict) and isinstance(message.get("content"), str):
+            message["content"] = _strip_empty_think(message["content"])
     result.setdefault("id", request_id)
     result.setdefault("created", int(time.time()))
     result.setdefault("object", "chat.completion")
@@ -699,6 +782,7 @@ async def _stream(
     backend = lease.backend or scheduler.backend
     protocol = lease.protocol or ("ollama" if backend.name == "ollama" else "openai")
     openai_done_sent = False
+    think_filter = _EmptyThinkFilter()
     # OpenAI streaming semantics (GW-4a): when the client asks for usage via
     # stream_options.include_usage, the usage object ships in a final
     # usage-only chunk with empty choices — not inside the content chunk.
@@ -804,6 +888,10 @@ async def _stream(
                 # sentinel when the backend did not send one (GW-21).
                 stripped = line.strip()
                 if stripped == "[DONE]":
+                    tail = think_filter.flush()
+                    if tail:
+                        chunk = _stream_content_chunk(request_id, model, tail)
+                        yield f"data: {json.dumps(chunk)}\n\n"
                     openai_done_sent = True
                     yield f"data: {line}\n\n"
                     continue
@@ -813,12 +901,27 @@ async def _stream(
                         event = json.loads(stripped)
                     except (TypeError, ValueError):
                         event = None
-                if isinstance(event, dict) and event.get("model") not in {None, model}:
-                    # Never leak an upstream provider alias back to clients.
+                if isinstance(event, dict):
                     event = dict(event)
-                    event["model"] = model
-                    line = json.dumps(event)
-                    stripped = line
+                    changed = False
+                    for choice in event.get("choices") or []:
+                        if not isinstance(choice, dict):
+                            continue
+                        delta = choice.get("delta")
+                        if isinstance(delta, dict) and isinstance(delta.get("content"), str):
+                            filtered = think_filter.feed(delta["content"])
+                            if filtered != delta["content"]:
+                                delta = dict(delta)
+                                delta["content"] = filtered
+                                choice["delta"] = delta
+                                changed = True
+                    if event.get("model") not in {None, model}:
+                        # Never leak an upstream provider alias back to clients.
+                        event["model"] = model
+                        changed = True
+                    if changed:
+                        line = json.dumps(event)
+                        stripped = line
                 if not include_usage and '"usage"' in stripped:
                     # The backend is always asked for a usage chunk so the
                     # gateway can meter tokens. Clients that did not set
@@ -841,5 +944,9 @@ async def _stream(
         yield f"data: {json.dumps(error_event)}\n\n"
         yield "data: [DONE]\n\n"
         return
+    tail = think_filter.flush()
+    if tail:
+        chunk = _stream_content_chunk(request_id, model, tail)
+        yield f"data: {json.dumps(chunk)}\n\n"
     if not openai_done_sent:
         yield "data: [DONE]\n\n"

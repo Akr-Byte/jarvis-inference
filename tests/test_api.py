@@ -83,6 +83,32 @@ def test_chat_echoes_safe_correlation_id(monkeypatch) -> None:
     assert response.headers["X-Correlation-ID"] == "task-42"
 
 
+def test_chat_strips_only_empty_think_wrappers(monkeypatch) -> None:
+    async def fake_chat(payload: dict, request_id: str | None = None) -> dict:
+        content = payload["messages"][0]["content"]
+        return {
+            "model": payload["model"],
+            "choices": [{"message": {"role": "assistant", "content": content}}],
+            "usage": {},
+        }
+
+    monkeypatch.setattr(scheduler, "chat", fake_chat)
+    client = TestClient(app)
+    request = {
+        "model": "qwen3:1.7b",
+        "messages": [{"role": "user", "content": "<think>\n\n</think>\n\nEMPTY-WRAPPER-OK"}],
+    }
+    response = client.post("/v1/chat/completions", json=request)
+    assert response.json()["choices"][0]["message"]["content"] == "EMPTY-WRAPPER-OK"
+
+    request["messages"][0]["content"] = "<think>real thoughts</think>\n\nKEEP-REASONING"
+    response = client.post("/v1/chat/completions", json=request)
+    assert (
+        response.json()["choices"][0]["message"]["content"]
+        == "<think>real thoughts</think>\n\nKEEP-REASONING"
+    )
+
+
 def test_chat_error_echoes_correlation_id() -> None:
     response = TestClient(app).post(
         "/v1/chat/completions",
@@ -476,6 +502,39 @@ def test_stream_include_usage_emits_usage_only_chunk(monkeypatch) -> None:
     assert len(usage_chunks) == 1
     assert usage_chunks[0]["usage"]["prompt_tokens"] == 7
     assert usage_chunks[0]["usage"]["total_tokens"] == 12
+
+
+def test_stream_strips_empty_think_wrapper_split_across_chunks(monkeypatch) -> None:
+    """Qwen3's empty think wrapper must not leak through llama.cpp SSE."""
+    lease = _prepare_stream_stub(
+        monkeypatch,
+        [
+            json.dumps({"choices": [{"delta": {"content": "<think>\n\n</th"}}]}),
+            json.dumps({"choices": [{"delta": {"content": "ink>\n\nA"}}]}),
+            json.dumps({"choices": [{"delta": {"content": "-OK"}}]}),
+            "[DONE]",
+        ],
+    )
+    lease.protocol = "openai"
+    response = TestClient(app).post(
+        "/v1/chat/completions",
+        json={
+            "model": "qwen3:1.7b",
+            "messages": [{"role": "user", "content": "hi"}],
+            "stream": True,
+            "chat_template_kwargs": {"enable_thinking": False},
+        },
+    )
+
+    assert response.status_code == 200
+    chunks = [
+        json.loads(line[6:])
+        for line in response.text.splitlines()
+        if line.startswith("data: ") and not line.endswith("[DONE]")
+    ]
+    contents = [chunk["choices"][0]["delta"]["content"] for chunk in chunks if chunk.get("choices")]
+    assert "".join(contents) == "A-OK"
+    assert "<think>" not in response.text
 
 
 def test_stream_defaults_keep_inline_usage_chunk(monkeypatch) -> None:
