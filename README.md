@@ -135,6 +135,17 @@ curl -sS http://127.0.0.1:8080/ready
 curl -sS -H "Authorization: Bearer $INFERENCE_API_KEY" http://127.0.0.1:8080/v1/capabilities
 ```
 
+## Pod-to-pod consumers
+
+For a personal testing deployment where Forge calls this gateway over a Docker network
+instead of `host.docker.internal`, create a shared `jarvis-ai` network and start with
+`docker compose -f docker-compose.yml -f docker-compose.forge-network.yml up -d --build`.
+Only the authenticated gateway joins the shared network; the unauthenticated
+`llama-server` stays on the project network. The end-to-end setup, including the
+GitHub webhook bot and required secrets, is documented in
+[Forge's personal-use guide](https://github.com/Akr-Byte/Forge/blob/master/docs/personal-use.md).
+Keep `INFERENCE_BIND_ADDRESS=127.0.0.1` for this local pod-to-pod path.
+
 ## Install
 
 For a dedicated inference VM serving either standalone Jarvis or AI Stack, set before install:

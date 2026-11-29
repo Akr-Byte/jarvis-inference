@@ -1,0 +1,17 @@
+# Personal/testing override for a pod-to-pod Forge consumer. Requires a
+# pre-created external network shared with Forge:
+#
+#   docker network inspect jarvis-ai >/dev/null 2>&1 || docker network create jarvis-ai
+#   docker compose -f docker-compose.yml -f docker-compose.forge-network.yml up -d --build
+#
+# Only the authenticated gateway joins the shared network. The unauthenticated
+# llama-server stays on the project network and is reached by the gateway at
+# http://llama-server:8080.
+services:
+  jarvis-inference:
+    networks:
+      - jarvis-ai
+
+networks:
+  jarvis-ai:
+    external: true

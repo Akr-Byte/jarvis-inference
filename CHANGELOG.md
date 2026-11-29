@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `docker-compose.forge-network.yml` attaches only the authenticated gateway to a shared `jarvis-ai` Docker network for pod-to-pod Forge consumers; the unauthenticated llama-server stays on the project network. README links the end-to-end personal-use guide.
+
 ## 0.8.0
 
 ### Changed
