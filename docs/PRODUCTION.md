@@ -101,6 +101,23 @@ For a manual remote-endpoint smoke test, call the configured upstream with its o
 the gateway with `INFERENCE_API_KEY` and the public model ID; response bodies and logs must never
 contain either secret.
 
+### Dedicated embedding engine (opt-in)
+
+The default profile serves chat and embeddings from `qwen3-30b-a3b-q6`. If embedding volume grows,
+keep that chat default and add a second, small llama.cpp engine:
+
+```bash
+cp config/providers.nomic-embeddings.example.yaml config/providers.yaml
+chmod 644 config/providers.yaml
+# Set NOMIC_EMBEDDING_GGUF in .env to a GGUF path inside /models.
+docker compose -f docker-compose.yml -f docker-compose.nomic-embeddings.yml up -d --build
+```
+
+The overlay publishes the unauthenticated embedding engine on loopback port 8082 only and marks it
+optional, so `/ready` degrades rather than failing when it is unavailable. Verify with
+`curl -fsS http://127.0.0.1:8080/ready` and an embeddings request for `nomic-embed-text`. Removing
+the overlay and `INFERENCE_PROVIDERS_CONFIG` restores the shared-model default.
+
 ## Operations
 
 ```bash
@@ -132,7 +149,7 @@ available through `docker-compose.ollama.yml`.
 | llama-server RAM | `MEMORY_BUDGET_GB` (Compose `mem_limit`) |
 | Gateway CPU | `INFERENCE_CPUS` |
 | Gateway RAM | `INFERENCE_MEMORY_LIMIT` |
-| Generation concurrency | `MAX_CONCURRENT_REQUESTS` (keep <= `LLAMACPP_PARALLEL`) |
+| Generation concurrency | `MAX_CONCURRENT_REQUESTS` (default 4; the single engine slot pipelines queued requests) |
 | Queue | `MAX_QUEUE_SIZE` |
 | Loaded models | 1 |
 | Per-slot context | `MAX_CONTEXT_LENGTH` (262144 with YaRN for the default GGUF) |

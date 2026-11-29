@@ -96,7 +96,10 @@ bash scripts/benchmark.sh
 ```
 
 It uses `DEFAULT_MODEL` from `.env` and reports median total latency, time to first token and decode
-tokens/s. Useful engine-side checks:
+tokens/s. For candidate thread/slot changes, run `CONCURRENCY=4 REQUESTS=8 bash scripts/benchmark.sh`
+and compare wall time, p95 time-to-first-token and aggregate output tokens/s against the baseline.
+The measured baseline is 8 threads / 1 slot / gateway concurrency 4; 12-thread and 2-slot candidates
+regressed both p95 TTFT and aggregate throughput. Useful engine-side checks:
 
 ```bash
 # llama-server Prometheus metrics are enabled by LLAMACPP_METRICS=true.

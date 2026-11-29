@@ -367,9 +367,12 @@ Engine tuning compared with direct `llama-server` use:
 - Model discovery caches parsed GGUF headers by path, size and modification time and skips
   materialising tokenizer vocabulary arrays, so registry and status endpoints no longer re-parse
   every model on each request (a 150k-token vocabulary alone costs ~20 ms per scan).
-- Gateway concurrency should match `LLAMACPP_PARALLEL`; a mismatch is reported at startup because
-  excess requests would otherwise queue inside `llama-server` and hit gateway timeouts instead of a
-  clean `429`.
+- Gateway concurrency is a queueing knob, not a promise of engine parallelism. The default profile
+  intentionally uses `MAX_CONCURRENT_REQUESTS=4` with `LLAMACPP_PARALLEL=1`: the gateway accepts a
+  short burst while the single engine slot pipelines requests. Managed mode warns about a mismatch
+  because its admission path has different timeout behaviour. Raising `LLAMACPP_PARALLEL` is only
+  worthwhile after measuring p95 TTFT and aggregate tokens/s; the current 8-thread/1-slot values
+  beat 12-thread and 2-slot candidates in `docs/benchmarks/qwen3-local/results/multislot/COMPARISON.md`.
 - Managed mode binds `llama-server` to loopback by default. The engine has no authentication of its
   own, so binding it to a public interface bypasses gateway auth, admission and queueing.
 
@@ -403,7 +406,9 @@ engine port is published on loopback only; the authenticated gateway remains the
 point. Resource limits are derived from `LLAMACPP_THREADS` and `MEMORY_BUDGET_GB`.
 
 Run `bash scripts/benchmark.sh` before and after tuning. It reports median total latency, time to
-first token and decode tokens/s for the configured `DEFAULT_MODEL`.
+first token and decode tokens/s for the configured `DEFAULT_MODEL`. Set `CONCURRENCY=4 REQUESTS=8`
+to also report wall time, p95 time-to-first-token and aggregate output tokens/s; compare those
+numbers across thread/slot candidates before changing engine defaults.
 
 The constrained Ollama example is [.env.constrained-homelab.example](.env.constrained-homelab.example).
 It keeps 8K context, one active generation and the standalone Ollama backend. The installer creates
@@ -425,8 +430,9 @@ Constrained 2-vCPU / 10-GiB hosts (such as a small homelab VM) should retain the
 CPU limits onto a 2-vCPU VM without benchmarking and host-headroom checks.
 
 The default `MAX_LOADED_MODELS=1` is intentionally conservative. The default profile loads only
-`qwen3-30b-a3b-q6`; embeddings remain a separate provider. Benchmark any second model on the
-actual VM before raising this limit, because weights and 256K KV memory compete for the engine budget.
+`qwen3-30b-a3b-q6`, including embeddings via `--embedding --pooling mean`. Benchmark any second
+model on the actual VM before raising this limit, because weights and 256K KV memory compete for
+the engine budget. For higher embedding volume, use the opt-in dedicated-engine profile below.
 
 For CPU-only deployments, `MAX_CONTEXT_LENGTH` defaults to 262144 and request-level `num_ctx` overrides
 above that cap are rejected before queue admission. llama.cpp caps an unscaled model at its native
@@ -447,6 +453,23 @@ Configured models:
 - `qwen3-30b-a3b-q6` — default model (Qwen3-30B-A3B Q6_K, 256K YaRN context)
 - `qwen3:1.7b`, `qwen3:4b`, `qwen3:8b` — optional legacy Ollama profiles, not loaded by default
 - embeddings — served by `qwen3-30b-a3b-q6` with `mean` pooling; `nomic-embed-text` remains an optional Ollama profile
+
+### Optional dedicated embedding engine
+
+The shared GGUF is intentionally kept for low-volume embeddings. If retrieval volume grows, add a
+small dedicated engine without changing the chat default:
+
+```bash
+cp config/providers.nomic-embeddings.example.yaml config/providers.yaml
+chmod 644 config/providers.yaml
+# In .env: NOMIC_EMBEDDING_GGUF=/models/<nomic-embed-text-GGUF-filename>
+docker compose -f docker-compose.yml -f docker-compose.nomic-embeddings.yml up -d --build
+```
+
+This starts `jarvis-embed-server` on loopback port 8082 (2K context, `mean` pooling) and switches
+the gateway to provider routing: chat still goes to `qwen3-30b-a3b-q6`, embeddings go to
+`nomic-embed-text`. The embedding provider is optional, so a temporary outage degrades `/ready`
+without taking chat down. Unset `INFERENCE_PROVIDERS_CONFIG` to return to the shared-model default.
 
 ## Queueing and CPU-only operation
 
