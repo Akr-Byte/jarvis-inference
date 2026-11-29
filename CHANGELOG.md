@@ -5,6 +5,7 @@
 ### Added
 
 - Protocol v1 groundwork: inference protocol header/correlation/request-id propagation on key endpoints, capability response enriched with protocol metadata, and alignment with Core 0.20.0 protocol primitives.
+- Cross-repo conformance suite asserting inference protocol headers, versions, and negotiation against canonical Core v1 contracts.
 
 ## 0.6.1
 
