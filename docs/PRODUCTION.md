@@ -56,6 +56,12 @@ chmod 644 config/providers.yaml
 docker compose -f docker-compose.yml -f docker-compose.providers.yml up -d --build
 ```
 
+Providers with `type: anthropic` and `type: gemini` use native Messages/`generateContent`
+adapters instead of the OpenAI-compatible surface. They still read credentials from
+`api_key_env`/`api_key_file`, expose chat/streaming routes through the same `/v1` API, and
+translate tool calls and token usage into OpenAI-shaped responses. Embeddings are not
+supported by these native adapters; route embedding models to an OpenAI-compatible provider.
+
 `docker-compose.providers.yml` mounts the host YAML read-only at
 `/etc/jarvis/providers.yaml`. The gateway runs as UID 10001, so the mounted file must remain
 world-readable (`0644`); a `0600` file owned by the host user is not readable in the container.

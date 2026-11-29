@@ -9,6 +9,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from inference.backends.anthropic import AnthropicBackend
+from inference.backends.gemini import GeminiBackend
 from inference.backends.llamacpp import LlamaCppBackend
 from inference.backends.ollama import OllamaBackend
 from inference.backends.openai_compatible import OpenAICompatibleBackend
@@ -122,6 +124,24 @@ class ProviderRegistry:
                     max_connections=connections,
                     api_key=api_key,
                     connect_timeout_seconds=config.connect_timeout_seconds,
+                )
+            elif config.type == "anthropic":
+                backend = AnthropicBackend(
+                    config.base_url,
+                    api_key=api_key,
+                    timeout_seconds=timeout,
+                    connect_timeout_seconds=config.connect_timeout_seconds,
+                    max_connections=connections,
+                    name=config.name,
+                )
+            elif config.type == "gemini":
+                backend = GeminiBackend(
+                    config.base_url,
+                    api_key=api_key,
+                    timeout_seconds=timeout,
+                    connect_timeout_seconds=config.connect_timeout_seconds,
+                    max_connections=connections,
+                    name=config.name,
                 )
             else:
                 backend = OpenAICompatibleBackend(

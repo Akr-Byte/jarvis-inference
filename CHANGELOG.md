@@ -9,6 +9,7 @@
 - `/v1/chat/completions` now echoes a safe caller-supplied `X-Correlation-ID` on successful, streaming, and error responses, and includes it in error envelopes for end-to-end trace correlation.
 - Consumer attribution: `X-Jarvis-Tenant-ID` / `X-Jarvis-Actor-ID` are sanitized (control chars stripped, length-capped) and echoed on chat, embeddings, models, capabilities, and error responses. A bounded `inference_attributed_requests_total{scope}` metric and a redacted access log line record attribution without creating high-cardinality tenant labels.
 - HTTP-level provider-outage/failover acceptance tests: connection failures on the primary route transparently replay on a healthy fallback while preserving trace/attribution headers and never leaking upstream credentials or public model ids; open circuits skip the failed provider; non-retryable 4xx responses and total outages fail closed with an error envelope.
+- Native Anthropic Messages and Gemini `generateContent` provider adapters (no extra SDK dependencies): OpenAI-shaped chat, tool calls, catalogs and SSE streams are translated at the provider boundary; credentials stay in `x-api-key`/`x-goog-api-key` headers and are redacted from errors. Select with `type: anthropic` or `type: gemini` in `providers.yaml` (env/secret-file keys only).
 
 ## 0.6.1
 
