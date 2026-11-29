@@ -256,6 +256,10 @@ Provider behavior:
   for Ollama, llama.cpp, and OpenAI-compatible providers. Both can be set per provider.
 - `/v1/models` lists every configured public route, including embedding-only models. Capabilities
   and provider ownership remain available in `/v1/capabilities` and `/v1/providers`.
+- Model `capabilities` use a canonical vocabulary: `chat`, `streaming`, `embeddings`, `tools`,
+  `structured_output`, `vision`. Provider-specific aliases such as `function_calling`, `json_mode`
+  and `image` are normalized when the provider document is parsed, including fallback compatibility
+  checks, so clients always see the same names.
 
 Manual smoke test against a real OpenAI-compatible endpoint (set the model ID to one configured in
 `config/providers.yaml`):

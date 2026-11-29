@@ -7,9 +7,11 @@ from pathlib import Path
 import pytest
 
 from inference.provider_config import (
+    CAPABILITIES,
     ProviderConfigError,
     clear_provider_cache,
     load_provider_document,
+    normalize_capability,
     parse_provider_document,
 )
 
@@ -56,6 +58,37 @@ def test_parse_document_normalizes_types_and_defaults() -> None:
     assert document.chat_models == ("qwen3:1.7b", "gpt-4o-mini")
     assert document.embedding_models == ("nomic-embed-text",)
     assert document.default_embedding_model == "nomic-embed-text"
+
+
+def test_provider_specific_capability_aliases_are_normalized() -> None:
+    raw = _document()
+    raw["models"]["gpt-4o-mini"]["capabilities"] = [
+        "chat",
+        "streaming",
+        "function_calling",
+        "json_mode",
+        "image",
+    ]
+    document = parse_provider_document(raw)
+
+    assert document.models["gpt-4o-mini"].capabilities == (
+        "chat",
+        "streaming",
+        "tools",
+        "structured_output",
+        "vision",
+    )
+    assert normalize_capability("tool-use") == "tools"
+    assert set(CAPABILITIES).issuperset(document.models["gpt-4o-mini"].capabilities)
+
+
+def test_fallback_validation_uses_normalized_capabilities() -> None:
+    raw = _document()
+    raw["models"]["gpt-4o-mini"]["capabilities"] = ["chat", "streaming", "function_calling"]
+    raw["models"]["gpt-4o-mini"]["fallback"] = ["qwen3:1.7b"]
+
+    with pytest.raises(ProviderConfigError, match="must support capabilities"):
+        parse_provider_document(raw)
 
 
 def test_parse_document_rejects_embedded_credentials() -> None:
