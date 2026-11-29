@@ -10,6 +10,10 @@
 - Added an opt-in dedicated embedding profile (`config/providers.nomic-embeddings.example.yaml` plus `docker-compose.nomic-embeddings.yml`) for higher retrieval volume. The shared-model default is unchanged.
 - `scripts/benchmark.sh` now supports `CONCURRENCY` and reports p95 TTFT, wall time and aggregate output tokens/s. Benchmark evidence confirmed the 8-thread/1-slot defaults: 12-thread and 2-slot candidates regressed both latency and throughput.
 
+### Fixed
+
+- Qwen3's chat template emits an empty `<think></think>` wrapper when thinking is disabled. The gateway now strips only that empty wrapper from chat and streamed responses, including wrappers split across SSE chunks; real reasoning output is preserved.
+
 ## 0.7.0
 
 ### Changed
