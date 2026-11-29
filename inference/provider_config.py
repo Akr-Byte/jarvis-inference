@@ -32,7 +32,30 @@ PROVIDER_TYPES = {
     "gemini": "gemini",
     "google": "gemini",
 }
-CAPABILITIES = frozenset({"chat", "streaming", "embeddings"})
+CAPABILITIES = frozenset(
+    {"chat", "streaming", "embeddings", "tools", "structured_output", "vision"}
+)
+# Provider-specific names are normalized at parse time so routing, fallbacks
+# and /v1/capabilities all advertise the same canonical vocabulary.
+CAPABILITY_ALIASES = {
+    "tool": "tools",
+    "tool_use": "tools",
+    "function_calling": "tools",
+    "functions": "tools",
+    "json": "structured_output",
+    "json_mode": "structured_output",
+    "json_object": "structured_output",
+    "structured": "structured_output",
+    "image": "vision",
+    "multimodal": "vision",
+}
+
+
+def normalize_capability(value: str) -> str:
+    key = value.strip().lower().replace("-", "_")
+    return CAPABILITY_ALIASES.get(key, key)
+
+
 _SAFE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$")
 _ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
@@ -272,13 +295,19 @@ def _parse_capabilities(value: Any, label: str, source: str | None) -> tuple[str
         raise _error(source, f"{label} must be a non-empty list")
     capabilities: list[str] = []
     for item in value:
-        if not isinstance(item, str) or item not in CAPABILITIES:
+        if not isinstance(item, str):
             raise _error(
                 source,
                 f"{label} entries must be one of: {', '.join(sorted(CAPABILITIES))}",
             )
-        if item not in capabilities:
-            capabilities.append(item)
+        capability = normalize_capability(item)
+        if capability not in CAPABILITIES:
+            raise _error(
+                source,
+                f"{label} entries must be one of: {', '.join(sorted(CAPABILITIES))}",
+            )
+        if capability not in capabilities:
+            capabilities.append(capability)
     if "streaming" in capabilities and "chat" not in capabilities:
         raise _error(source, f"{label} streaming requires chat")
     return tuple(capabilities)
