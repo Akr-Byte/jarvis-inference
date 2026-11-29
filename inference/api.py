@@ -65,12 +65,18 @@ UNSUPPORTED_CHAT_PARAMS = frozenset(
 )
 
 
-def _error_headers(
-    request_id: str, exc: InferenceError | None = None, correlation_id: str | None = None
-) -> dict[str, str]:
+def _trace_headers(request_id: str, correlation_id: str | None = None) -> dict[str, str]:
+    """Response headers that carry trace context back to the caller."""
     headers = {REQUEST_ID_HEADER: request_id}
     if correlation_id:
         headers[CORRELATION_ID_HEADER] = correlation_id
+    return headers
+
+
+def _error_headers(
+    request_id: str, exc: InferenceError | None = None, correlation_id: str | None = None
+) -> dict[str, str]:
+    headers = _trace_headers(request_id, correlation_id)
     if exc is not None:
         retry_after = retry_after_seconds(exc.code)
         if retry_after is not None:
@@ -526,12 +532,14 @@ async def chat(
 ) -> object:
     _auth(_bearer(authorization))
     request_id = _request_id(request)
+    correlation_id = _correlation_id(request)
+    trace_headers = _trace_headers(request_id, correlation_id)
     body = payload.model_dump(exclude_none=True)
     body["model"] = body.get("model") or settings.default_model
     try:
         model_manager.validate_chat(str(body["model"]))
     except InferenceError as exc:
-        return _error_response(exc, request_id)
+        return _error_response(exc, request_id, correlation_id)
     # Honest rejection for tolerated-but-unimplemented parameters (GW-11):
     # silently dropping them makes clients believe their settings took effect.
     unsupported = sorted(set(body).intersection(UNSUPPORTED_CHAT_PARAMS))
@@ -548,7 +556,7 @@ async def chat(
                     "request_id": request_id,
                 }
             },
-            headers=_error_headers(request_id),
+            headers=_error_headers(request_id, correlation_id=correlation_id),
         )
     # tool_choice honesty (GW-11): the backend ignores tool_choice entirely.
     # The only enforceable value is "none", which the gateway applies itself
@@ -562,12 +570,12 @@ async def chat(
         try:
             lease = await scheduler.prepare_stream(body, request_id=request_id)
         except InferenceError as exc:
-            return _error_response(exc, request_id)
+            return _error_response(exc, request_id, correlation_id)
         return StreamingResponse(
             _stream(body, request_id, lease),
             media_type="text/event-stream",
             headers={
-                "X-Request-ID": request_id,
+                **trace_headers,
                 "Cache-Control": "no-cache",
                 "X-Accel-Buffering": "no",
             },
@@ -576,14 +584,14 @@ async def chat(
     try:
         result = await scheduler.chat(body, request_id=request_id)
     except InferenceError as exc:
-        return _error_response(exc, request_id)
+        return _error_response(exc, request_id, correlation_id)
     result.pop("_inference", None)
     result.setdefault("id", request_id)
     result.setdefault("created", int(time.time()))
     result.setdefault("object", "chat.completion")
     result.setdefault("choices", [])
     result.setdefault("usage", {})
-    return JSONResponse(content=result, headers={"X-Request-ID": request_id})
+    return JSONResponse(content=result, headers=trace_headers)
 
 
 async def _stream(

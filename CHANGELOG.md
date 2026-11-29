@@ -6,6 +6,7 @@
 
 - Protocol v1 groundwork: inference protocol header/correlation/request-id propagation on key endpoints, capability response enriched with protocol metadata, and alignment with Core 0.20.0 protocol primitives.
 - Cross-repo conformance suite asserting inference protocol headers, versions, and negotiation against canonical Core v1 contracts.
+- `/v1/chat/completions` now echoes a safe caller-supplied `X-Correlation-ID` on successful, streaming, and error responses, and includes it in error envelopes for end-to-end trace correlation.
 
 ## 0.6.1
 
