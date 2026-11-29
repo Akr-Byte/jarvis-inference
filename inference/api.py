@@ -40,6 +40,7 @@ INFERENCE_PROTOCOL_VERSION = core_protocol.INFERENCE_PROTOCOL_VERSION
 REQUEST_ID_HEADER = core_protocol.REQUEST_ID_HEADER
 TENANT_ID_HEADER = core_protocol.TENANT_ID_HEADER
 ACTOR_ID_HEADER = "X-Jarvis-Actor-ID"
+TRACE_PARENT_HEADER = "traceparent"
 parse_protocol_header = core_protocol.parse_protocol_header
 
 router = APIRouter()
@@ -106,18 +107,57 @@ def _record_attribution(request: Request, model: str) -> None:
     )
 
 
-def _trace_headers(request_id: str, correlation_id: str | None = None) -> dict[str, str]:
+def safe_traceparent(value: str | None) -> str | None:
+    """Validate a W3C ``traceparent`` before reflecting it to the caller.
+
+    Caller-controlled headers must not be echoed verbatim. Only the canonical
+    55-character form with non-zero ids is accepted; anything else is dropped.
+    """
+    if not value or len(value) != 55:
+        return None
+    parts = value.split("-")
+    if len(parts) != 4:
+        return None
+    version, trace_id, span_id, flags = parts
+    if version == "ff" or not re.fullmatch(r"[0-9a-fA-F]{2}", version):
+        return None
+    if not re.fullmatch(r"[0-9a-fA-F]{32}", trace_id) or not int(trace_id, 16):
+        return None
+    if not re.fullmatch(r"[0-9a-fA-F]{16}", span_id) or not int(span_id, 16):
+        return None
+    if not re.fullmatch(r"[0-9a-fA-F]{2}", flags):
+        return None
+    return f"{version.lower()}-{trace_id.lower()}-{span_id.lower()}-{flags.lower()}"
+
+
+def _traceparent(request: Request | None) -> str | None:
+    if request is None:
+        return None
+    return safe_traceparent(request.headers.get(TRACE_PARENT_HEADER))
+
+
+def _trace_headers(
+    request_id: str,
+    correlation_id: str | None = None,
+    request: Request | None = None,
+) -> dict[str, str]:
     """Response headers that carry trace context back to the caller."""
     headers = {REQUEST_ID_HEADER: request_id}
     if correlation_id:
         headers[CORRELATION_ID_HEADER] = correlation_id
+    traceparent = _traceparent(request)
+    if traceparent:
+        headers[TRACE_PARENT_HEADER] = traceparent
     return headers
 
 
 def _error_headers(
-    request_id: str, exc: InferenceError | None = None, correlation_id: str | None = None
+    request_id: str,
+    exc: InferenceError | None = None,
+    correlation_id: str | None = None,
+    request: Request | None = None,
 ) -> dict[str, str]:
-    headers = _trace_headers(request_id, correlation_id)
+    headers = _trace_headers(request_id, correlation_id, request)
     if exc is not None:
         retry_after = retry_after_seconds(exc.code)
         if retry_after is not None:
@@ -145,7 +185,7 @@ def _error_response(
         status_code=exc.status_code,
         content=payload,
         headers={
-            **_error_headers(request_id, exc, correlation_id),
+            **_error_headers(request_id, exc, correlation_id, request),
             **_attribution_headers(request),
         },
     )
@@ -235,7 +275,7 @@ async def embeddings(
         return _error_response(exc, request_id, correlation_id, request)
     estimated_tokens = max(1, (sum(len(str(item)) for item in inputs) + 2 * len(inputs)) // 3)
     headers = {
-        **_trace_headers(request_id, correlation_id),
+        **_trace_headers(request_id, correlation_id, request),
         **_attribution_headers(request),
     }
     return JSONResponse(
@@ -292,7 +332,7 @@ async def models(
                 }
             )
     headers = {
-        **_trace_headers(request_id, correlation_id),
+        **_trace_headers(request_id, correlation_id, request),
         **_attribution_headers(request),
     }
     return JSONResponse(content={"object": "list", "data": data}, headers=headers)
@@ -364,7 +404,7 @@ async def capabilities(
         },
     }
     headers = {
-        **_trace_headers(request_id, correlation_id),
+        **_trace_headers(request_id, correlation_id, request),
         **_attribution_headers(request),
     }
     return JSONResponse(content=payload, headers=headers)
@@ -584,7 +624,7 @@ async def chat(
     request_id = _request_id(request)
     correlation_id = _correlation_id(request)
     trace_headers = {
-        **_trace_headers(request_id, correlation_id),
+        **_trace_headers(request_id, correlation_id, request),
         **_attribution_headers(request),
     }
     body = payload.model_dump(exclude_none=True)
@@ -611,7 +651,7 @@ async def chat(
                 }
             },
             headers={
-                **_error_headers(request_id, correlation_id=correlation_id),
+                **_error_headers(request_id, correlation_id=correlation_id, request=request),
                 **_attribution_headers(request),
             },
         )
