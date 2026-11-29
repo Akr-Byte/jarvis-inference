@@ -35,6 +35,31 @@ def test_managed_command_carries_workstation_tuning(monkeypatch, tmp_path) -> No
     assert command[command.index("--cache-type-k") + 1] == "q8_0"
 
 
+def test_managed_command_emits_rope_extension(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr(settings, "llamacpp_model", str(tmp_path / "model.gguf"))
+    monkeypatch.setattr(settings, "llamacpp_rope_scaling", "yarn")
+    monkeypatch.setattr(settings, "llamacpp_rope_scale", 6.4)
+    monkeypatch.setattr(settings, "llamacpp_embeddings", True)
+    monkeypatch.setattr(settings, "llamacpp_pooling", "mean")
+
+    command = LlamaCppRuntime().command()
+
+    assert command[command.index("--rope-scaling") + 1] == "yarn"
+    assert command[command.index("--rope-scale") + 1] == "6.4"
+    assert "--embedding" in command
+    assert command[command.index("--pooling") + 1] == "mean"
+
+
+def test_effective_context_capacity_requires_explicit_rope_scale(monkeypatch) -> None:
+    runtime = LlamaCppRuntime()
+    monkeypatch.setattr(settings, "llamacpp_rope_scaling", "yarn")
+    monkeypatch.setattr(settings, "llamacpp_rope_scale", 6.4)
+    assert runtime._effective_context_capacity(40960) == 262144
+
+    monkeypatch.setattr(settings, "llamacpp_rope_scale", 0)
+    assert runtime._effective_context_capacity(40960) == 40960
+
+
 def test_managed_command_emits_cache_ram_limit_in_mib(monkeypatch, tmp_path) -> None:
     """--cache-ram takes MiB in current llama.cpp; the setting name is authoritative."""
     runtime = LlamaCppRuntime()
@@ -197,6 +222,9 @@ async def test_start_creates_managed_child_and_reports_owned_pid(monkeypatch, tm
     monkeypatch.setattr(settings, "llamacpp_alias", "tiny")
     monkeypatch.setattr(settings, "llamacpp_url", "http://127.0.0.1:8081")
     monkeypatch.setattr(settings, "llamacpp_log_file", str(tmp_path / "llama.log"))
+    # These fixtures declare a 32768-token GGUF; keep the shipped 256K cap from
+    # blocking process-lifecycle assertions that are unrelated to context size.
+    monkeypatch.setattr(settings, "max_context_length", 32768)
     monkeypatch.setattr(runtime, "detect_capabilities", _async_value({}))
     monkeypatch.setattr(runtime, "_wait_healthy", _async_value(None))
     monkeypatch.setattr("inference.llamacpp_runtime.read_metadata", lambda path: _metadata())
@@ -254,6 +282,9 @@ async def test_shutdown_during_startup_waits_for_owned_child_and_stops_it(
     monkeypatch.setattr(settings, "llamacpp_alias", "tiny")
     monkeypatch.setattr(settings, "llamacpp_url", "http://127.0.0.1:8081")
     monkeypatch.setattr(settings, "llamacpp_log_file", str(tmp_path / "llama.log"))
+    # These fixtures declare a 32768-token GGUF; keep the shipped 256K cap from
+    # blocking process-lifecycle assertions that are unrelated to context size.
+    monkeypatch.setattr(settings, "max_context_length", 32768)
     monkeypatch.setattr(runtime, "detect_capabilities", _async_value({}))
     monkeypatch.setattr("inference.llamacpp_runtime.read_metadata", lambda path: _metadata())
     monkeypatch.setattr("inference.llamacpp_runtime.discover_gguf", lambda path: [])
@@ -341,6 +372,7 @@ async def test_start_rejects_incomplete_split_model(monkeypatch, tmp_path) -> No
     monkeypatch.setattr(settings, "llamacpp_model", str(model))
     monkeypatch.setattr(settings, "llamacpp_alias", "model")
     monkeypatch.setattr(settings, "llamacpp_url", "http://127.0.0.1:8081")
+    monkeypatch.setattr(settings, "max_context_length", 32768)
     monkeypatch.setattr(runtime, "detect_capabilities", _async_value({}))
     monkeypatch.setattr("inference.llamacpp_runtime.read_metadata", lambda path: _metadata())
     monkeypatch.setattr("inference.llamacpp_runtime.discover_gguf", lambda path: [])

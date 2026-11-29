@@ -9,3 +9,15 @@ from inference.config import settings
 def allow_insecure_test_gateway(monkeypatch):
     # Tests use an in-process gateway. Production startup has no such override.
     monkeypatch.setattr(settings, "allow_insecure_no_auth", True)
+
+
+@pytest.fixture(autouse=True)
+def stable_test_model_registry(monkeypatch):
+    """Keep API/scheduler unit tests independent of the production default.
+
+    Request-handling tests historically use concrete Ollama-style IDs, while the
+    shipped gateway now registers a single llama.cpp alias. Register both so the
+    tests exercise their intended behaviour and the production default is still
+    covered by the dedicated config tests.
+    """
+    monkeypatch.setenv("MODEL_REGISTRY", "qwen3-30b-a3b-q6,qwen3:1.7b,qwen3:4b,qwen3:8b")

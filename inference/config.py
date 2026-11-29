@@ -83,7 +83,7 @@ def _default_model() -> str:
     if alias:
         return alias
     model_path = os.getenv("LLAMACPP_MODEL", "").strip()
-    return _model_id_from_path(model_path) if model_path else "qwen3:1.7b"
+    return _model_id_from_path(model_path) if model_path else "qwen3-30b-a3b-q6"
 
 
 @dataclass
@@ -230,6 +230,19 @@ class Settings:
     llamacpp_reasoning_format: str = field(
         default_factory=lambda: os.getenv("LLAMACPP_REASONING_FORMAT", "").strip().lower()
     )
+    # Optional RoPE extension for GGUFs whose trained window is shorter than the
+    # configured context. `yarn` with a scale factor is required for the
+    # Qwen3-30B-A3B Q6_K 256K profile; without it llama.cpp caps the slot at the
+    # model's native 40960 tokens.
+    llamacpp_rope_scaling: str = field(
+        default_factory=lambda: os.getenv("LLAMACPP_ROPE_SCALING", "").strip().lower()
+    )
+    llamacpp_rope_scale: float = field(default_factory=lambda: _float("LLAMACPP_ROPE_SCALE", 0.0))
+    # Embedding pooling mode. llama.cpp requires an OpenAI-compatible pooling
+    # type (for example `mean`) when --embedding is enabled.
+    llamacpp_pooling: str = field(
+        default_factory=lambda: os.getenv("LLAMACPP_POOLING", "").strip().lower()
+    )
     # Optional speculative-decoding draft model GGUF path. When set and the
     # installed llama-server supports --draft-model, the engine runs a
     # draft-then-verify loop, the largest CPU-only throughput lever available.
@@ -303,7 +316,7 @@ class Settings:
         )
     )
     max_context_length: int = field(
-        default_factory=lambda: max(512, _int("MAX_CONTEXT_LENGTH", 16384))
+        default_factory=lambda: max(512, _int("MAX_CONTEXT_LENGTH", 262144))
     )
     max_output_tokens: int = field(default_factory=lambda: max(1, _int("MAX_OUTPUT_TOKENS", 2048)))
     max_embedding_batch_size: int = field(
@@ -361,7 +374,7 @@ class Settings:
         fallback = ",".join(self.llamacpp_model_map) or self.llamacpp_alias
         if not fallback and self.llamacpp_model:
             fallback = _model_id_from_path(self.llamacpp_model)
-        fallback = fallback or "qwen3:1.7b,qwen3:4b"
+        fallback = fallback or "qwen3-30b-a3b-q6"
         return _csv("MODEL_REGISTRY", fallback)
 
     @property

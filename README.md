@@ -21,7 +21,7 @@ local model backend (Ollama, or an optional llama.cpp server) and speaks the Ope
   request-id validation — comes from `jarvis-agent-core==0.20.0`. The gateway owns model scheduling,
   provider backends and process supervision only.
 
-**Current release: `0.7.0`** — see [CHANGELOG.md](CHANGELOG.md) for release notes.
+**Current release: `0.8.0`** — see [CHANGELOG.md](CHANGELOG.md) for release notes.
 
 ## Table of contents
 
@@ -113,10 +113,10 @@ git clone https://github.com/Akr-Byte/jarvis-inference.git
 cd jarvis-inference
 cp .env.example .env
 chmod 600 .env
-# llama-server mounts MODEL_DIRECTORY read-only at /models (default ./models, or ~/models
-# in the shipped .env) and uses the first *.gguf file found there.
-mkdir -p ~/models
-cp /path/to/model.gguf ~/models/
+# llama-server mounts MODEL_DIRECTORY read-only at /models (default ~/models in the
+# shipped .env). The shipped profile pins Qwen3-30B-A3B Q6_K at 262144 tokens.
+mkdir -p ~/models/qwen3-benchmark
+cp /path/to/Qwen3-30B-A3B-Q6_K.gguf ~/models/qwen3-benchmark/
 # Set INFERENCE_BIND_ADDRESS=0.0.0.0 and a long INFERENCE_API_KEY for remote access.
 bash scripts/install.sh
 ```
@@ -160,8 +160,9 @@ surface). The default `docker-compose.yml` runs llama-server in its own containe
 `LLAMACPP_MANAGED=false` plus `LLAMACPP_URL=http://llama-server:8080` for the gateway, regardless of
 the values in `.env`. Place a GGUF in `MODEL_DIRECTORY` on the host (default `./models`; set it to
 `~/models` or an absolute path to use a directory outside the checkout). Compose bind-mounts that
-directory read-only at `/models`; the container selects the first GGUF and exposes it under
-`LLAMACPP_ALIAS` (default `default-model`). Highlights:
+directory read-only at `/models`; the shipped `.env` pins
+`LLAMA_MODEL=/models/qwen3-benchmark/Qwen3-30B-A3B-Q6_K.gguf` and exposes it as
+`qwen3-30b-a3b-q6`. Highlights:
 
 | Variable | Default | Description |
 | --- | --- | --- |
@@ -186,8 +187,8 @@ directory read-only at `/models`; the container selects the first GGUF and expos
 | `OLLAMA_URL` | `http://ollama:11434` | Backend base URL. |
 | `LLAMACPP_URL` | *(empty)* | Optional llama.cpp backend URL. |
 | `LLAMACPP_MANAGED` | `false` | Launch and supervise a local llama-server child. |
-| `LLAMACPP_MODEL` / `LLAMACPP_ALIAS` | *(empty)* | Native managed mode GGUF file or first split shard, and public model ID. |
-| `LLAMA_MODEL` | *(empty)* | Containerized engine's GGUF path **inside** the container (`/models/...`). Empty auto-selects the first GGUF; pin it to skip incompatible or split models. |
+| `LLAMACPP_MODEL` / `LLAMACPP_ALIAS` | `~/models/qwen3-benchmark/Qwen3-30B-A3B-Q6_K.gguf` / `qwen3-30b-a3b-q6` | Native managed mode GGUF file or first split shard, and public model ID. |
+| `LLAMA_MODEL` | `/models/qwen3-benchmark/Qwen3-30B-A3B-Q6_K.gguf` | Containerized engine's GGUF path **inside** the container (`/models/...`). Empty auto-selects the first GGUF; pin it to skip incompatible or split models. |
 | `LLAMACPP_MODEL_MAP` | *(empty)* | Optional `id=/path/model.gguf;id2=/path/other.gguf` profiles for managed model switching. |
 | `MODEL_DIRECTORY` | `~/models` | Host directory mounted at `/models` in the engine container; also the recursive scan root for native managed mode. `~` is expanded to the OS home. |
 | `LLAMACPP_THREADS` / `LLAMACPP_BATCH_THREADS` | physical cores | Generation and prompt-processing CPU threads; defaults avoid SMT oversubscription. |
@@ -201,6 +202,8 @@ directory read-only at `/models`; the container selects the first GGUF and expos
 | `LLAMACPP_METRICS` | `true` | Expose llama-server's Prometheus endpoint (slot/cache/token telemetry). |
 | `LLAMACPP_MLOCK` | `false` | Lock model weights in RAM on CPU workstations; avoid on memory-constrained hosts. |
 | `LLAMACPP_REASONING_FORMAT` | *(empty)* | `auto`, `none` or `deepseek`; separates reasoning from content in streamed deltas. |
+| `LLAMACPP_ROPE_SCALING` / `LLAMACPP_ROPE_SCALE` | *(empty)* / `0` | Optional native managed-mode RoPE extension (`linear` or `yarn` with a factor). The 256K profile uses `yarn` / `6.4`. |
+| `LLAMACPP_POOLING` / `EMBEDDING_MODEL` | `mean` via `LLAMA_EXTRA_ARGS` / `qwen3-30b-a3b-q6` | Embedding pooling mode and public embedding model ID. The default engine serves chat and embeddings from the same GGUF. |
 | `LLAMACPP_CACHE_PROMPT` / `LLAMACPP_CACHE_RAM_MIB` | `true` / `0` | Prompt-cache switch and optional RAM bound. |
 | `LLAMACPP_CACHE_REUSE` | `0` | Minimum chunk size (tokens) for prefix reuse between related prompts. |
 | `LLAMACPP_CACHE_TYPE_K` / `LLAMACPP_CACHE_TYPE_V` | *(empty)* | Optional quantized KV cache types; llama.cpp requires flash attention for quantized caches. |
@@ -208,8 +211,8 @@ directory read-only at `/models`; the container selects the first GGUF and expos
 | `LLAMACPP_EMBEDDINGS` | `false` | Enable llama.cpp embedding mode only when the configured model/profile supports it. Ollama embeddings stay enabled by default. |
 | `LLAMACPP_RESTART_ENABLED` / `LLAMACPP_MAX_RESTARTS` | `true` / `5` | Bounded recovery after unexpected child exits. |
 | `OLLAMA_KEEP_ALIVE` | `30m` | Backend model residency. |
-| `MAX_CONTEXT_LENGTH` | `16384` | Hard context cap applied before queue admission. |
-| `MAX_OUTPUT_TOKENS` | `2048` | Default and maximum configured output budget; prompt plus output must fit context, and client output limits (e.g. OpenCode `limit.output`) must not exceed it. |
+| `MAX_CONTEXT_LENGTH` | `262144` | Hard context cap applied before queue admission. |
+| `MAX_OUTPUT_TOKENS` | `8192` | Default and maximum configured output budget; prompt plus output must fit context, and client output limits (e.g. OpenCode `limit.output`) must not exceed it. |
 | `MAX_EMBEDDING_BATCH_SIZE` | `64` | Inputs per embedding batch. |
 | `INFERENCE_CPUS` / `INFERENCE_MEMORY_LIMIT` | `0.4` / `1g` | Gateway container CPU/memory caps (constrained-host profile). |
 | `OLLAMA_CPUS` / `OLLAMA_MEMORY_LIMIT` | `1.5` / `8g` | Backend container CPU/memory caps (constrained-host profile). |
@@ -293,8 +296,9 @@ sudo install -m 0755 /tmp/llama.cpp/build/bin/llama-server /usr/local/bin/llama-
 
 The official [llama.cpp build guide](https://github.com/ggml-org/llama.cpp/blob/master/docs/build.md)
 documents CPU/BLAS options. Copy
-`.env.workstation.example` to `.env`, set `LLAMACPP_MODEL` to a local GGUF file, choose a model
-alias and tune the memory/context values to fit the workstation. For split GGUFs, point the model
+`.env.workstation.example` to `.env`; it already pins the Qwen3-30B-A3B Q6_K GGUF, its
+`qwen3-30b-a3b-q6` alias and the 256K YaRN context. Tune memory/threads to fit the workstation.
+For split GGUFs, point the model
 path at the first shard (the `...00001-of-....gguf` file); llama.cpp resolves the sibling shards.
 
 Install and launch the gateway natively:
@@ -313,9 +317,10 @@ With `LLAMACPP_MANAGED=true`, the gateway starts only the child process it creat
 output to `LLAMACPP_LOG_FILE`, checks `/health` before serving, restarts that child after an
 unexpected exit up to `LLAMACPP_MAX_RESTARTS`, and terminates that child during shutdown. It probes
 the executable's `--help` output before using optional flags. Startup reads GGUF context and KV
-metadata and rejects contexts beyond a declared model context or estimated memory beyond the
-configured budget and headroom. Incomplete KV metadata is rejected rather than treated as a safe
-estimate. It never discovers, adopts or signals an independently started `llama-server`.
+metadata and rejects contexts beyond the declared (or explicitly RoPE-scaled) model context or
+estimated memory beyond the configured budget and headroom. Incomplete KV metadata is rejected
+rather than treated as a safe estimate. Set `LLAMACPP_ROPE_SCALING=yarn` and
+`LLAMACPP_ROPE_SCALE=6.4` for the default 262144-token profile. It never discovers, adopts or signals an independently started `llama-server`.
 Leave `LLAMACPP_MANAGED=false` and set `LLAMACPP_URL` to use an externally supervised server. The
 default Ollama deployment remains unchanged.
 
@@ -334,7 +339,7 @@ from `MODEL_REGISTRY`, and `INFERENCE_API_KEY` as the API key. For a direct smok
 curl http://127.0.0.1:8080/v1/chat/completions \
   -H "Authorization: Bearer $INFERENCE_API_KEY" \
   -H 'Content-Type: application/json' \
-  -d '{"model":"workstation-model","messages":[{"role":"user","content":"Reply with OK"}],"max_tokens":32}'
+  -d '{"model":"qwen3-30b-a3b-q6","messages":[{"role":"user","content":"Reply with OK"}],"max_tokens":32}'
 ```
 
 Managed llama.cpp estimates memory from GGUF file size, architecture-specific KV and recurrent
@@ -388,7 +393,7 @@ CPU-only performance tuning (applies to both native managed mode and the default
 - Thread defaults use physical cores clamped by the container CPU quota and affinity, avoiding SMT
   oversubscription. Raise `LLAMACPP_BATCH_SIZE` / `LLAMACPP_UBATCH_SIZE` only after measuring memory
   headroom; larger logical batches improve prefill SIMD utilization at the cost of batch buffers.
-- `MAX_CONTEXT_LENGTH` defaults to 16384. The engine is started with
+- `MAX_CONTEXT_LENGTH` defaults to 262144. The engine is started with
   `--ctx-size MAX_CONTEXT_LENGTH * LLAMACPP_PARALLEL`, so each slot retains the configured context.
 
 In the default Compose profile these values are passed from `.env` into the `llama-server` container
@@ -410,22 +415,22 @@ before editing it. For rollback, restore the previous revision and `.env`, then 
 
 Recommended CPU-only VM for comfortable headroom:
 
-- 4 vCPU
-- 10-12 GiB RAM
-- Ollama: up to 2.75 CPU / 9 GiB RAM
-- Gateway: up to 0.50 CPU / 512 MiB RAM
+- 8 vCPU
+- 56 GiB RAM for the engine
+- llama-server: up to 8 CPU / 56 GiB RAM
+- Gateway: up to 0.40 CPU / 1 GiB RAM
 
 Constrained 2-vCPU / 10-GiB hosts (such as a small homelab VM) should retain the lower defaults in
 `.env.example`: Ollama 1.5 CPU / 8 GiB and gateway 0.4 CPU / 1 GiB. Do not copy the larger production
 CPU limits onto a 2-vCPU VM without benchmarking and host-headroom checks.
 
-The default `MAX_LOADED_MODELS=1` is intentionally conservative. A two-model setting may reduce cold
-reloads when alternating between `qwen3:1.7b` and `nomic-embed-text`, but benchmark it on the actual VM
-first; do not increase it blindly because `qwen3:4b` and context memory also compete for the 8-GiB
-Ollama limit.
+The default `MAX_LOADED_MODELS=1` is intentionally conservative. The default profile loads only
+`qwen3-30b-a3b-q6`; embeddings remain a separate provider. Benchmark any second model on the
+actual VM before raising this limit, because weights and 256K KV memory compete for the engine budget.
 
-For CPU-only deployments, `MAX_CONTEXT_LENGTH` defaults to 16384 and request-level `num_ctx` overrides
-above that cap are rejected before queue admission. `MAX_EMBEDDING_BATCH_SIZE` defaults to 64 inputs per
+For CPU-only deployments, `MAX_CONTEXT_LENGTH` defaults to 262144 and request-level `num_ctx` overrides
+above that cap are rejected before queue admission. llama.cpp caps an unscaled model at its native
+training window, so the default profile passes `--rope-scaling yarn --rope-scale 6.4`. `MAX_EMBEDDING_BATCH_SIZE` defaults to 64 inputs per
 request to bound memory and latency; split larger ingestion jobs into smaller batches. Raise either
 limit only after measuring peak RAM and throughput on the target VM.
 
@@ -434,15 +439,14 @@ Both profiles preserve:
 - One active generation
 - One loaded model
 - Queue size 8 waiting requests (active generation is separate)
-- Context length 16384
+- Context length 262144
 - Ollama keep-alive 30 minutes
 
 Configured models:
 
-- `qwen3:1.7b` — fast fallback model
-- `qwen3:4b` — default model
-- `qwen3:8b` — reasoning model
-- `nomic-embed-text` — embeddings
+- `qwen3-30b-a3b-q6` — default model (Qwen3-30B-A3B Q6_K, 256K YaRN context)
+- `qwen3:1.7b`, `qwen3:4b`, `qwen3:8b` — optional legacy Ollama profiles, not loaded by default
+- embeddings — served by `qwen3-30b-a3b-q6` with `mean` pooling; `nomic-embed-text` remains an optional Ollama profile
 
 ## Queueing and CPU-only operation
 
@@ -807,7 +811,8 @@ This rebuilds the gateway while preserving the Ollama model volume.
 
 ## Model integrity
 
-`models/manifest.yaml` is the deployment model record. Model digest changes should be reviewed
+`models/manifest.yaml` is the deployment model record. The default `qwen3-30b-a3b-q6` entry pins
+the reviewed Q6_K GGUF SHA-256 and its 262144-token context. Model digest changes should be reviewed
 deliberately rather than silently accepted.
 
 The installer ensures the configured model names exist, but it does not overwrite the manifest digest

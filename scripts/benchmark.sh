@@ -14,7 +14,7 @@ if [[ -f "$ROOT/.env" ]]; then
 fi
 
 MODEL="${MODEL:-${DEFAULT_MODEL:-${MODEL_REGISTRY%%,*}}}"
-MODEL="${MODEL:-default-model}"
+MODEL="${MODEL:-qwen3-30b-a3b-q6}"
 
 python3 - "$BASE_URL" "$KEY" "$MODEL" "$REQUESTS" <<'PY'
 import json
