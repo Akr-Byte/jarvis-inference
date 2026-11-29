@@ -18,28 +18,8 @@ from jarvis_core import (
     retry_after_seconds,
     safe_request_id,
 )
+from jarvis_core import protocol as core_protocol
 from jarvis_core.error_envelope import ErrorEnvelope
-
-TENANT_ID_HEADER = "X-Jarvis-Tenant-ID"
-ACTOR_ID_HEADER = "X-Jarvis-Actor-ID"
-
-try:
-    from jarvis_core.protocol import (
-        CORRELATION_ID_HEADER,
-        INFERENCE_PROTOCOL_HEADER,
-        INFERENCE_PROTOCOL_VERSION,
-        REQUEST_ID_HEADER,
-        TENANT_ID_HEADER as CORE_TENANT_ID_HEADER,
-        parse_protocol_header,
-    )
-
-    TENANT_ID_HEADER = CORE_TENANT_ID_HEADER
-except Exception:  # pragma: no cover
-    CORRELATION_ID_HEADER = "X-Correlation-ID"
-    INFERENCE_PROTOCOL_HEADER = "X-Jarvis-Inference-Protocol-Version"
-    INFERENCE_PROTOCOL_VERSION = 1
-    REQUEST_ID_HEADER = "X-Request-ID"
-    parse_protocol_header = None
 from starlette.background import BackgroundTask
 
 from inference.config import settings
@@ -51,6 +31,16 @@ from inference.models import model_manager
 from inference.resources import status as resource_status
 from inference.scheduler import StreamLease, scheduler
 from inference.schemas import ChatCompletionRequest, EmbeddingRequest
+
+# Protocol v1 is required by the pinned Core release; these aliases keep the
+# historical module-level constant names used across the gateway and tests.
+CORRELATION_ID_HEADER = core_protocol.CORRELATION_ID_HEADER
+INFERENCE_PROTOCOL_HEADER = core_protocol.INFERENCE_PROTOCOL_HEADER
+INFERENCE_PROTOCOL_VERSION = core_protocol.INFERENCE_PROTOCOL_VERSION
+REQUEST_ID_HEADER = core_protocol.REQUEST_ID_HEADER
+TENANT_ID_HEADER = core_protocol.TENANT_ID_HEADER
+ACTOR_ID_HEADER = "X-Jarvis-Actor-ID"
+parse_protocol_header = core_protocol.parse_protocol_header
 
 router = APIRouter()
 
