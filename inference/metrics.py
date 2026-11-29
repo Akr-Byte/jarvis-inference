@@ -6,6 +6,14 @@ from inference.models import model_manager
 from inference.resources import status as resource_status
 
 REQUESTS = Counter("inference_requests_total", "Inference requests.", ["model", "status"])
+# Bounded attribution label: high-cardinality tenant ids must not become
+# Prometheus label values. The exact tenant is available in echoed response
+# headers and structured access logs instead.
+ATTRIBUTED_REQUESTS = Counter(
+    "inference_attributed_requests_total",
+    "Requests by consumer attribution scope.",
+    ["model", "scope"],
+)
 LATENCY = Histogram("inference_request_duration_seconds", "Inference request duration.", ["model"])
 QUEUE_WAIT = Histogram(
     "inference_queue_wait_seconds",

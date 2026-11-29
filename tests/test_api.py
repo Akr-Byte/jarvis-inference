@@ -62,6 +62,100 @@ def test_success_preserves_request_id(monkeypatch) -> None:
     assert captured["request_id"] == "req-test-123"
 
 
+def test_chat_echoes_safe_correlation_id(monkeypatch) -> None:
+    """Trace context from the caller survives a chat completion."""
+
+    async def fake_chat(payload: dict, request_id: str | None = None) -> dict:
+        return {"model": payload["model"], "choices": [], "usage": {}}
+
+    monkeypatch.setattr(scheduler, "chat", fake_chat)
+    response = TestClient(app).post(
+        "/v1/chat/completions",
+        headers={"X-Request-ID": "req-trace-1", "X-Correlation-ID": "task-42"},
+        json={"model": "qwen3:1.7b", "messages": [{"role": "user", "content": "hi"}]},
+    )
+
+    assert response.status_code == 200
+    assert response.headers["X-Request-ID"] == "req-trace-1"
+    assert response.headers["X-Correlation-ID"] == "task-42"
+
+
+def test_chat_error_echoes_correlation_id() -> None:
+    response = TestClient(app).post(
+        "/v1/chat/completions",
+        headers={"X-Correlation-ID": "task-error-7"},
+        json={"model": "not-a-model", "messages": [{"role": "user", "content": "hi"}]},
+    )
+
+    assert response.status_code == 400
+    assert response.headers["X-Correlation-ID"] == "task-error-7"
+    assert response.json()["error"]["correlation_id"] == "task-error-7"
+
+
+def test_chat_drops_unsafe_correlation_id(monkeypatch) -> None:
+    async def fake_chat(payload: dict, request_id: str | None = None) -> dict:
+        return {"model": payload["model"], "choices": [], "usage": {}}
+
+    monkeypatch.setattr(scheduler, "chat", fake_chat)
+    response = TestClient(app).post(
+        "/v1/chat/completions",
+        headers={"X-Correlation-ID": "bad id\nwith control chars" + "x" * 200},
+        json={"model": "qwen3:1.7b", "messages": [{"role": "user", "content": "hi"}]},
+    )
+
+    assert response.status_code == 200
+    assert "X-Correlation-ID" not in response.headers
+
+
+def test_chat_echoes_sanitized_attribution(monkeypatch) -> None:
+    """Tenant/actor attribution survives a chat round-trip, without control chars."""
+
+    async def fake_chat(payload: dict, request_id: str | None = None) -> dict:
+        return {"model": payload["model"], "choices": [], "usage": {}}
+
+    monkeypatch.setattr(scheduler, "chat", fake_chat)
+    response = TestClient(app).post(
+        "/v1/chat/completions",
+        headers={
+            "X-Jarvis-Tenant-ID": "tenant-acme",
+            "X-Jarvis-Actor-ID": "user-alice",
+        },
+        json={"model": "qwen3:1.7b", "messages": [{"role": "user", "content": "hi"}]},
+    )
+
+    assert response.status_code == 200
+    assert response.headers["X-Jarvis-Tenant-ID"] == "tenant-acme"
+    assert response.headers["X-Jarvis-Actor-ID"] == "user-alice"
+
+
+def test_attribution_strips_control_characters(monkeypatch) -> None:
+    async def fake_chat(payload: dict, request_id: str | None = None) -> dict:
+        return {"model": payload["model"], "choices": [], "usage": {}}
+
+    monkeypatch.setattr(scheduler, "chat", fake_chat)
+    response = TestClient(app).post(
+        "/v1/chat/completions",
+        headers={"X-Jarvis-Tenant-ID": "acme\r\ninjected: header"},
+        json={"model": "qwen3:1.7b", "messages": [{"role": "user", "content": "hi"}]},
+    )
+
+    assert response.status_code == 200
+    assert response.headers["X-Jarvis-Tenant-ID"] == "acmeinjected: header"
+    assert "injected" not in response.headers.get("X-Jarvis-Actor-ID", "")
+
+
+def test_chat_error_echoes_attribution() -> None:
+    response = TestClient(app).post(
+        "/v1/chat/completions",
+        headers={"X-Jarvis-Tenant-ID": "tenant-acme", "X-Jarvis-Actor-ID": "user-alice"},
+        json={"model": "not-a-model", "messages": [{"role": "user", "content": "hi"}]},
+    )
+
+    assert response.status_code == 400
+    assert response.headers["X-Jarvis-Tenant-ID"] == "tenant-acme"
+    assert response.headers["X-Jarvis-Actor-ID"] == "user-alice"
+
+
 def test_capabilities_advertise_protocol_and_models() -> None:
     response = TestClient(app).get("/v1/capabilities")
     assert response.status_code == 200
@@ -513,6 +607,23 @@ def test_llamacpp_stream_forwards_usage_chunk_when_requested(monkeypatch) -> Non
     assert response.status_code == 200
     assert '"usage"' in response.text
     assert response.text.count("data: [DONE]") == 1
+
+
+def test_stream_echoes_correlation_id(monkeypatch) -> None:
+    _prepare_stream_stub(monkeypatch, ['{"choices":[{"delta":{"content":"hi"}}]}', "[DONE]"])
+    response = TestClient(app).post(
+        "/v1/chat/completions",
+        headers={"X-Request-ID": "req-stream-1", "X-Correlation-ID": "task-stream-9"},
+        json={
+            "model": "qwen3:1.7b",
+            "messages": [{"role": "user", "content": "hi"}],
+            "stream": True,
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.headers["X-Request-ID"] == "req-stream-1"
+    assert response.headers["X-Correlation-ID"] == "task-stream-9"
 
 
 def test_invalid_request_id_is_replaced(monkeypatch) -> None:

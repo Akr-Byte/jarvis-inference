@@ -28,6 +28,9 @@ PROVIDER_TYPES = {
     "openai": "openai_compatible",
     "openai_compatible": "openai_compatible",
     "openai-compatible": "openai_compatible",
+    "anthropic": "anthropic",
+    "gemini": "gemini",
+    "google": "gemini",
 }
 CAPABILITIES = frozenset({"chat", "streaming", "embeddings"})
 _SAFE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$")
@@ -211,7 +214,7 @@ def _parse_provider(name: str, raw: Any, source: str | None) -> ProviderConfig:
         data.get("base_url"),
         f"providers.{name}.base_url",
         source,
-        required=provider_type == "openai_compatible",
+        required=provider_type in {"openai_compatible", "anthropic", "gemini"},
     )
     if base_url:
         base_url = _validate_base_url(base_url, f"providers.{name}.base_url", source)
