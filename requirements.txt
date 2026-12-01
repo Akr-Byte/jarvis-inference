@@ -1,6 +1,6 @@
 fastapi==0.165.0
 jarvis-agent-core==0.20.0
-httpx==0.28.1
+httpx==0.29.0
 prometheus-client==0.26.0
 pydantic==2.14.4
 psutil==7.2.2
