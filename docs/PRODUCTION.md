@@ -17,8 +17,8 @@ Recommended CPU-only profile:
 git clone https://github.com/Akr-Byte/jarvis-inference.git
 cd jarvis-inference
 cp .env.example .env
-mkdir -p ~/models/qwen3-benchmark
-cp /path/to/Qwen3-30B-A3B-Q6_K.gguf ~/models/qwen3-benchmark/
+mkdir -p ~/models/qwen3.5-9b
+cp /path/to/Qwen3.5-9B-Q4_K_M.gguf ~/models/qwen3.5-9b/
 ```
 
 For cross-VM access:
@@ -103,7 +103,7 @@ contain either secret.
 
 ### Dedicated embedding engine (opt-in)
 
-The default profile serves chat and embeddings from `qwen3-30b-a3b-q6`. If embedding volume grows,
+The default profile serves chat and embeddings from `qwen3.5-9b`. If embedding volume grows,
 keep that chat default and add a second, small llama.cpp engine:
 
 ```bash
@@ -152,13 +152,13 @@ available through `docker-compose.ollama.yml`.
 | Generation concurrency | `MAX_CONCURRENT_REQUESTS` (default 4; the single engine slot pipelines queued requests) |
 | Queue | `MAX_QUEUE_SIZE` |
 | Loaded models | 1 |
-| Per-slot context | `MAX_CONTEXT_LENGTH` (262144 with YaRN for the default GGUF) |
+| Per-slot context | `MAX_CONTEXT_LENGTH` (262144, native for the default GGUF) |
 | Total engine context | `MAX_CONTEXT_LENGTH * LLAMACPP_PARALLEL` |
 
 ## Model integrity
 
 `models/manifest.yaml` records production model identities and reviewed digests. The default
-`qwen3-30b-a3b-q6` entry pins the Q6_K GGUF SHA-256. Do not silently change a recorded digest.
+`qwen3.5-9b` entry pins the Q4_K_M GGUF SHA-256. Do not silently change a recorded digest.
 
 The installer verifies that at least one GGUF is mounted but never replaces model files. Model
 digest changes should be reviewed separately before updating the manifest.

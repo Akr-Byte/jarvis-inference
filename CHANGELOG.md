@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Changed
+
+- Default local model is now `qwen3.5-9b`, served from `~/models/qwen3.5-9b/Qwen3.5-9B-Q4_K_M.gguf` (container path `/models/qwen3.5-9b/Qwen3.5-9B-Q4_K_M.gguf`) with its native 262144-token context; no YaRN/RoPE scaling is applied. Tracked defaults, Compose, provider examples, manifest digest, docs and tests match. `EMBEDDING_MODEL` defaults to `qwen3.5-9b`.
+
 ### Added
 
 - `docker-compose.forge-network.yml` attaches only the authenticated gateway to a shared `jarvis-ai` Docker network for pod-to-pod Forge consumers; the unauthenticated llama-server stays on the project network. README links the end-to-end personal-use guide.

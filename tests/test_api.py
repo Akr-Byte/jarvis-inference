@@ -38,7 +38,7 @@ def test_models() -> None:
     ids = [item["id"] for item in response.json()["data"]]
     assert ids
     assert all(item["object"] == "model" for item in response.json()["data"])
-    assert "qwen3-30b-a3b-q6" in ids
+    assert "qwen3.5-9b" in ids
 
 
 def test_success_preserves_request_id(monkeypatch) -> None:

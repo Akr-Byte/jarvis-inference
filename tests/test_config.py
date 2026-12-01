@@ -9,4 +9,4 @@ def test_optiplex_defaults(monkeypatch) -> None:
     assert configured.max_concurrent_requests == 1
     assert configured.max_loaded_models == 1
     assert configured.memory_headroom_gb >= 1
-    assert configured.default_model == "qwen3-30b-a3b-q6"
+    assert configured.default_model == "qwen3.5-9b"
