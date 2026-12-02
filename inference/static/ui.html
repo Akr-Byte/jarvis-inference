@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Jarvis Inference</title>
+<style>
+body{font-family:Inter,system-ui,sans-serif;margin:0;background:#0f1115;color:#e8eaed}header{padding:18px 24px;border-bottom:1px solid #2a2f3a;display:flex;justify-content:space-between;align-items:center}main{padding:20px;display:grid;gap:16px}.card{background:#171a21;border:1px solid #2a2f3a;border-radius:12px;padding:16px}.row{display:flex;gap:8px;flex-wrap:wrap}input,textarea,select,button{font:inherit;background:#0f1115;color:#e8eaed;border:1px solid #3a4150;border-radius:8px;padding:8px}textarea{width:100%;min-height:120px}button{cursor:pointer;background:#2563eb;border-color:#2563eb}button.secondary{background:#2a2f3a}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px}.stat{font-size:22px;font-weight:700}table{width:100%;border-collapse:collapse;font-size:13px}td,th{border-bottom:1px solid #2a2f3a;padding:6px;text-align:left;vertical-align:top}.mono{font-family:ui-monospace,monospace}.muted{color:#9aa3b2}.small{font-size:12px}pre{white-space:pre-wrap;word-break:break-word;max-height:320px;overflow:auto;background:#0f1115;padding:10px;border-radius:8px}
+</style>
+</head>
+<body>
+<header><strong>Jarvis Inference</strong><div class="row"><button class="secondary" onclick="refresh()">Refresh metrics</button><button class="secondary" onclick="loadModels()">Load models</button></div></header>
+<main>
+  <section class="card">
+    <h2>Use inference independently</h2>
+    <div class="row">
+      <input id="apiKey" type="password" placeholder="Inference API key" style="min-width:260px" />
+      <input id="model" placeholder="model" value="qwen3.5-9b" />
+      <input id="tenant" placeholder="tenant (optional)" />
+      <input id="maxTokens" type="number" placeholder="max tokens" value="256" style="max-width:120px" />
+      <input id="temperature" type="number" step="0.1" placeholder="temperature" value="0.2" style="max-width:120px" />
+    </div>
+    <p class="muted small">Sends POST /v1/chat/completions. API key is kept in memory only.</p>
+    <textarea id="prompt">Say hello in one word.</textarea>
+    <div class="row"><button onclick="runInference()">Run inference</button></div>
+    <pre id="output">No run yet.</pre>
+  </section>
+
+  <section class="card">
+    <h2>Summary</h2>
+    <div id="stats" class="grid"></div>
+  </section>
+
+  <section class="card">
+    <h2>Performance metrics</h2>
+    <p class="muted small">Prometheus: <span class="mono">/metrics</span> · Runs JSON: <span class="mono">/runs</span> · Summary: <span class="mono">/stats</span></p>
+    <div id="models"></div>
+  </section>
+
+  <section class="card">
+    <h2>Recent runs</h2>
+    <div id="runs"></div>
+  </section>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+function headers() { const h={'Content-Type':'application/json'}; const k=$('apiKey').value.trim(); if(k) h['Authorization']='Bearer '+k; const t=$('tenant').value.trim(); if(t) h['X-Jarvis-Tenant-ID']=t; return h; }
+function fmt(v){ if(v===null||v===undefined||Number.isNaN(v)) return '-'; return Number(v).toFixed(1); }
+async function api(path, opts={}) { const r=await fetch(path,{...opts,headers:{...headers(),...(opts.headers||{})}}); const text=await r.text(); let body=text; try{body=text?JSON.parse(text):null}catch{} if(!r.ok) throw new Error((body&&body.detail)||(body&&body.error&&body.error.message)||r.statusText); return body; }
+async function runInference(){
+  $('output').textContent='Running...';
+  try {
+    const body={model:$('model').value.trim()||'qwen3.5-9b',messages:[{role:'user',content:$('prompt').value}],max_tokens:Number($('maxTokens').value||256),temperature:Number($('temperature').value||0.2),stream:false};
+    const res=await api('/v1/chat/completions',{method:'POST',body:JSON.stringify(body)});
+    const msg=res.choices&&res.choices[0]&&res.choices[0].message&&res.choices[0].message.content;
+    $('output').textContent=(msg||'')+'\n\n'+JSON.stringify({usage:res.usage,model:res.model,id:res.id},null,2);
+    await refresh();
+  } catch(e){ $('output').textContent='Error: '+e.message; }
+}
+async function loadModels(){ try{ const m=await api('/v1/models'); const ids=(m.data||[]).map(x=>x.id); $('model').value=ids[0]||$('model').value; $('output').textContent=JSON.stringify(m,null,2);}catch(e){$('output').textContent='Error: '+e.message;} }
+async function refresh(){
+  try {
+    const s=await api('/stats'); $('stats').innerHTML=`<div class="stat">${s.runs}</div><div>runs</div><div class="stat">${s.total_tokens}</div><div>total tokens</div><div class="stat">${fmt(s.tokens_per_second)}</div><div>tokens/sec</div><div class="stat">${fmt(s.avg_latency_ms)}</div><div>avg ms</div>`;
+    $('models').innerHTML=table(['model','runs','total_tokens','completion_tokens','avg_latency_ms','tokens_per_second'],(s.models||[]).map(m=>({...m,avg_latency_ms:fmt(m.avg_latency_ms),tokens_per_second:fmt(m.tokens_per_second)})));
+    const runs=await api('/runs?limit=50'); $('runs').innerHTML=table(['run_id','model','provider','status','prompt_tokens','completion_tokens','total_tokens','latency_ms','tokens_per_second','total_tokens_per_second','created_at'],runs.items||[]);
+  } catch(e){ $('stats').innerHTML='<span class="muted">Enter inference API key and refresh. '+esc(e.message)+'</span>'; }
+}
+function esc(v){return String(v??'-').replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));}
+function table(cols,rows){ if(!rows||!rows.length) return '<p class="muted">No data.</p>'; return '<table><thead><tr>'+cols.map(c=>'<th>'+esc(c)+'</th>').join('')+'</tr></thead><tbody>'+rows.map(r=>'<tr>'+cols.map(c=>'<td class="small">'+esc(r[c])+'</td>').join('')+'</tr>').join('')+'</tbody></table>'; }
+refresh();
+</script>
+</body></html>
