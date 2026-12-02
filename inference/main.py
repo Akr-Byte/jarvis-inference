@@ -1,16 +1,18 @@
 from __future__ import annotations
 
 import asyncio
+import uuid
 from contextlib import asynccontextmanager
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as package_version
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from starlette.datastructures import Headers
 
 from inference.api import router
 from inference.config import settings, validate_provider_config, validate_security_config
+from inference.errors import InferenceError
 from inference.llamacpp_runtime import runtime, validate_runtime_tuning
 from inference.scheduler import scheduler
 
@@ -35,11 +37,11 @@ class BodyLimitMiddleware:
             await self.app(scope, receive, send)
             return
         headers = Headers(scope=scope)
-        # Chunked requests carry no content-length and would bypass the
-        # size cap entirely (GW-5); reject them honestly instead of
-        # buffering an unbounded body.
-        chunked = "chunked" in (headers.get("transfer-encoding") or "").lower()
-        if chunked and not headers.get("content-length"):
+        # Chunked requests would bypass the size cap (GW-5); reject any chunked
+        # body, and reject `Transfer-Encoding` combined with `Content-Length`
+        # (request-smuggling / cap-bypass), regardless of ordering.
+        transfer_encoding = (headers.get("transfer-encoding") or "").lower()
+        if "chunked" in transfer_encoding or (transfer_encoding and headers.get("content-length")):
             await JSONResponse(
                 status_code=411,
                 content={
@@ -57,10 +59,13 @@ class BodyLimitMiddleware:
             return
         try:
             length = int(headers.get("content-length") or 0)
+            if length < 0:
+                length = -1
         except ValueError:
-            length = 0
+            length = -1
         limit = int(settings.max_request_body_mib * 1024 * 1024)
-        if length > limit:
+        too_long = length < 0 or length > limit
+        if too_long:
             await JSONResponse(
                 status_code=413,
                 content={
@@ -101,9 +106,58 @@ def _app_version() -> str:
         return "0.0.0.dev0"
 
 
+class SecurityHeadersMiddleware:
+    """Attach defense-in-depth response headers on every response."""
+
+    def __init__(self, app) -> None:
+        self.app = app
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def send_with_headers(message):
+            if message.get("type") == "http.response.start":
+                headers = message.setdefault("headers", [])
+                headers.extend(
+                    [
+                        (b"X-Content-Type-Options", b"nosniff"),
+                        (b"X-Frame-Options", b"DENY"),
+                        (b"Referrer-Policy", b"no-referrer"),
+                    ]
+                )
+            await send(message)
+
+        await self.app(scope, receive, send_with_headers)
+
+
 app = FastAPI(title="Jarvis Inference", version=_app_version(), lifespan=lifespan)
 app.add_middleware(BodyLimitMiddleware)
+app.add_middleware(SecurityHeadersMiddleware)
 app.include_router(router)
+
+
+@app.exception_handler(InferenceError)
+async def _inference_error_handler(request: Request, exc: InferenceError):
+    """Catch-all: turn any `InferenceError` into the OpenAI-compatible envelope.
+
+    Individual routes still map errors explicitly; this guarantees nothing
+    leaks a 500 when an `InferenceError` is raised outside a route's own
+    try/except (e.g. a `frontier` validation error or `_context_limits`).
+    """
+    request_id = getattr(request.state, "request_id", None) or f"req-{uuid.uuid4().hex}"
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={
+            "error": {
+                "code": exc.code,
+                "message": exc.message,
+                "retryable": exc.retryable,
+                "request_id": request_id,
+            }
+        },
+    )
 
 
 @app.get("/", response_class=HTMLResponse)

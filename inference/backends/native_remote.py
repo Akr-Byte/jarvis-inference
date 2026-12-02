@@ -66,7 +66,7 @@ class NativeRemoteBackend:
         return f"{self._base_url}/{path.lstrip('/')}"
 
     def _safe_text(self, text: str) -> str:
-        return redact_secrets(text[:500], [self._api_key])
+        return redact_secrets(text, [self._api_key])[:500]  # redact before truncating
 
     async def close(self) -> None:
         await self._client.aclose()

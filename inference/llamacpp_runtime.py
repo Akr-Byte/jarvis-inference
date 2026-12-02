@@ -42,6 +42,7 @@ OPTIONAL_FLAGS = {
     "--parallel": "parallel_slots",
     "--pooling": "pooling",
     "--reasoning-format": "reasoning_format",
+    "--reasoning": "reasoning",
     "--rope-scaling": "rope_scaling",
     "--rope-scale": "rope_scale",
     "--spec-draft-model": "spec_draft_model",
@@ -101,7 +102,9 @@ def estimate_runtime_memory(
         context_tokens,
         parallel_sequences,
         settings.llamacpp_cache_type_k or "f16",
-        settings.llamacpp_cache_type_v or settings.llamacpp_cache_type_k or "f16",
+        # V cache defaults to f16 in llama.cpp; `--cache-type-v` is only emitted
+        # when set, so don't underestimate V memory by reusing cache-type-k.
+        settings.llamacpp_cache_type_v or "f16",
     )
     if not kv.complete or kv.bytes_total is None:
         raise ValueError(f"cannot safely estimate {architecture} KV/recurrent memory: {kv.reason}")
@@ -377,6 +380,11 @@ class LlamaCppRuntime:
         spec_type = settings.llamacpp_spec_type or None
         if spec_type and self._flag_supported("--spec-type", "spec_type"):
             cmd.extend(("--spec-type", spec_type))
+        # Forward operator-supplied engine flags in managed mode (word-split,
+        # matching the external container entrypoint); never shell-executed.
+        extra_args = os.getenv("LLAMA_EXTRA_ARGS", "").strip()
+        if extra_args:
+            cmd.extend(extra_args.split())
         return cmd
 
     def _flag_supported(self, flag: str, capability: str) -> bool:

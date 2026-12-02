@@ -466,3 +466,14 @@ def validate_security_config() -> None:
             "INFERENCE_API_KEY is required. For isolated local development only, "
             "set INFERENCE_ALLOW_INSECURE_NO_AUTH=true explicitly."
         )
+    if settings.api_key:
+        if not settings.api_key.isascii():
+            raise RuntimeError("INFERENCE_API_KEY must be ASCII")
+        if len(settings.api_key) < _MIN_API_KEY_LENGTH:
+            raise RuntimeError(
+                f"INFERENCE_API_KEY must be at least {_MIN_API_KEY_LENGTH} characters"
+            )
+
+
+# Minimum shared-key length to reject trivially weak keys at startup.
+_MIN_API_KEY_LENGTH = 8

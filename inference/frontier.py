@@ -18,6 +18,7 @@ Errors are ``InferenceError`` with ``retryable=False`` and HTTP 400.
 from __future__ import annotations
 
 import json
+import math
 import re
 from typing import Any
 
@@ -46,27 +47,73 @@ def _type_ok(instance: Any, tname: str) -> bool:
     return True
 
 
+def _is_finite_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def _safe_int(value: Any, default: int = 0) -> int:
+    try:
+        if isinstance(value, bool):
+            return default
+        if isinstance(value, (int, float)) and math.isfinite(value):
+            return int(value)
+        return int(str(value))
+    except (ValueError, TypeError, OverflowError):
+        return default
+
+
+def _reject_nonfinite(_value: Any) -> Any:
+    raise ValueError("non-finite JSON constant")
+
+
 def validate_json_schema(schema: Any, instance: Any, *, _path: str = "$") -> list[str]:
-    """Return a list of validation errors (empty == valid). Best-effort subset."""
+    """Return a list of validation errors (empty == valid). Best-effort subset.
+
+    Never raises on malformed schemas: invalid keyword types are ignored, and
+    non-finite (NaN/Infinity) instance values are treated as invalid.
+    """
+    # Boolean schemas (draft-06+): `false` permits nothing, `true` permits all.
+    if isinstance(schema, bool):
+        return [] if schema else [f"{_path}: schema is false"]
     if not isinstance(schema, dict):
         return []
     errors: list[str] = []
 
-    if "const" in schema and instance != schema["const"]:
-        errors.append(f"{_path}: const mismatch")
-    if "enum" in schema and isinstance(schema["enum"], list) and instance not in schema["enum"]:
-        errors.append(f"{_path}: not in enum")
+    # `$ref` (local JSON-pointer only): `#/$defs/x`, `#/definitions/x`, `#/...`.
+    ref = schema.get("$ref")
+    if isinstance(ref, str) and ref.startswith("#/"):
+        target = _resolve_local_ref(schema, ref)
+        if target is not None:
+            errors.extend(validate_json_schema(target, instance, _path=_path))
+        return errors
 
-    for combiner in ("anyOf", "oneOf"):
-        options = schema.get(combiner)
-        if isinstance(options, list) and options:
-            if not any(not validate_json_schema(opt, instance, _path=_path) for opt in options):
-                errors.append(f"{_path}: does not match {combiner}")
-            return errors
+    # `not`: instance must NOT match the subschema.
+    not_sub = schema.get("not")
+    if isinstance(not_sub, (dict, bool)) and not validate_json_schema(
+        not_sub, instance, _path=_path
+    ):
+        errors.append(f"{_path}: must not match 'not'")
+
+    def _matches(opt: Any) -> bool:
+        return not validate_json_schema(opt, instance, _path=_path)
+
+    # `anyOf`: at least one; `oneOf`: exactly one; `allOf`: all. Apply siblings.
+    any_of = schema.get("anyOf")
+    if isinstance(any_of, list) and any_of and not any(_matches(o) for o in any_of):
+        errors.append(f"{_path}: does not match anyOf")
+    one_of = schema.get("oneOf")
+    if isinstance(one_of, list) and one_of and sum(1 for o in one_of if _matches(o)) != 1:
+        errors.append(f"{_path}: does not match exactly one oneOf")
     all_of = schema.get("allOf")
     if isinstance(all_of, list):
         for sub in all_of:
             errors.extend(validate_json_schema(sub, instance, _path=_path))
+
+    if "const" in schema and instance != schema["const"]:
+        errors.append(f"{_path}: const mismatch")
+    enum = schema.get("enum")
+    if isinstance(enum, list) and not any(instance == e for e in enum):
+        errors.append(f"{_path}: not in enum")
 
     tname = schema.get("type")
     if tname:
@@ -74,12 +121,11 @@ def validate_json_schema(schema: Any, instance: Any, *, _path: str = "$") -> lis
         known = [t for t in types if isinstance(t, str)]
         if known and not any(_type_ok(instance, t) for t in known):
             errors.append(f"{_path}: expected type {'/'.join(known)}, got {_json_type(instance)}")
-            return errors
 
     if isinstance(instance, str):
-        if "minLength" in schema and len(instance) < int(schema["minLength"]):
+        if "minLength" in schema and len(instance) < _safe_int(schema["minLength"]):
             errors.append(f"{_path}: shorter than minLength")
-        if "maxLength" in schema and len(instance) > int(schema["maxLength"]):
+        if "maxLength" in schema and len(instance) > _safe_int(schema["maxLength"]):
             errors.append(f"{_path}: longer than maxLength")
         pat = schema.get("pattern")
         if isinstance(pat, str):
@@ -89,22 +135,36 @@ def validate_json_schema(schema: Any, instance: Any, *, _path: str = "$") -> lis
             except re.error:
                 pass
 
-    if isinstance(instance, (int, float)) and not isinstance(instance, bool):
-        if "minimum" in schema and instance < schema["minimum"]:
-            errors.append(f"{_path}: below minimum")
-        if "maximum" in schema and instance > schema["maximum"]:
-            errors.append(f"{_path}: above maximum")
-        if "exclusiveMinimum" in schema and instance <= schema["exclusiveMinimum"]:
-            errors.append(f"{_path}: not above exclusiveMinimum")
-        if "exclusiveMaximum" in schema and instance >= schema["exclusiveMaximum"]:
-            errors.append(f"{_path}: not below exclusiveMaximum")
+    if _is_finite_number(instance):
+        for key, test in (
+            ("minimum", lambda a, b: a < b),
+            ("maximum", lambda a, b: a > b),
+            ("exclusiveMinimum", lambda a, b: a <= b),
+            ("exclusiveMaximum", lambda a, b: a >= b),
+        ):
+            bound = schema.get(key)
+            if isinstance(bound, bool):
+                continue
+            if isinstance(bound, (int, float)) and math.isfinite(bound) and test(instance, bound):
+                errors.append(f"{_path}: violates {key}")
         mult = schema.get("multipleOf")
-        if isinstance(mult, (int, float)) and mult and (instance / mult) != int(instance / mult):
-            errors.append(f"{_path}: not a multipleOf")
+        if (
+            isinstance(mult, (int, float))
+            and not isinstance(mult, bool)
+            and mult
+            and math.isfinite(mult)
+        ):
+            q = instance / mult
+            if not math.isclose(q, round(q), rel_tol=1e-9, abs_tol=1e-9):
+                errors.append(f"{_path}: not a multipleOf")
+    elif isinstance(instance, float) and not math.isfinite(instance):
+        errors.append(f"{_path}: non-finite number not allowed")
 
     if isinstance(instance, dict):
-        props = schema.get("properties") or {}
-        required = schema.get("required") or []
+        props = schema.get("properties")
+        props = props if isinstance(props, dict) else {}
+        required = schema.get("required")
+        required = required if isinstance(required, list) else []
         for req in required:
             if req not in instance:
                 errors.append(f"{_path}: missing required '{req}'")
@@ -118,25 +178,39 @@ def validate_json_schema(schema: Any, instance: Any, *, _path: str = "$") -> lis
             for key in instance:
                 if key not in props:
                     errors.append(f"{_path}: additional property '{key}' not allowed")
-        elif isinstance(addl, dict):
+        elif isinstance(addl, (dict, bool)):
             for key in instance:
                 if key not in props:
                     errors.extend(validate_json_schema(addl, instance[key], _path=f"{_path}.{key}"))
 
     if isinstance(instance, list):
-        if "minItems" in schema and len(instance) < int(schema["minItems"]):
+        if "minItems" in schema and len(instance) < _safe_int(schema["minItems"]):
             errors.append(f"{_path}: fewer than minItems")
-        if "maxItems" in schema and len(instance) > int(schema["maxItems"]):
+        if "maxItems" in schema and len(instance) > _safe_int(schema["maxItems"]):
             errors.append(f"{_path}: more than maxItems")
         if schema.get("uniqueItems") is True:
             seen = [json.dumps(x, sort_keys=True, default=str) for x in instance]
             if len(set(seen)) != len(seen):
                 errors.append(f"{_path}: items not unique")
         item_schema = schema.get("items")
-        if isinstance(item_schema, dict):
+        if isinstance(item_schema, (dict, bool)):
             for idx, item in enumerate(instance):
                 errors.extend(validate_json_schema(item_schema, item, _path=f"{_path}[{idx}]"))
     return errors
+
+
+def _resolve_local_ref(root: Any, ref: str) -> Any:
+    """Resolve a local JSON-pointer `#/...` `$ref`, or return None."""
+    if not isinstance(root, dict):
+        return None
+    node: Any = root
+    for token in ref[2:].split("/"):
+        token = token.replace("~1", "/").replace("~0", "~")
+        if isinstance(node, dict) and token in node:
+            node = node[token]
+        else:
+            return None
+    return node
 
 
 def _json_type(value: Any) -> str:
@@ -164,6 +238,14 @@ def _err(code: str, message: str, status: int = 400) -> InferenceError:
 # --- Structured outputs -----------------------------------------------------
 
 STRUCTURED_OUTPUT_TYPES = frozenset({"text", "json_object", "json_schema"})
+
+
+def _strict_flag(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return True
+    return str(value).strip().lower() not in {"false", "0", "no", "off", ""}
 
 
 def normalize_response_format(value: Any) -> dict[str, Any] | None:
@@ -204,7 +286,7 @@ def normalize_response_format(value: Any) -> dict[str, Any] | None:
         "json_schema": {
             "name": str(json_schema.get("name") or "response"),
             "schema": schema,
-            "strict": bool(json_schema.get("strict", True)),
+            "strict": _strict_flag(json_schema.get("strict", True)),
         },
     }
     return normalized
@@ -243,7 +325,7 @@ def validate_structured_output(payload: dict[str, Any], content: Any) -> list[st
             text = re.sub(r"^```(?:json)?\s*", "", text)
             text = re.sub(r"\s*```$", "", text)
         try:
-            parsed = json.loads(text)
+            parsed = json.loads(text, parse_constant=_reject_nonfinite)
         except (ValueError, TypeError):
             return ["content is not valid JSON"]
     else:

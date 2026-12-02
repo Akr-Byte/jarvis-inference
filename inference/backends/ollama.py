@@ -50,7 +50,7 @@ class OllamaBackend:
         )
 
     def _safe_text(self, text: str) -> str:
-        return redact_secrets(text[:500], [self._api_key])
+        return redact_secrets(text, [self._api_key])[:500]  # redact before truncating
 
     @property
     def base_url(self) -> str:

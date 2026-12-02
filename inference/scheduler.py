@@ -136,25 +136,66 @@ _NON_PROMPT_KEYS = frozenset(
 TOKENIZER_ADMISSION_RATIO = 0.8
 
 
+def _safe_exc_text(exc: BaseException) -> str:
+    """Never surface raw exception text to clients; redact secrets, keep short."""
+    try:
+        from jarvis_core import redact_text
+
+        return redact_text(str(exc))[:500]
+    except Exception:
+        return exc.__class__.__name__
+
+
+def _as_int_limit(value: Any, name: str) -> int:
+    """Coerce a caller limit to a positive int, or raise a clean 400.
+
+    Never leak a raw ValueError/TypeError; reject non-integer, non-finite and
+    non-positive values instead of forwarding nonsense to admission.
+    """
+    if isinstance(value, bool) or value is None:
+        raise InferenceError("CONTEXT_LIMIT_EXCEEDED", f"{name} must be an integer", False, 400)
+    try:
+        if isinstance(value, float):
+            if value != int(value):
+                raise ValueError
+            number = int(value)
+        elif isinstance(value, int):
+            number = value
+        else:
+            number = int(str(value).strip())
+    except (ValueError, TypeError, OverflowError) as exc:
+        raise InferenceError(
+            "CONTEXT_LIMIT_EXCEEDED", f"{name} must be an integer, got {value!r}", False, 400
+        ) from exc
+    return number
+
+
 def _context_limits(payload: dict[str, Any]) -> tuple[int, int]:
     """Return the effective context window and the reserved output budget."""
     requested_context = payload.get("num_ctx")
-    if requested_context is not None and int(requested_context) > settings.max_context_length:
-        raise InferenceError(
-            "CONTEXT_LIMIT_EXCEEDED",
-            f"num_ctx cannot exceed the configured limit of {settings.max_context_length}",
-            False,
-            400,
-        )
-    effective = (
-        int(requested_context) if requested_context is not None else settings.max_context_length
-    )
+    if requested_context is not None:
+        num_ctx = _as_int_limit(requested_context, "num_ctx")
+        if num_ctx < 1:
+            raise InferenceError("CONTEXT_LIMIT_EXCEEDED", "num_ctx must be >= 1", False, 400)
+        if num_ctx > settings.max_context_length:
+            raise InferenceError(
+                "CONTEXT_LIMIT_EXCEEDED",
+                f"num_ctx cannot exceed the configured limit of {settings.max_context_length}",
+                False,
+                400,
+            )
+        effective = num_ctx
+    else:
+        effective = settings.max_context_length
     requested_output = payload.get("max_tokens")
     if requested_output is None:
         requested_output = payload.get("max_completion_tokens")
-    output_budget = (
-        int(requested_output) if requested_output is not None else settings.max_output_tokens
-    )
+    if requested_output is None:
+        output_budget = settings.max_output_tokens
+    else:
+        output_budget = _as_int_limit(requested_output, "max_tokens")
+        if output_budget < 1:
+            raise InferenceError("OUTPUT_LIMIT_EXCEEDED", "max_tokens must be >= 1", False, 400)
     if output_budget > settings.max_output_tokens:
         raise InferenceError(
             "OUTPUT_LIMIT_EXCEEDED",
@@ -172,21 +213,35 @@ def _prompt_payload(payload: dict[str, Any]) -> dict[str, Any]:
 def _compact_payload(
     payload: dict[str, Any], effective: int, output_budget: int
 ) -> dict[str, Any] | None:
-    """Return a suffix-only candidate that fits the heuristic budget, if one exists."""
+    """Return a suffix-only candidate that fits the heuristic budget, if one exists.
+
+    The newest (last) non-system message is ALWAYS preserved; compaction may
+    only drop the oldest turns. If the newest message alone cannot fit (with
+    system messages + output budget), no compaction is possible and ``None`` is
+    returned so the caller can reject rather than silently drop the user's ask.
+    """
     messages = payload.get("messages", [])
     if len(messages) <= 1:
         return None
     system = [msg for msg in messages if msg.get("role") == "system"]
     conversation = [msg for msg in messages if msg.get("role") != "system"]
-    running = sum(estimate_prompt_tokens([msg]) for msg in system)
-    newest_first: list[dict[str, Any]] = []
-    for msg in reversed(conversation):
+    if not conversation:
+        return None
+    base = sum(estimate_prompt_tokens([msg]) for msg in system) + output_budget
+    # Newest message must always survive; compact only the oldest turns.
+    newest = conversation[-1]
+    newest_tokens = estimate_prompt_tokens([newest])
+    if base + newest_tokens > effective:
+        return None
+    running = newest_tokens
+    kept_newest_first: list[dict[str, Any]] = [newest]
+    for msg in reversed(conversation[:-1]):
         msg_tokens = estimate_prompt_tokens([msg])
-        if running + msg_tokens + output_budget > effective:
+        if base + running + msg_tokens > effective:
             break
-        newest_first.append(msg)
+        kept_newest_first.append(msg)
         running += msg_tokens
-    compacted_messages = system + list(reversed(newest_first))
+    compacted_messages = system + list(reversed(kept_newest_first))
     if len(compacted_messages) >= len(messages):
         return None
     compacted = dict(payload)
@@ -532,8 +587,17 @@ class Scheduler:
                 raise
         provider = route.provider if route is not None else self.backend.name
         QUEUE_WAIT.labels(model=model).observe(time.perf_counter() - enqueued)
-        self._active[request_id] = {
+        # Unique internal slot key: a caller-supplied `request_id` may collide
+        # across concurrent requests and must not overwrite an active entry or
+        # unbalance semaphore accounting. Echoed `request_id` stays separate.
+        slot_key = request_id
+        suffix = 0
+        while slot_key in self._active:
+            suffix += 1
+            slot_key = f"{request_id}#{suffix}"
+        self._active[slot_key] = {
             "request_id": request_id,
+            "slot_key": slot_key,
             "model": model,
             "backend": provider,
             "provider": provider,
@@ -567,6 +631,13 @@ class Scheduler:
 
     def _release_slot(self, request_id: str, model: str) -> None:
         entry = self._active.pop(request_id, None)
+        if entry is None:
+            # The slot key may be a disambiguated `request_id#n`; find one
+            # still-active entry for this request (GW-15 sweep uses raw key).
+            for key, value in list(self._active.items()):
+                if value.get("request_id") == request_id:
+                    entry = self._active.pop(key)
+                    break
         if entry is None:
             # The slot was already reclaimed by the stale sweeper (GW-15);
             # releasing again would double-count the semaphore.
@@ -630,13 +701,17 @@ class Scheduler:
             swept.append(request_id)
             lease = self._leases.pop(request_id, None)
             if lease is not None:
-                # The sweep already released the slot and model gauge. Marking
-                # the lease released prevents a late cleanup from decrementing
-                # another live request's gauge; cancelling the driving task
-                # also stops the abandoned backend generation.
+                # The sweep already released the slot. Marking the lease released
+                # prevents a late `release_stream` from releasing it twice, and
+                # cancelling the driving task stops the abandoned backend
+                # generation; cancelling also runs the request's own cleanup.
                 lease.released = True
                 lease.cancel()
-            if not any(other["model"] == model for other in self._active.values()):
+                # Balance this swept streaming request's `_activate_model`
+                # increment; its own `_deactivate_model` is suppressed by
+                # `lease.released`, and other same-model requests are untouched.
+                self._deactivate_model(model)
+            elif not any(other["model"] == model for other in self._active.values()):
                 self._model_active.pop(model, None)
                 ACTIVE_MODEL.labels(model=model).set(0)
         if self._active:
@@ -667,6 +742,9 @@ class Scheduler:
             "MODEL_TIMEOUT",
             "EMBEDDING_TIMEOUT",
             "INFERENCE_ERROR",
+            # A truncated/incomplete stream is a backend health signal, not a
+            # success: repeated incomplete streams must trip the circuit.
+            "STREAM_INCOMPLETE",
         }:
             circuit.failure()
             BACKEND_ERRORS.labels(backend=provider, code=exc.code).inc()
@@ -757,12 +835,20 @@ class Scheduler:
         else:
             model_manager.validate(model)
         self._check_circuit(route.circuit, route.provider)
-        return await model_manager.ensure_available(
-            route.backend,
-            route.upstream_model,
-            public=model,
-            cache_key=route.cache_key,
-        )
+        try:
+            return await model_manager.ensure_available(
+                route.backend,
+                route.upstream_model,
+                public=model,
+                cache_key=route.cache_key,
+            )
+        except InferenceError as exc:
+            self._backend_failure(exc, route)
+            # `_check_circuit` already started a half-open trial on this
+            # circuit; a non-backend failure here produces no verdict, so
+            # release the trial instead of leaving it armed (GW-15).
+            route.circuit.abandon_trial()
+            raise
 
     async def embeddings(
         self, model: str, inputs: list[str], request_id: str | None = None
@@ -815,16 +901,17 @@ class Scheduler:
                 queued = False
                 try:
                     warm = await self._prepare(model, chat=False)
-                except InferenceError as exc:
-                    # ensure_available fails before the backend call; a
-                    # half-open trial started here never produced a verdict
-                    # (GW-15).
-                    self._backend_failure(exc, route)
+                except InferenceError:
+                    # `_prepare` records `_backend_failure` + releases the
+                    # half-open trial; nothing more to record here (GW-15).
                     raise
                 try:
                     admit_request()
                 except InferenceError:
+                    # `_prepare` started a half-open trial; rejecting admission
+                    # produces no verdict, so release the trial (GW-15).
                     RESOURCE_REJECTIONS.inc()
+                    route.circuit.abandon_trial()
                     raise
                 model_manager.activate(model, warm)
                 self._activate_model(model)
@@ -869,7 +956,7 @@ class Scheduler:
                     route.circuit.abandon_trial()
                     raise
                 except Exception as exc:
-                    error = InferenceError("INFERENCE_ERROR", str(exc), True, 503)
+                    error = InferenceError("INFERENCE_ERROR", _safe_exc_text(exc), True, 503)
                     self._backend_failure(error, route)
                     REQUESTS.labels(model=model, status="error").inc()
                     PROVIDER_REQUESTS.labels(
@@ -980,16 +1067,17 @@ class Scheduler:
                 queued = False
                 try:
                     warm = await self._prepare(model)
-                except InferenceError as exc:
-                    # ensure_available fails before the backend call; a
-                    # half-open trial started here never produced a verdict
-                    # (GW-15).
-                    self._backend_failure(exc, route)
+                except InferenceError:
+                    # `_prepare` records `_backend_failure` + releases the
+                    # half-open trial; nothing more to record here (GW-15).
                     raise
                 try:
                     admit_request()
                 except InferenceError:
+                    # `_prepare` started a half-open trial; rejecting admission
+                    # produces no verdict, so release the trial (GW-15).
                     RESOURCE_REJECTIONS.inc()
+                    route.circuit.abandon_trial()
                     raise
                 model_manager.activate(model, warm)
                 self._activate_model(model)
@@ -1045,7 +1133,7 @@ class Scheduler:
                     ).inc()
                     raise error from exc
                 except Exception as exc:
-                    error = InferenceError("INFERENCE_ERROR", str(exc), True, 503)
+                    error = InferenceError("INFERENCE_ERROR", _safe_exc_text(exc), True, 503)
                     self._backend_failure(error, route)
                     REQUESTS.labels(model=model, status="error").inc()
                     PROVIDER_REQUESTS.labels(
@@ -1093,15 +1181,17 @@ class Scheduler:
             queued = False
             try:
                 warm = await self._prepare(model)
-            except InferenceError as exc:
-                # ensure_available fails before the backend call; a half-open
-                # trial started here never produced a verdict (GW-15).
-                self._backend_failure(exc, route)
+            except InferenceError:
+                # `_prepare` records `_backend_failure` + releases the
+                # half-open trial; nothing more to record here (GW-15).
                 raise
             try:
                 admit_request()
             except InferenceError:
+                # `_prepare` started a half-open trial; rejecting admission
+                # produces no verdict, so release the trial (GW-15).
                 RESOURCE_REJECTIONS.inc()
+                route.circuit.abandon_trial()
                 raise
             model_manager.activate(model, warm)
             self._activate_model(model)
@@ -1265,7 +1355,7 @@ class Scheduler:
                 PROVIDER_REQUESTS.labels(provider=route.provider, model=model, status="error").inc()
                 raise error from exc
             except Exception as exc:
-                error = InferenceError("INFERENCE_ERROR", str(exc), True, 503)
+                error = InferenceError("INFERENCE_ERROR", _safe_exc_text(exc), True, 503)
                 self._backend_failure(error, route)
                 REQUESTS.labels(model=model, status="error").inc()
                 PROVIDER_REQUESTS.labels(provider=route.provider, model=model, status="error").inc()

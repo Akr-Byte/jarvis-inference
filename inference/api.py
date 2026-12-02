@@ -143,7 +143,9 @@ def _safe_attribution(value: str | None, *, limit: int = 128) -> str | None:
     """
     if not value:
         return None
-    cleaned = "".join(c for c in value if c.isprintable()).strip()[:limit]
+    # Printable ASCII only: never emit raw latin-1/non-ASCII into response
+    # headers or logs; drop control characters; strip; cap length.
+    cleaned = "".join(c for c in value if c.isascii() and c.isprintable()).strip()[:limit]
     return cleaned or None
 
 
@@ -171,11 +173,14 @@ def _record_attribution(request: Request, model: str) -> None:
     """Emit a bounded attribution metric and a redacted access log line."""
     tenant, actor = _attribution(request)
     scope = "tenant" if tenant else "user" if actor else "none"
-    ATTRIBUTED_REQUESTS.labels(model=model, scope=scope).inc()
+    # Bounded label: caller-controlled model strings must not create unbounded
+    # Prometheus series or inject newlines into logs.
+    safe_model = _safe_attribution(str(model)) or "unknown"
+    ATTRIBUTED_REQUESTS.labels(model=safe_model, scope=scope).inc()
     logger.info(
         "inference.attribution request_id=%s model=%s scope=%s",
         _request_id(request),
-        model,
+        safe_model,
         scope,
     )
 
@@ -276,7 +281,15 @@ def _auth(value: str | None) -> None:
         if settings.allow_insecure_no_auth:
             return
         raise HTTPException(503, "Inference API authentication is not configured")
-    if not keys_equal(value, settings.api_key):
+    # Reject non-ASCII tokens before constant-time compare: hmac.compare_digest
+    # raises TypeError on non-ASCII strings, which would surface as HTTP 500.
+    if value is not None and not value.isascii():
+        raise HTTPException(401, "Invalid inference API key")
+    try:
+        matched = keys_equal(value, settings.api_key)
+    except TypeError:
+        matched = False
+    if not matched:
         raise HTTPException(401, "Invalid inference API key")
 
 
@@ -743,6 +756,33 @@ async def stats(authorization: str | None = Header(default=None)) -> object:
     return run_stats()
 
 
+_THINK_BLOCK_RE = re.compile(r"(?is)<think\b[^>]*>.*?</think\s*>")
+_FENCE_OPEN_RE = re.compile(r"^```(?:json)?\s*")
+_FENCE_CLOSE_RE = re.compile(r"\s*```\s*$")
+
+
+def _strip_think_blocks(text: str) -> str:
+    return _THINK_BLOCK_RE.sub("", text).strip()
+
+
+def _unfence_json(text: str) -> str:
+    if text.startswith("```"):
+        text = _FENCE_OPEN_RE.sub("", text)
+        text = _FENCE_CLOSE_RE.sub("", text)
+    return text.strip()
+
+
+def _sanitize_structured_output(body: dict[str, object], result: dict[str, object]) -> None:
+    """Remove reasoning markup / markdown fences from structured-output content."""
+    if not _has_structured_output(body):
+        return
+    for choice in result.get("choices", []):  # type: ignore[union-attr]
+        message = choice.get("message") if isinstance(choice, dict) else None
+        if isinstance(message, dict) and isinstance(message.get("content"), str):
+            content = _strip_think_blocks(message["content"])
+            message["content"] = _unfence_json(content)
+
+
 def _apply_think_strip(result: dict[str, object]) -> None:
     for choice in result.get("choices", []):  # type: ignore[union-attr]
         message = choice.get("message") if isinstance(choice, dict) else None
@@ -754,6 +794,7 @@ async def _chat_frontier(body: dict[str, object], *, request_id: str) -> dict[st
     """Scheduler chat + frontier structured-output/tool-call validation + one repair retry."""
     result = await scheduler.chat(body, request_id=request_id)  # type: ignore[arg-type]
     _apply_think_strip(result)
+    _sanitize_structured_output(body, result)
     problems = _frontier_output_problems(body, result)
     if not problems:
         return result
@@ -777,7 +818,12 @@ async def _chat_frontier(body: dict[str, object], *, request_id: str) -> dict[st
         try:
             retried = await scheduler.chat(repair_body, request_id=f"{request_id}-repair")  # type: ignore[arg-type]
             _apply_think_strip(retried)
-            return retried
+            _sanitize_structured_output(body, retried)
+            # Re-validate the self-repair; only return it if it's actually clean.
+            retried_problems = _frontier_output_problems(body, retried)
+            return (
+                retried if not retried_problems or len(retried_problems) < len(problems) else result
+            )
         except InferenceError:
             return result
     return result
@@ -800,16 +846,22 @@ def _frontier_output_problems(body: dict[str, object], result: dict[str, object]
         if not isinstance(message, dict):
             continue
         if _has_structured_output(body):
-            problems += frontier.validate_structured_output(body, message.get("content"))  # type: ignore[arg-type]
-        if (
-            message.get("tool_calls")
-            or body.get("tool_choice") in {"required"}
-            or (
-                isinstance(body.get("tool_choice"), dict)
-                and (body["tool_choice"].get("type") or "").lower() == "function"  # type: ignore[union-attr]
-            )
-        ):
-            problems += frontier.validate_tool_calls(message, body.get("tools"))
+            content = message.get("content")
+            if isinstance(content, str):
+                content = _unfence_json(_strip_think_blocks(content))
+            try:
+                problems += frontier.validate_structured_output(body, content)  # type: ignore[arg-type]
+            except (ValueError, TypeError, InferenceError) as exc:
+                problems.append(f"structured output invalid: {exc}")
+        tool_choice = body.get("tool_choice")
+        forced_function = (
+            isinstance(tool_choice, dict) and (tool_choice.get("type") or "").lower() == "function"
+        )
+        if message.get("tool_calls") or tool_choice == "required" or forced_function:
+            try:
+                problems += frontier.validate_tool_calls(message, body.get("tools"))
+            except (ValueError, TypeError, InferenceError) as exc:
+                problems.append(f"tool calls invalid: {exc}")
         if frontier.tool_choice_required_unmet(body, message):  # type: ignore[arg-type]
             problems.append("tool_choice requires a tool call but none was emitted")
     return problems
@@ -830,11 +882,13 @@ async def chat(
     }
     body = payload.model_dump(exclude_none=True)
     body["model"] = body.get("model") or settings.default_model
-    _record_attribution(request, str(body["model"]))
     try:
         model_manager.validate_chat(str(body["model"]))
     except InferenceError as exc:
         return _error_response(exc, request_id, correlation_id, request)
+    # Record attribution only after the request is known-valid, and with a
+    # bounded/sanitized model label (no unbounded Prometheus cardinality).
+    _record_attribution(request, str(body["model"]))
     # Honest rejection for tolerated-but-unimplemented parameters (GW-11):
     # silently dropping them makes clients believe their settings took effect.
     unsupported = sorted(set(body).intersection(UNSUPPORTED_CHAT_PARAMS))
@@ -857,7 +911,10 @@ async def chat(
             },
         )
     # Frontier structured outputs: normalize + validate response_format.
-    normalized_rf = frontier.normalize_response_format(body.get("response_format"))
+    try:
+        normalized_rf = frontier.normalize_response_format(body.get("response_format"))
+    except InferenceError as exc:
+        return _error_response(exc, request_id, correlation_id, request)
     if normalized_rf is not None:
         body["response_format"] = normalized_rf
     else:
@@ -876,9 +933,12 @@ async def chat(
             request,
         )
     # Frontier tool_choice: none/auto/required/forced-function + narrowing.
-    eff_tools, eff_choice, _forced = frontier.normalize_tool_choice(
-        body.get("tool_choice"), body.get("tools")
-    )
+    try:
+        eff_tools, eff_choice, _forced = frontier.normalize_tool_choice(
+            body.get("tool_choice"), body.get("tools")
+        )
+    except InferenceError as exc:
+        return _error_response(exc, request_id, correlation_id, request)
     if eff_tools:
         body["tools"] = eff_tools
     else:
@@ -888,7 +948,10 @@ async def chat(
     else:
         body.pop("tool_choice", None)
     # Reasoning controls.
-    body = frontier.normalize_reasoning(body)
+    try:
+        body = frontier.normalize_reasoning(body)
+    except InferenceError as exc:
+        return _error_response(exc, request_id, correlation_id, request)
     if payload.stream:
         try:
             lease = await scheduler.prepare_stream(body, request_id=request_id)
