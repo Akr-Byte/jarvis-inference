@@ -139,9 +139,63 @@ class SecurityHeadersMiddleware:
         await self.app(scope, receive, send_with_headers)
 
 
+class RateLimitMiddleware:
+    """In-memory sliding-window per-key rate limiting (per-process; GW rate cap).
+
+    Keyed by caller key + client IP. Runs before auth so unauthenticated
+    attempts are also throttled. Returns 429 + X-RateLimit-* + Retry-After.
+    Disabled when `rate_limit_requests <= 0`. NOTE: in-memory, per-process;
+    a shared store is required for multi-worker deployments.
+    """
+
+    def __init__(self, app) -> None:
+        self.app = app
+        self._hits: dict[str, list[float]] = {}
+
+    async def __call__(self, scope, receive, send) -> None:
+        if (
+            scope.get("type") != "http"
+            or not str(scope.get("path", "")).startswith("/v1/")
+            or settings.rate_limit_requests <= 0
+        ):
+            await self.app(scope, receive, send)
+            return
+        import time as _time
+
+        headers = Headers(scope=scope)
+        auth = headers.get("authorization") or ""
+        client = scope.get("client") or ("", 0)
+        key = f"{auth}|{client[0]}"
+        now = _time.monotonic()
+        window = settings.rate_limit_window_seconds
+        bucket = self._hits.setdefault(key, [])
+        bucket[:] = [t for t in bucket if now - t < window]
+        if len(bucket) >= settings.rate_limit_requests:
+            retry_after = max(1, int(window - (now - bucket[0])) + 1)
+            await JSONResponse(
+                status_code=429,
+                content={
+                    "error": {
+                        "code": "RATE_LIMITED",
+                        "message": "rate limit exceeded",
+                        "retryable": True,
+                    }
+                },
+                headers={
+                    "X-RateLimit-Limit": str(settings.rate_limit_requests),
+                    "X-RateLimit-Remaining": "0",
+                    "Retry-After": str(retry_after),
+                },
+            )(scope, receive, send)
+            return
+        bucket.append(now)
+        await self.app(scope, receive, send)
+
+
 app = FastAPI(title="Jarvis Inference", version=_app_version(), lifespan=lifespan)
 app.add_middleware(BodyLimitMiddleware)
 app.add_middleware(SecurityHeadersMiddleware)
+app.add_middleware(RateLimitMiddleware)
 _cors = [o.strip() for o in settings.cors_allow_origins_raw.split(",") if o.strip()]
 if _cors:
     # Opt-in browser CORS; `*` still requires no-credentials. Disabled by default.

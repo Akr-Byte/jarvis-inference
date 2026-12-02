@@ -160,3 +160,23 @@ async def test_swept_streaming_does_not_leak_model_gauge() -> None:
     s.sweep_stale()
     s._deactivate_model("m")  # B finishes
     assert s._model_active == {}
+
+
+def test_rate_limit_middleware_blocks_excess(monkeypatch) -> None:
+    from fastapi.testclient import TestClient
+
+    from inference.config import settings
+    from inference.main import app
+
+    monkeypatch.setattr(settings, "rate_limit_requests", 2)
+    monkeypatch.setattr(settings, "rate_limit_window_seconds", 60.0)
+    monkeypatch.setattr(settings, "allow_insecure_no_auth", True)
+    monkeypatch.setattr(settings, "api_key", "")
+    client = TestClient(app)
+    assert client.get("/v1/models").status_code == 200
+    assert client.get("/v1/models").status_code == 200
+    blocked = client.get("/v1/models")
+    assert blocked.status_code == 429
+    assert blocked.json()["error"]["code"] == "RATE_LIMITED"
+    assert blocked.headers.get("X-RateLimit-Limit") == "2"
+    assert blocked.headers.get("Retry-After")

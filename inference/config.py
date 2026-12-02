@@ -112,6 +112,11 @@ class Settings:
     host: str = field(default_factory=lambda: os.getenv("INFERENCE_HOST", "0.0.0.0"))
     port: int = field(default_factory=lambda: _int("INFERENCE_PORT", 8080))
     api_key: str = field(default_factory=lambda: os.getenv("INFERENCE_API_KEY", "").strip())
+    # Optional in-memory per-key rate limiting (requests per window); 0 disables.
+    rate_limit_requests: int = field(default_factory=lambda: max(0, _int("RATE_LIMIT_REQUESTS", 0)))
+    rate_limit_window_seconds: float = field(
+        default_factory=lambda: max(0.1, _float("RATE_LIMIT_WINDOW_SECONDS", 60.0))
+    )
     # Optional CORS allowlist for browser clients; empty disables CORS entirely.
     cors_allow_origins_raw: str = field(
         default_factory=lambda: os.getenv("CORS_ALLOW_ORIGINS", "").strip()
