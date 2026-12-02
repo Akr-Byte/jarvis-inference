@@ -113,6 +113,22 @@ _NON_PROMPT_KEYS = frozenset(
         "stop",
         "presence_penalty",
         "frequency_penalty",
+        "logit_bias",
+        "logprobs",
+        "top_logprobs",
+        "n",
+        "num_keep",
+        "parallel_tool_calls",
+        "reasoning_effort",
+        "enable_thinking",
+        "think",
+        "keep_alive",
+        "response_format",
+        "grammar",
+        "tool_choice",
+        "max_completion_tokens",
+        "min_p",
+        "repeat_penalty",
     }
 )
 # Below this fraction of the context window an exact tokenizer count cannot
@@ -181,6 +197,14 @@ def _compact_payload(
     return compacted
 
 
+def _with_output_budget(payload: dict[str, Any], output_budget: int) -> dict[str, Any]:
+    """Sync max_tokens for the engine; accept `max_completion_tokens` alias."""
+    out = dict(payload)
+    out["max_tokens"] = output_budget
+    out.pop("max_completion_tokens", None)
+    return out
+
+
 def _check_context_window(
     payload: dict[str, Any],
     actual_prompt_tokens: int | None = None,
@@ -207,7 +231,7 @@ def _check_context_window(
     model_label = metric_model or str(payload.get("model") or settings.default_model)
     CONTEXT_USAGE.labels(model=model_label).observe((prompt_tokens + output_budget) / effective)
     if prompt_tokens + output_budget <= effective:
-        return payload
+        return _with_output_budget(payload, output_budget)
 
     if allow_compaction:
         compacted = _compact_payload(payload, effective, output_budget)
@@ -218,7 +242,7 @@ def _check_context_window(
             CONTEXT_USAGE.labels(model=model_label).observe(
                 (compacted_tokens + output_budget) / effective
             )
-            return compacted
+            return _with_output_budget(compacted, output_budget)
 
     count_label = (
         "tokenizer-counted prompt" if actual_prompt_tokens is not None else "estimated prompt"
@@ -285,7 +309,7 @@ async def _admit_context_window(
                 CONTEXT_USAGE.labels(model=metric_model or model).observe(
                     (verified + output_budget) / effective
                 )
-                return candidate
+                return _with_output_budget(candidate, output_budget)
     # A heuristic must not re-admit a prompt the engine's tokenizer rejected;
     # when no exact count is available, the heuristic is still the best signal.
     return _check_context_window(
@@ -1325,6 +1349,18 @@ class Scheduler:
                     unhealthy_required.append(runtime.name)
                 else:
                     optional_unhealthy.append(runtime.name)
+            else:
+                # A readiness probe doubles as the half-open trial verdict: a
+                # passing probe confirms the provider backend and must close the
+                # trial instead of leaving it armed in half-open limbo.
+                try:
+                    runtime.circuit.allow()
+                    runtime.circuit.success()
+                    self._record_circuit(runtime.circuit, runtime.name)
+                except CircuitOpenError:
+                    # The trial is still in progress; keep treating the provider
+                    # as open until the trial reports a verdict.
+                    pass
 
         refreshed: dict[str, bool] = {}
         available_by_provider: dict[str, set[str]] = {}
@@ -1461,6 +1497,14 @@ class Scheduler:
             self._check_circuit()
         except InferenceError:
             return {"ready": False, "reason": "circuit_open"}
+        # A readiness probe doubles as the half-open trial verdict: once the
+        # backend health check passes, the trial is confirmed and the circuit
+        # must close. Without this success verdict a passing probe leaves the
+        # breaker wedged in half-open limbo (every later probe would re-arm a
+        # trial that never resolves) and the gateway stays unready forever.
+        circuit = self.circuit
+        circuit.success()
+        self._record_circuit(circuit, self.backend.name)
         return {"ready": True, "missing_models": []}
 
     async def close(self) -> None:

@@ -217,6 +217,31 @@ async def test_readiness_fails_when_model_state_refresh_fails(
 
 
 @pytest.mark.asyncio
+async def test_readiness_blocks_then_recovers_via_confirmed_probe(
+    monkeypatch, scheduler: Scheduler
+) -> None:
+    """A passing readiness probe must close a half-open trial instead of re-arming it."""
+    monkeypatch.setenv("MODEL_REGISTRY", "qwen3:1.7b,qwen3:4b")
+    scheduler._ollama = FakeBackend()
+    breaker = scheduler.circuit
+    breaker.failure_threshold = 1
+    breaker.recovery_seconds = 60.0
+    breaker.failure()  # open the circuit
+
+    not_ready = await scheduler.readiness()
+    assert not_ready["ready"] is False
+    assert not_ready["reason"] == "circuit_open"
+
+    # Recovery window elapsed: the healthy backend probe becomes the half-open
+    # trial and must confirm the backend, closing the circuit.
+    breaker.recovery_seconds = 0.0
+    ready = await scheduler.readiness()
+    assert ready["ready"] is True
+    assert breaker.status()["state"] == "closed"
+    assert breaker.status()["half_open"] is False
+
+
+@pytest.mark.asyncio
 async def test_embeddings_success_records_result(scheduler: Scheduler) -> None:
     scheduler._ollama = FakeBackend()
     result = await scheduler.embeddings("nomic-embed-text", ["hello", "world"])

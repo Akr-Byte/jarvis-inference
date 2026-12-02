@@ -249,6 +249,11 @@ class Settings:
     llamacpp_reasoning_format: str = field(
         default_factory=lambda: os.getenv("LLAMACPP_REASONING_FORMAT", "").strip().lower()
     )
+    # `--reasoning` mode: `off` (default; strict JSON, no reasoning-only
+    # responses), `on`, or `auto`. `--reasoning-format` controls separation.
+    llamacpp_reasoning: str = field(
+        default_factory=lambda: os.getenv("LLAMACPP_REASONING", "off").strip().lower() or "off"
+    )
     # Optional RoPE extension for GGUFs whose trained window is shorter than the
     # configured context. `yarn` with a scale factor extends a model past its
     # native window; the default Qwen3.5-9B profile needs none because it is

@@ -25,13 +25,20 @@ class _ProviderState:
 
 # Model families that accept Ollama's `think` parameter. Sending `think` to a
 # non-thinking model makes every request fail with a backend 400 (GW-10).
-THINKING_MODEL_FAMILIES = frozenset({"qwen3", "deepseek-r1", "gpt-oss"})
+THINKING_MODEL_FAMILIES = frozenset({"qwen3", "qwen3.5", "deepseek-r1", "gpt-oss"})
 
 
 def supports_thinking(model: str) -> bool:
-    """Whether the model family accepts an explicit `think` flag."""
+    """Whether the model family accepts an explicit `think` flag.
+
+    Matches the family token, `family-size` forms (e.g. `qwen3-30b-a3b-q6`,
+    `qwen3.5-9b`) and `family:tag` forms (`qwen3:8b`).
+    """
     family = model.split(":", 1)[0].strip().lower()
-    return family in THINKING_MODEL_FAMILIES
+    base = family.split("-", 1)[0]
+    if family in THINKING_MODEL_FAMILIES or base in THINKING_MODEL_FAMILIES:
+        return True
+    return any(family.startswith(prefix) for prefix in THINKING_MODEL_FAMILIES)
 
 
 class ModelManager:

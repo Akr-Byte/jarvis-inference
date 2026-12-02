@@ -321,6 +321,7 @@ class LlamaCppRuntime:
             ),
             ("--parallel", str(settings.llamacpp_parallel), "parallel_slots"),
             ("--reasoning-format", reasoning_format or None, "reasoning_format"),
+            ("--reasoning", settings.llamacpp_reasoning or None, "reasoning"),
             ("--rope-scaling", rope_scaling or None, "rope_scaling"),
             ("--rope-scale", f"{rope_scale:g}" if rope_scale else None, "rope_scale"),
             ("--pooling", pooling or None, "pooling"),

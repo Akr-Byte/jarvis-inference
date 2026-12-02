@@ -168,6 +168,11 @@ case "$reasoning" in
     *) echo "warning: ignoring unsupported LLAMACPP_REASONING_FORMAT=$reasoning" >&2 ;;
 esac
 
+# `--reasoning` mode: off (default; strict JSON/no reasoning-only), on, auto.
+reasoning_mode="${LLAMACPP_REASONING:-off}"
+case "$reasoning_mode" in '' | *[!a-z]*) reasoning_mode=off ;; esac
+add_valued --reasoning "$reasoning_mode"
+
 draft_model="${LLAMACPP_DRAFT_MODEL:-}"
 if [ -n "$draft_model" ]; then
     add_first_supported "$draft_model" --spec-draft-model --draft-model
