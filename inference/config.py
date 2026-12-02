@@ -112,6 +112,10 @@ class Settings:
     host: str = field(default_factory=lambda: os.getenv("INFERENCE_HOST", "0.0.0.0"))
     port: int = field(default_factory=lambda: _int("INFERENCE_PORT", 8080))
     api_key: str = field(default_factory=lambda: os.getenv("INFERENCE_API_KEY", "").strip())
+    # Optional CORS allowlist for browser clients; empty disables CORS entirely.
+    cors_allow_origins_raw: str = field(
+        default_factory=lambda: os.getenv("CORS_ALLOW_ORIGINS", "").strip()
+    )
     # Optional per-tenant API keys: `tenant1=key1,tenant2=key2`. A caller
     # presenting a tenant key authenticates AS that tenant; tenant attribution
     # is then verified, not self-asserted. The shared `api_key` (if set) is a
@@ -479,6 +483,29 @@ def _parse_tenant_keys(raw: str) -> dict[str, str]:
         if tenant and key:
             mapping[key] = tenant
     return mapping
+
+
+def _validate_limits() -> None:
+    """Cross-check numeric limits so a misconfiguration can't make every
+    request fail or admit an unsafe budget at runtime."""
+    if settings.memory_headroom_gb >= settings.memory_budget_gb and settings.memory_headroom_gb > 0:
+        raise RuntimeError(
+            f"MEMORY_HEADROOM_GB ({settings.memory_headroom_gb}) must be < "
+            f"MEMORY_BUDGET_GB ({settings.memory_budget_gb}) or every request is rejected"
+        )
+    if settings.max_output_tokens >= settings.max_context_length:
+        raise RuntimeError(
+            f"MAX_OUTPUT_TOKENS ({settings.max_output_tokens}) must be < "
+            f"MAX_CONTEXT_LENGTH ({settings.max_context_length})"
+        )
+    if (
+        settings.chat_timeout_seconds > settings.backend_http_timeout_seconds * 4
+        and settings.chat_timeout_seconds > 600
+    ):
+        # not fatal; surfaced once
+        pass
+    if settings.memory_budget_gb < 1:
+        raise RuntimeError(f"MEMORY_BUDGET_GB ({settings.memory_budget_gb}) is too small")
 
 
 def validate_security_config() -> None:

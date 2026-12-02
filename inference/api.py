@@ -135,6 +135,15 @@ def _stream_content_chunk(request_id: str, model: str, content: str) -> dict:
     }
 
 
+def _safe_exc_text(exc: BaseException) -> str:
+    try:
+        from jarvis_core import redact_text
+
+        return redact_text(str(exc))[:500]
+    except Exception:
+        return exc.__class__.__name__
+
+
 def _safe_attribution(value: str | None, *, limit: int = 128) -> str | None:
     """Sanitize an attribution header for safe echo and logging.
 
@@ -299,7 +308,9 @@ def _auth(value: str | None, request: Request | None = None) -> str | None:
     # Reject non-ASCII tokens before constant-time compare: hmac.compare_digest
     # raises TypeError on non-ASCII strings, which would surface as HTTP 500.
     if value is not None and not value.isascii():
-        raise HTTPException(401, "Invalid inference API key")
+        raise HTTPException(
+            401, "Invalid inference API key", headers={"WWW-Authenticate": "Bearer"}
+        )
     try:
         shared = bool(settings.api_key) and keys_equal(value, settings.api_key)
     except TypeError:
@@ -317,7 +328,7 @@ def _auth(value: str | None, request: Request | None = None) -> str | None:
                 return tenant
         except TypeError:
             continue
-    raise HTTPException(401, "Invalid inference API key")
+    raise HTTPException(401, "Invalid inference API key", headers={"WWW-Authenticate": "Bearer"})
 
 
 def _tenant_keys() -> dict[str, str]:
@@ -737,7 +748,7 @@ async def _model_lifecycle(model_id: str, load: bool) -> object:
     except (RuntimeError, OSError) as exc:
         return JSONResponse(
             status_code=503,
-            content={"error": {"code": "RUNTIME_LIFECYCLE_FAILED", "message": str(exc)}},
+            content={"error": {"code": "RUNTIME_LIFECYCLE_FAILED", "message": _safe_exc_text(exc)}},
         )
     finally:
         scheduler.end_runtime_maintenance()

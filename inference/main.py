@@ -7,11 +7,17 @@ from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as package_version
 
 from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
 from starlette.datastructures import Headers
 
 from inference.api import router
-from inference.config import settings, validate_provider_config, validate_security_config
+from inference.config import (
+    _validate_limits,
+    settings,
+    validate_provider_config,
+    validate_security_config,
+)
 from inference.errors import InferenceError
 from inference.llamacpp_runtime import runtime, validate_runtime_tuning
 from inference.scheduler import scheduler
@@ -85,6 +91,7 @@ class BodyLimitMiddleware:
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     validate_security_config()
+    _validate_limits()
     validate_provider_config()
     validate_runtime_tuning()
     if settings.llamacpp_managed:
@@ -135,6 +142,33 @@ class SecurityHeadersMiddleware:
 app = FastAPI(title="Jarvis Inference", version=_app_version(), lifespan=lifespan)
 app.add_middleware(BodyLimitMiddleware)
 app.add_middleware(SecurityHeadersMiddleware)
+_cors = [o.strip() for o in settings.cors_allow_origins_raw.split(",") if o.strip()]
+if _cors:
+    # Opt-in browser CORS; `*` still requires no-credentials. Disabled by default.
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=_cors,
+        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_headers=[
+            "Authorization",
+            "Content-Type",
+            "X-Request-ID",
+            "X-Correlation-ID",
+            "X-Jarvis-Tenant-ID",
+            "X-Jarvis-Actor-ID",
+            "X-Jarvis-Inference-Protocol-Version",
+            "traceparent",
+        ],
+        expose_headers=[
+            "X-Request-ID",
+            "X-Correlation-ID",
+            "X-Jarvis-Tenant-ID",
+            "X-Jarvis-Actor-ID",
+            "Retry-After",
+            "traceparent",
+        ],
+        allow_credentials=False,
+    )
 app.include_router(router)
 
 
