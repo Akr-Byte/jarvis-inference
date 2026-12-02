@@ -286,6 +286,13 @@ class Settings:
     llamacpp_draft_ctx_size: int = field(
         default_factory=lambda: max(0, _int("LLAMACPP_DRAFT_CTX_SIZE", 0))
     )
+    # Optional speculative-decoding mode (llama.cpp `--spec-type`): `none` or
+    # empty disables drafting; `draft-mtp` selects the Qwen3.5 multi-token
+    # prediction drafter, `draft-dspark`/`draft-dflash`/`draft-eagle3` select the
+    # equivalent draft families for other targets.
+    llamacpp_spec_type: str = field(
+        default_factory=lambda: os.getenv("LLAMACPP_SPEC_TYPE", "").strip().lower()
+    )
     # Minimum chunk size (tokens) for prefix reuse between related prompts;
     # 0 disables the extra reuse pass.
     llamacpp_cache_reuse: int = field(

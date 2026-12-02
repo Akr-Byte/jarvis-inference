@@ -47,6 +47,7 @@ OPTIONAL_FLAGS = {
     "--spec-draft-model": "spec_draft_model",
     "--spec-draft-n-max": "spec_draft_n_max",
     "--spec-draft-n-min": "spec_draft_n_min",
+    "--spec-type": "spec_type",
     "--threads-batch": "batch_threads",
     "--embedding": "embeddings",
 }
@@ -367,6 +368,9 @@ class LlamaCppRuntime:
                 "--draft-ctx-size", "draft_ctx_size"
             ):
                 cmd.extend(("--draft-ctx-size", str(settings.llamacpp_draft_ctx_size)))
+        spec_type = settings.llamacpp_spec_type or None
+        if spec_type and self._flag_supported("--spec-type", "spec_type"):
+            cmd.extend(("--spec-type", spec_type))
         return cmd
 
     def _flag_supported(self, flag: str, capability: str) -> bool:

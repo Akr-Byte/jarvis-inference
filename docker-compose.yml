@@ -48,6 +48,7 @@ services:
       - LLAMACPP_DRAFT_MAX_LEN=${LLAMACPP_DRAFT_MAX_LEN:-}
       - LLAMACPP_DRAFT_MIN_LEN=${LLAMACPP_DRAFT_MIN_LEN:-}
       - LLAMACPP_DRAFT_CTX_SIZE=${LLAMACPP_DRAFT_CTX_SIZE:-}
+      - LLAMACPP_SPEC_TYPE=${LLAMACPP_SPEC_TYPE:-}
       - LLAMA_EXTRA_ARGS=${LLAMA_EXTRA_ARGS:-}
     healthcheck:
       test: ["CMD-SHELL", "curl -f http://127.0.0.1:8080/health || exit 1"]

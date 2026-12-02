@@ -117,13 +117,11 @@ context="${LLAMA_CTX_SIZE:-${MAX_CONTEXT_LENGTH:-262144}}"
 parallel="${LLAMACPP_PARALLEL:-1}"
 case "$context" in '' | *[!0-9]*) context=262144 ;; esac
 case "$parallel" in '' | *[!0-9]*) parallel=1 ;; esac
-add_valued --ctx-size "$((context * parallel))"
 
 add_valued --threads "${LLAMACPP_THREADS:-}"
 add_valued --threads-batch "${LLAMACPP_BATCH_THREADS:-}"
 add_valued --batch-size "${LLAMACPP_BATCH_SIZE:-}"
 add_valued --ubatch-size "${LLAMACPP_UBATCH_SIZE:-}"
-add_valued --parallel "$parallel"
 
 gpu_layers="${LLAMACPP_GPU_LAYERS:-0}"
 case "$gpu_layers" in '' | *[!0-9]*) gpu_layers=0 ;; esac
@@ -185,6 +183,37 @@ if [ -n "$draft_model" ]; then
     add_first_supported "$draft_min" --spec-draft-n-min --draft-min-len
     add_valued --draft-ctx-size "${LLAMACPP_DRAFT_CTX_SIZE:-}"
 fi
+
+# Optional speculative-decoding mode (llama.cpp `--spec-type`), for example
+# `draft-mtp` to run the Qwen3.5 multi-token-prediction drafter. llama.cpp does
+# not support speculative decoding across multiple server slots, so the engine
+# runs single-slot when a speculative mode is selected.
+spec_type="${LLAMACPP_SPEC_TYPE:-}"
+if [ -n "$spec_type" ]; then
+    case "$spec_type" in '' | *[!a-z-]*) spec_type=off ;; esac
+    if [ "$spec_type" != off ]; then
+        add_valued --spec-type "$spec_type"
+    fi
+    # Speculative draft depth applies to any speculative mode (a separate draft
+    # model or an embedded MTP drafter); mirrors the upstream draft-mtp recipe.
+    if [ -z "$draft_model" ]; then
+        draft_max="${LLAMACPP_DRAFT_MAX_LEN:-6}"
+        case "$draft_max" in '' | *[!0-9]*) draft_max=6 ;; esac
+        draft_min="${LLAMACPP_DRAFT_MIN_LEN:-2}"
+        case "$draft_min" in '' | *[!0-9]*) draft_min=2 ;; esac
+        [ "$draft_min" -gt "$draft_max" ] && draft_min=$draft_max
+        add_first_supported "$draft_max" --spec-draft-n-max --draft-max-len
+        add_first_supported "$draft_min" --spec-draft-n-min --draft-min-len
+    fi
+    parallel="${LLAMACPP_PARALLEL:-1}"
+    case "$parallel" in '' | *[!0-9]*) parallel=1 ;; esac
+    # llama.cpp does not support speculative decoding across multiple server
+    # slots, so a speculative mode runs single-slot.
+    [ "$parallel" -gt 1 ] && parallel=1
+    add_valued --parallel "$parallel"
+fi
+add_valued --ctx-size "$((context * parallel))"
+add_valued --parallel "$parallel"
 
 eval "set -- $ARGS"
 # LLAMA_EXTRA_ARGS is intentionally word-split for arbitrary engine arguments.
