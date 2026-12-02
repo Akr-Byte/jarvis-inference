@@ -483,10 +483,12 @@ def _parse_tenant_keys(raw: str) -> dict[str, str]:
 
 def validate_security_config() -> None:
     """Fail startup closed unless auth is configured or insecure mode is explicit."""
-    if not settings.api_key and not settings.allow_insecure_no_auth:
+    has_tenant_keys = bool(_parse_tenant_keys(settings.tenant_api_keys_raw))
+    if not settings.api_key and not has_tenant_keys and not settings.allow_insecure_no_auth:
         raise RuntimeError(
-            "INFERENCE_API_KEY is required. For isolated local development only, "
-            "set INFERENCE_ALLOW_INSECURE_NO_AUTH=true explicitly."
+            "INFERENCE_API_KEY is required. Or set INFERENCE_TENANT_API_KEYS. "
+            "For isolated local development only, set "
+            "INFERENCE_ALLOW_INSECURE_NO_AUTH=true explicitly."
         )
     if settings.api_key:
         if not settings.api_key.isascii():
