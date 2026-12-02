@@ -337,7 +337,8 @@ Leave `LLAMACPP_MANAGED=false` and set `LLAMACPP_URL` to use an externally super
 default Ollama deployment remains unchanged.
 
 For multiple manually registered GGUFs, configure `LLAMACPP_MODEL_MAP` with semicolon-separated
-`public-id=/path/to/model.gguf` pairs and set `MODEL_REGISTRY`/`DEFAULT_MODEL` accordingly. Runtime
+`public-id=/path/to/model.gguf` pairs; runtime switching is serialized and rejected while requests are
+active or queued. Runtime
 switching is serialized and rejected while requests are active or queued. Authenticated operators
 can inspect `/v1/model-registry`, `/v1/runtime/status`, `/v1/runtime/capabilities`, and
 `/v1/models/{id}`; load and unload use `POST /v1/models/{id}/load` and `/unload`. Discovery reports
@@ -345,7 +346,7 @@ on-disk models separately from registered, available and loaded models. Optional
 telemetry are reported honestly; cache hit counts are not inferred.
 
 Example OpenAI-compatible client settings use base URL `http://127.0.0.1:8080/v1`, the model ID
-from `MODEL_REGISTRY`, and `INFERENCE_API_KEY` as the API key. For a direct smoke check:
+from the served alias (runtime default model), and `INFERENCE_API_KEY` as the API key. For a direct smoke check:
 
 ```bash
 curl http://127.0.0.1:8080/v1/chat/completions \
@@ -418,7 +419,7 @@ engine port is published on loopback only; the authenticated gateway remains the
 point. Resource limits are derived from `LLAMACPP_THREADS` and `MEMORY_BUDGET_GB`.
 
 Run `bash scripts/benchmark.sh` before and after tuning. It reports median total latency, time to
-first token and decode tokens/s for the configured `DEFAULT_MODEL`. Set `CONCURRENCY=4 REQUESTS=8`
+first token and decode tokens/s for the configured default model. Set `CONCURRENCY=4 REQUESTS=8`
 to also report wall time, p95 time-to-first-token and aggregate output tokens/s; compare those
 numbers across thread/slot candidates before changing engine defaults.
 
@@ -685,13 +686,11 @@ container after changing the model. The gateway itself normally does not need a 
    ```
 
 The gateway refreshes its catalog every `MODEL_REFRESH_SECONDS` (15s), so the same alias recovers
-automatically. If you also change the public model identity, update these together in `.env` and
+automatically. If you also change the public model identity, update `LLAMACPP_ALIAS` in `.env` and
 recreate both services:
 
 ```env
 LLAMACPP_ALIAS=new-model
-MODEL_REGISTRY=new-model
-DEFAULT_MODEL=new-model
 ```
 
 ```bash

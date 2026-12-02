@@ -75,8 +75,8 @@ gateway normally does not need a restart as long as the public alias stays the s
    curl -sS http://127.0.0.1:8080/ready
    ```
 
-If the alias also changes, update `LLAMACPP_ALIAS`, `MODEL_REGISTRY` and `DEFAULT_MODEL` in `.env`
-and recreate both services. The shipped default triple is `qwen3.5-9b`.
+If the alias also changes, update `LLAMACPP_ALIAS` in `.env`
+and recreate both services. The shipped default is `qwen3.5-9b`.
 
 ```bash
 docker compose up -d --force-recreate llama-server jarvis-inference
@@ -95,7 +95,7 @@ Tuning only counts if it improves the deployed profile. Run the benchmark before
 bash scripts/benchmark.sh
 ```
 
-It uses `DEFAULT_MODEL` from `.env` and reports median total latency, time to first token and decode
+It uses the runtime default model (`LLAMACPP_ALIAS`) from `.env` and reports median total latency, time to first token and decode
 tokens/s. For candidate thread/slot changes, run `CONCURRENCY=4 REQUESTS=8 bash scripts/benchmark.sh`
 and compare wall time, p95 time-to-first-token and aggregate output tokens/s against the baseline.
 The measured baseline is 8 threads / 1 slot / gateway concurrency 4; 12-thread and 2-slot candidates
