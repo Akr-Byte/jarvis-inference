@@ -48,6 +48,7 @@ OPTIONAL_FLAGS = {
     "--spec-draft-n-max": "spec_draft_n_max",
     "--spec-draft-n-min": "spec_draft_n_min",
     "--spec-type": "spec_type",
+    "--mmproj": "mmproj",
     "--threads-batch": "batch_threads",
     "--embedding": "embeddings",
 }
@@ -296,6 +297,11 @@ class LlamaCppRuntime:
             pooling = ""
         valued: list[tuple[str, str | None, str]] = [
             ("--alias", self.active_model_id or settings.llamacpp_alias or None, "alias"),
+            (
+                "--mmproj",
+                settings.llamacpp_mmproj or None,
+                "mmproj",
+            ),
             (
                 "--cache-ram",
                 # llama.cpp documents this flag in MiB. Pass 0 explicitly so

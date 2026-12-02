@@ -267,6 +267,10 @@ class Settings:
     llamacpp_pooling: str = field(
         default_factory=lambda: os.getenv("LLAMACPP_POOLING", "").strip().lower()
     )
+    # Optional multimodal projector GGUF (`--mmproj`); enables vision inputs on
+    # multimodal GGUFs (e.g. Qwen3.5 with a mmproj-*.gguf). Requires a
+    # llama-server build with mmproj support; empty disables vision.
+    llamacpp_mmproj: str = field(default_factory=lambda: os.getenv("LLAMACPP_MMPROJ", "").strip())
     # Optional speculative-decoding draft model GGUF path. When set and the
     # installed llama-server supports --draft-model, the engine runs a
     # draft-then-verify loop, the largest CPU-only throughput lever available.

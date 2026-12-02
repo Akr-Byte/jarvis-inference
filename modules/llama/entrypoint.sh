@@ -118,6 +118,11 @@ parallel="${LLAMACPP_PARALLEL:-1}"
 case "$context" in '' | *[!0-9]*) context=262144 ;; esac
 case "$parallel" in '' | *[!0-9]*) parallel=1 ;; esac
 
+# Optional multimodal projector GGUF; enables vision inputs on multimodal GGUFs.
+if [ -n "${LLAMACPP_MMPROJ:-}" ]; then
+    add_valued --mmproj "$LLAMACPP_MMPROJ"
+fi
+
 add_valued --threads "${LLAMACPP_THREADS:-}"
 add_valued --threads-batch "${LLAMACPP_BATCH_THREADS:-}"
 add_valued --batch-size "${LLAMACPP_BATCH_SIZE:-}"
