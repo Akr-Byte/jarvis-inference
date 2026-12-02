@@ -172,6 +172,11 @@ def _attribution_headers(request: Request | None) -> dict[str, str]:
 def _record_attribution(request: Request, model: str) -> None:
     """Emit a bounded attribution metric and a redacted access log line."""
     tenant, actor = _attribution(request)
+    # Verified per-tenant authentication (if any) takes precedence over a
+    # caller-asserted X-Jarvis-Tenant-ID header.
+    verified_tenant = _safe_attribution(getattr(request.state, "tenant", None))
+    if verified_tenant:
+        tenant = verified_tenant
     scope = "tenant" if tenant else "user" if actor else "none"
     # Bounded label: caller-controlled model strings must not create unbounded
     # Prometheus series or inject newlines into logs.
@@ -276,21 +281,49 @@ def _encode_embedding(vector: list[float], encoding_format: str) -> list[float] 
     return base64.b64encode(packed).decode("ascii")
 
 
-def _auth(value: str | None) -> None:
-    if not settings.api_key:
+def _auth(value: str | None, request: Request | None = None) -> str | None:
+    """Authenticate the caller; return the authenticated tenant id, if any.
+
+    Accepts the shared global `INFERENCE_API_KEY` or a per-tenant key from
+    `INFERENCE_TENANT_API_KEYS`. Per-tenant authentication makes tenant
+    attribution *verified*, not caller-asserted. Returns `None` for the shared
+    key / insecure mode (no tenant binding).
+    """
+    tenant_keys = _tenant_keys()
+    if request is not None:
+        request.state.tenant = None
+    if not settings.api_key and not tenant_keys:
         if settings.allow_insecure_no_auth:
-            return
+            return None
         raise HTTPException(503, "Inference API authentication is not configured")
     # Reject non-ASCII tokens before constant-time compare: hmac.compare_digest
     # raises TypeError on non-ASCII strings, which would surface as HTTP 500.
     if value is not None and not value.isascii():
         raise HTTPException(401, "Invalid inference API key")
     try:
-        matched = keys_equal(value, settings.api_key)
+        shared = bool(settings.api_key) and keys_equal(value, settings.api_key)
     except TypeError:
-        matched = False
-    if not matched:
-        raise HTTPException(401, "Invalid inference API key")
+        shared = False
+    if shared:
+        if request is not None:
+            request.state.tenant = None
+        return None
+    # per-tenant key match (constant-time over the map)
+    for key, tenant in tenant_keys.items():
+        try:
+            if keys_equal(value, key):
+                if request is not None:
+                    request.state.tenant = tenant
+                return tenant
+        except TypeError:
+            continue
+    raise HTTPException(401, "Invalid inference API key")
+
+
+def _tenant_keys() -> dict[str, str]:
+    from inference.config import _parse_tenant_keys
+
+    return _parse_tenant_keys(settings.tenant_api_keys_raw)
 
 
 def _bearer(value: str | None) -> str | None:
@@ -349,7 +382,7 @@ async def embeddings(
     request: Request,
     authorization: str | None = Header(default=None),
 ) -> JSONResponse:
-    _auth(_bearer(authorization))
+    _auth(_bearer(authorization), request)
     _check_protocol_header(request)
     request_id = _request_id(request)
     correlation_id = _correlation_id(request)
@@ -873,7 +906,7 @@ async def chat(
     request: Request,
     authorization: str | None = Header(default=None),
 ) -> object:
-    _auth(_bearer(authorization))
+    _auth(_bearer(authorization), request)
     request_id = _request_id(request)
     correlation_id = _correlation_id(request)
     trace_headers = {

@@ -112,6 +112,13 @@ class Settings:
     host: str = field(default_factory=lambda: os.getenv("INFERENCE_HOST", "0.0.0.0"))
     port: int = field(default_factory=lambda: _int("INFERENCE_PORT", 8080))
     api_key: str = field(default_factory=lambda: os.getenv("INFERENCE_API_KEY", "").strip())
+    # Optional per-tenant API keys: `tenant1=key1,tenant2=key2`. A caller
+    # presenting a tenant key authenticates AS that tenant; tenant attribution
+    # is then verified, not self-asserted. The shared `api_key` (if set) is a
+    # separate global/admin key.
+    tenant_api_keys_raw: str = field(
+        default_factory=lambda: os.getenv("INFERENCE_TENANT_API_KEYS", "").strip()
+    )
     allow_insecure_no_auth: bool = field(
         default_factory=lambda: (
             os.getenv("INFERENCE_ALLOW_INSECURE_NO_AUTH", "false").strip().lower()
@@ -457,6 +464,21 @@ settings = Settings()
 def validate_provider_config() -> None:
     """Fail startup on an invalid or unreadable provider document."""
     settings.provider_document
+
+
+def _parse_tenant_keys(raw: str) -> dict[str, str]:
+    """`tenant=key,tenant2=key2` -> {key: tenant}. Skips malformed entries."""
+    mapping: dict[str, str] = {}
+    for entry in raw.split(","):
+        entry = entry.strip()
+        if not entry or "=" not in entry:
+            continue
+        tenant, key = entry.split("=", 1)
+        tenant = tenant.strip()
+        key = key.strip()
+        if tenant and key:
+            mapping[key] = tenant
+    return mapping
 
 
 def validate_security_config() -> None:
