@@ -988,7 +988,6 @@ async def _stream(
     body: dict[str, object], request_id: str, lease: StreamLease
 ) -> AsyncIterator[str]:
     model = str(body["model"])
-    model_manager.validate_chat(model)
     backend = lease.backend or scheduler.backend
     protocol = lease.protocol or ("ollama" if backend.name == "ollama" else "openai")
     openai_done_sent = False

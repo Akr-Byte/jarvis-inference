@@ -1089,11 +1089,14 @@ class Scheduler:
                     route.circuit.success()
                     self._record_circuit(route.circuit, route.provider)
                     self._record_loaded(route)
-                    usage = result.get("usage", {})
-                    TOKENS.labels(model=model, kind="prompt").inc(usage.get("prompt_tokens", 0))
-                    TOKENS.labels(model=model, kind="completion").inc(
-                        usage.get("completion_tokens", 0)
-                    )
+                    usage = result.get("usage", {}) if isinstance(result.get("usage"), dict) else {}
+                    prompt_n = usage.get("prompt_tokens") or usage.get("input_tokens") or 0
+                    completion_n = usage.get("completion_tokens") or usage.get("output_tokens") or 0
+                    try:
+                        TOKENS.labels(model=model, kind="prompt").inc(int(prompt_n) or 0)
+                        TOKENS.labels(model=model, kind="completion").inc(int(completion_n) or 0)
+                    except (TypeError, ValueError):
+                        pass
                     self._record_inference_metrics(
                         model, result, request_id=request_id, provider=route.provider
                     )
