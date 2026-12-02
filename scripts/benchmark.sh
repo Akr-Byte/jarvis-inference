@@ -24,7 +24,7 @@ REQUESTS="${REQUESTS:-5}"
 # Set CONCURRENCY>1 to measure queued/pipelined throughput and p95 TTFT in
 # addition to the single-stream summary. Compare before/after engine tuning.
 CONCURRENCY="${CONCURRENCY:-1}"
-MODEL="${MODEL:-${DEFAULT_MODEL:-${MODEL_REGISTRY%%,*}}}"
+MODEL="${MODEL:-${LLAMACPP_ALIAS:-${DEFAULT_MODEL:-qwen3.5-9b}}}"
 MODEL="${MODEL:-qwen3.5-9b}"
 
 python3 - "$BASE_URL" "$KEY" "$MODEL" "$REQUESTS" "$CONCURRENCY" <<'PY'

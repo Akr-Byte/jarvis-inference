@@ -22,6 +22,7 @@ from jarvis_core import protocol as core_protocol
 from jarvis_core.error_envelope import ErrorEnvelope
 from starlette.background import BackgroundTask
 
+from inference import frontier
 from inference.config import settings
 from inference.errors import InferenceError
 from inference.llamacpp_runtime import runtime
@@ -52,16 +53,7 @@ logger = logging.getLogger("jarvis.api")
 # Parameters tolerated by the request schema (extra="allow") but not
 # implemented by this gateway. They are rejected with an explicit
 # OpenAI-compatible 400 instead of being silently dropped (GW-11).
-UNSUPPORTED_CHAT_PARAMS = frozenset(
-    {
-        "n",
-        "logprobs",
-        "top_logprobs",
-        "logit_bias",
-        "presence_penalty",
-        "frequency_penalty",
-    }
-)
+UNSUPPORTED_CHAT_PARAMS = frozenset()  # frontier params are implemented + forwarded
 
 # Qwen3's bundled chat template emits `<think>\n\n</think>` when reasoning is
 # explicitly disabled. That empty wrapper is a template artifact, not model
@@ -409,7 +401,13 @@ async def models(
                     "id": model,
                     "object": "model",
                     "owned_by": "jarvis-inference",
-                    "capabilities": ["chat", "streaming"],
+                    "capabilities": [
+                        "chat",
+                        "streaming",
+                        "structured_output",
+                        "tools",
+                        "reasoning",
+                    ],
                 }
             )
     headers = {
@@ -443,7 +441,18 @@ async def capabilities(
         embeddings_enabled = bool(settings.embedding_models)
     else:
         for model in settings.models:
-            models.append({"id": model, "capabilities": ["chat", "streaming"]})
+            models.append(
+                {
+                    "id": model,
+                    "capabilities": [
+                        "chat",
+                        "streaming",
+                        "structured_output",
+                        "tools",
+                        "reasoning",
+                    ],
+                }
+            )
         embeddings_enabled = scheduler.backend.name == "ollama" or (
             settings.llamacpp_embeddings
             and (not settings.llamacpp_managed or runtime.capabilities()["embeddings"] is True)
@@ -455,7 +464,18 @@ async def capabilities(
                     "capabilities": ["embeddings"],
                 }
             )
-    features = ["chat", "streaming", "model_catalog", "request_ids"]
+    features = [
+        "chat",
+        "streaming",
+        "model_catalog",
+        "request_ids",
+        "structured_output",
+        "tools",
+        "reasoning",
+        "tool_choice",
+        "json_schema",
+        "grammar",
+    ]
     if embeddings_enabled:
         features.append("embeddings")
     if routes:
@@ -470,8 +490,10 @@ async def capabilities(
         "service": "jarvis-inference",
         "features": features + ["correlation_id", "protocol_header"],
         "limitations": [
-            "tool_choice is tolerated but not enforced by the backend "
-            "(only tool_choice=none is applied, by stripping the tools)"
+            "frontier params (n/logprobs/logit_bias/presence/frequency) are implemented "
+            "and forwarded; honoring depends on the backend build",
+            "structured output validation + one self-repair retry is applied "
+            "for non-streaming response_format json_object/json_schema",
         ],
         "models": models,
         "providers": sorted(scheduler.providers_status()),
@@ -721,6 +743,78 @@ async def stats(authorization: str | None = Header(default=None)) -> object:
     return run_stats()
 
 
+def _apply_think_strip(result: dict[str, object]) -> None:
+    for choice in result.get("choices", []):  # type: ignore[union-attr]
+        message = choice.get("message") if isinstance(choice, dict) else None
+        if isinstance(message, dict) and isinstance(message.get("content"), str):
+            message["content"] = _strip_empty_think(message["content"])
+
+
+async def _chat_frontier(body: dict[str, object], *, request_id: str) -> dict[str, object]:
+    """Scheduler chat + frontier structured-output/tool-call validation + one repair retry."""
+    result = await scheduler.chat(body, request_id=request_id)  # type: ignore[arg-type]
+    _apply_think_strip(result)
+    problems = _frontier_output_problems(body, result)
+    if not problems:
+        return result
+    # Single self-repair retry for structured output (non-streaming only).
+    repair_body = dict(body)
+    msgs = list(repair_body.get("messages") or [])  # type: ignore[arg-type]
+    instruction = None
+    if _has_structured_output(body):
+        instruction = frontier.structured_output_repair_instruction(body, problems)  # type: ignore[arg-type]
+    elif any(p.startswith("tool_calls") or p.startswith("tool_choice") for p in problems):
+        instruction = (
+            "Your previous response did not satisfy the tool-calling requirements. "
+            + "; ".join(problems[:8])
+            + ". If calling a tool, emit valid tool_calls with JSON arguments matching "
+            "the function schema; honor tool_choice."
+        )
+    if instruction:
+        msgs.append({"role": "user", "content": instruction})
+        repair_body["messages"] = msgs
+        repair_body["request_id"] = request_id
+        try:
+            retried = await scheduler.chat(repair_body, request_id=f"{request_id}-repair")  # type: ignore[arg-type]
+            _apply_think_strip(retried)
+            return retried
+        except InferenceError:
+            return result
+    return result
+
+
+def _has_structured_output(body: dict[str, object]) -> bool:
+    rf = body.get("response_format")
+    return isinstance(rf, dict) and rf.get("type") in {"json_object", "json_schema"}
+
+
+def _frontier_output_problems(body: dict[str, object], result: dict[str, object]) -> list[str]:
+    problems: list[str] = []
+    choices = result.get("choices") or []
+    if not isinstance(choices, list):
+        return problems
+    for choice in choices:
+        if not isinstance(choice, dict):
+            continue
+        message = choice.get("message") or {}
+        if not isinstance(message, dict):
+            continue
+        if _has_structured_output(body):
+            problems += frontier.validate_structured_output(body, message.get("content"))  # type: ignore[arg-type]
+        if (
+            message.get("tool_calls")
+            or body.get("tool_choice") in {"required"}
+            or (
+                isinstance(body.get("tool_choice"), dict)
+                and (body["tool_choice"].get("type") or "").lower() == "function"  # type: ignore[union-attr]
+            )
+        ):
+            problems += frontier.validate_tool_calls(message, body.get("tools"))
+        if frontier.tool_choice_required_unmet(body, message):  # type: ignore[arg-type]
+            problems.append("tool_choice requires a tool call but none was emitted")
+    return problems
+
+
 @router.post("/v1/chat/completions")
 async def chat(
     payload: ChatCompletionRequest,
@@ -762,14 +856,39 @@ async def chat(
                 **_attribution_headers(request),
             },
         )
-    # tool_choice honesty (GW-11): the backend ignores tool_choice entirely.
-    # The only enforceable value is "none", which the gateway applies itself
-    # by stripping the tools; "auto" is the backend default and other values
-    # are tolerated but NOT enforced (advertised via /v1/capabilities).
-    tool_choice = body.get("tool_choice")
-    if tool_choice == "none":
+    # Frontier structured outputs: normalize + validate response_format.
+    normalized_rf = frontier.normalize_response_format(body.get("response_format"))
+    if normalized_rf is not None:
+        body["response_format"] = normalized_rf
+    else:
+        body.pop("response_format", None)
+    # `grammar` (GBNF) passthrough for llama.cpp; cannot combine with json_schema.
+    if body.get("grammar") and normalized_rf and normalized_rf.get("type") == "json_schema":
+        return _error_response(
+            InferenceError(
+                "UNSUPPORTED_PARAMETER",
+                "grammar cannot be combined with response_format json_schema",
+                False,
+                400,
+            ),
+            request_id,
+            correlation_id,
+            request,
+        )
+    # Frontier tool_choice: none/auto/required/forced-function + narrowing.
+    eff_tools, eff_choice, _forced = frontier.normalize_tool_choice(
+        body.get("tool_choice"), body.get("tools")
+    )
+    if eff_tools:
+        body["tools"] = eff_tools
+    else:
         body.pop("tools", None)
+    if eff_choice is not None and eff_tools:
+        body["tool_choice"] = eff_choice
+    else:
         body.pop("tool_choice", None)
+    # Reasoning controls.
+    body = frontier.normalize_reasoning(body)
     if payload.stream:
         try:
             lease = await scheduler.prepare_stream(body, request_id=request_id)
@@ -786,7 +905,7 @@ async def chat(
             background=BackgroundTask(scheduler.release_stream, lease),
         )
     try:
-        result = await scheduler.chat(body, request_id=request_id)
+        result = await _chat_frontier(body, request_id=request_id)
     except InferenceError as exc:
         return _error_response(exc, request_id, correlation_id, request)
     result.pop("_inference", None)

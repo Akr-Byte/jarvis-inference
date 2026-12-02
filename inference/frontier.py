@@ -1,0 +1,430 @@
+"""Frontier-level request shaping and output guarantees.
+
+Small, dependency-free helpers that raise the jarvis-inference API surface to
+frontier-model behaviour:
+
+* structured outputs (``response_format``: ``json_object`` / ``json_schema``,
+  plus GBNF ``grammar``) with schema validation and a single self-repair retry;
+* ``tool_choice`` enforcement (``auto`` / ``none`` / ``required`` /
+  ``{type: "function", function: {name}}``) with ``parallel_tool_calls``;
+* tool-call schema validation against each tool's ``function.parameters``;
+* a minimal JSON-Schema validator (no external ``jsonschema`` dependency);
+* ``reasoning_effort`` / ``think`` normalization.
+
+Everything returns plain dicts/payloads; callers forward them to the backend.
+Errors are ``InferenceError`` with ``retryable=False`` and HTTP 400.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from typing import Any
+
+from .errors import InferenceError
+
+# --- JSON Schema (minimal, sufficient subset) -------------------------------
+
+_SCALAR_TYPES = {"string", "number", "integer", "boolean", "object", "array", "null"}
+
+
+def _type_ok(instance: Any, tname: str) -> bool:
+    if tname == "string":
+        return isinstance(instance, str)
+    if tname == "number":
+        return isinstance(instance, (int, float)) and not isinstance(instance, bool)
+    if tname == "integer":
+        return isinstance(instance, int) and not isinstance(instance, bool)
+    if tname == "boolean":
+        return isinstance(instance, bool)
+    if tname == "object":
+        return isinstance(instance, dict)
+    if tname == "array":
+        return isinstance(instance, list)
+    if tname == "null":
+        return instance is None
+    return True
+
+
+def validate_json_schema(schema: Any, instance: Any, *, _path: str = "$") -> list[str]:
+    """Return a list of validation errors (empty == valid). Best-effort subset."""
+    if not isinstance(schema, dict):
+        return []
+    errors: list[str] = []
+
+    if "const" in schema and instance != schema["const"]:
+        errors.append(f"{_path}: const mismatch")
+    if "enum" in schema and isinstance(schema["enum"], list) and instance not in schema["enum"]:
+        errors.append(f"{_path}: not in enum")
+
+    for combiner in ("anyOf", "oneOf"):
+        options = schema.get(combiner)
+        if isinstance(options, list) and options:
+            if not any(not validate_json_schema(opt, instance, _path=_path) for opt in options):
+                errors.append(f"{_path}: does not match {combiner}")
+            return errors
+    all_of = schema.get("allOf")
+    if isinstance(all_of, list):
+        for sub in all_of:
+            errors.extend(validate_json_schema(sub, instance, _path=_path))
+
+    tname = schema.get("type")
+    if tname:
+        types = tname if isinstance(tname, list) else [tname]
+        known = [t for t in types if isinstance(t, str)]
+        if known and not any(_type_ok(instance, t) for t in known):
+            errors.append(f"{_path}: expected type {'/'.join(known)}, got {_json_type(instance)}")
+            return errors
+
+    if isinstance(instance, str):
+        if "minLength" in schema and len(instance) < int(schema["minLength"]):
+            errors.append(f"{_path}: shorter than minLength")
+        if "maxLength" in schema and len(instance) > int(schema["maxLength"]):
+            errors.append(f"{_path}: longer than maxLength")
+        pat = schema.get("pattern")
+        if isinstance(pat, str):
+            try:
+                if re.search(pat, instance) is None:
+                    errors.append(f"{_path}: pattern mismatch")
+            except re.error:
+                pass
+
+    if isinstance(instance, (int, float)) and not isinstance(instance, bool):
+        if "minimum" in schema and instance < schema["minimum"]:
+            errors.append(f"{_path}: below minimum")
+        if "maximum" in schema and instance > schema["maximum"]:
+            errors.append(f"{_path}: above maximum")
+        if "exclusiveMinimum" in schema and instance <= schema["exclusiveMinimum"]:
+            errors.append(f"{_path}: not above exclusiveMinimum")
+        if "exclusiveMaximum" in schema and instance >= schema["exclusiveMaximum"]:
+            errors.append(f"{_path}: not below exclusiveMaximum")
+        mult = schema.get("multipleOf")
+        if isinstance(mult, (int, float)) and mult and (instance / mult) != int(instance / mult):
+            errors.append(f"{_path}: not a multipleOf")
+
+    if isinstance(instance, dict):
+        props = schema.get("properties") or {}
+        required = schema.get("required") or []
+        for req in required:
+            if req not in instance:
+                errors.append(f"{_path}: missing required '{req}'")
+        for key, subschema in props.items():
+            if key in instance:
+                errors.extend(
+                    validate_json_schema(subschema, instance[key], _path=f"{_path}.{key}")
+                )
+        addl = schema.get("additionalProperties", True)
+        if addl is False:
+            for key in instance:
+                if key not in props:
+                    errors.append(f"{_path}: additional property '{key}' not allowed")
+        elif isinstance(addl, dict):
+            for key in instance:
+                if key not in props:
+                    errors.extend(validate_json_schema(addl, instance[key], _path=f"{_path}.{key}"))
+
+    if isinstance(instance, list):
+        if "minItems" in schema and len(instance) < int(schema["minItems"]):
+            errors.append(f"{_path}: fewer than minItems")
+        if "maxItems" in schema and len(instance) > int(schema["maxItems"]):
+            errors.append(f"{_path}: more than maxItems")
+        if schema.get("uniqueItems") is True:
+            seen = [json.dumps(x, sort_keys=True, default=str) for x in instance]
+            if len(set(seen)) != len(seen):
+                errors.append(f"{_path}: items not unique")
+        item_schema = schema.get("items")
+        if isinstance(item_schema, dict):
+            for idx, item in enumerate(instance):
+                errors.extend(validate_json_schema(item_schema, item, _path=f"{_path}[{idx}]"))
+    return errors
+
+
+def _json_type(value: Any) -> str:
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "boolean"
+    if isinstance(value, int):
+        return "integer"
+    if isinstance(value, float):
+        return "number"
+    if isinstance(value, str):
+        return "string"
+    if isinstance(value, list):
+        return "array"
+    if isinstance(value, dict):
+        return "object"
+    return type(value).__name__
+
+
+def _err(code: str, message: str, status: int = 400) -> InferenceError:
+    return InferenceError(code, message, False, status)
+
+
+# --- Structured outputs -----------------------------------------------------
+
+STRUCTURED_OUTPUT_TYPES = frozenset({"text", "json_object", "json_schema"})
+
+
+def normalize_response_format(value: Any) -> dict[str, Any] | None:
+    """Validate ``response_format`` and return a normalized dict (or None).
+
+    Maps OpenAI ``json_object`` / ``json_schema`` shapes; raises
+    ``UNSUPPORTED_PARAMETER`` for anything the engine cannot honour.
+    """
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise _err("UNSUPPORTED_PARAMETER", "response_format must be an object")
+    rf_type = str(value.get("type") or "text").strip().lower() or "text"
+    if rf_type not in STRUCTURED_OUTPUT_TYPES:
+        raise _err(
+            "UNSUPPORTED_PARAMETER",
+            f"unsupported response_format.type '{rf_type}'; use one of "
+            + ", ".join(sorted(STRUCTURED_OUTPUT_TYPES)),
+        )
+    if rf_type == "text":
+        return {"type": "text"}
+    if rf_type == "json_object":
+        return {"type": "json_object"}
+    json_schema = value.get("json_schema")
+    if not isinstance(json_schema, dict):
+        raise _err(
+            "UNSUPPORTED_PARAMETER",
+            "response_format.json_schema is required for type 'json_schema'",
+        )
+    schema = json_schema.get("schema")
+    if not isinstance(schema, dict):
+        raise _err(
+            "UNSUPPORTED_PARAMETER",
+            "response_format.json_schema.schema must be a JSON Schema object",
+        )
+    normalized = {
+        "type": "json_schema",
+        "json_schema": {
+            "name": str(json_schema.get("name") or "response"),
+            "schema": schema,
+            "strict": bool(json_schema.get("strict", True)),
+        },
+    }
+    return normalized
+
+
+def structured_output_schema(payload: dict[str, Any]) -> dict[str, Any] | None:
+    """Return the JSON Schema to enforce for structured output, if any."""
+    rf = payload.get("response_format")
+    if not isinstance(rf, dict):
+        return None
+    if rf.get("type") == "json_schema":
+        schema = (rf.get("json_schema") or {}).get("schema")
+        return schema if isinstance(schema, dict) else None
+    return None
+
+
+def validate_structured_output(payload: dict[str, Any], content: Any) -> list[str]:
+    """Validate message content against requested structured output.
+
+    Returns a list of problems (empty == ok). ``json_object`` requires a JSON
+    object; ``json_schema`` requires valid JSON matching the schema. Content
+    must be a string of JSON (frontier strict-output contract).
+    """
+    rf = payload.get("response_format")
+    if not isinstance(rf, dict):
+        return []
+    rf_type = rf.get("type")
+    if rf_type not in {"json_object", "json_schema"}:
+        return []
+    if isinstance(content, (dict, list)):
+        parsed: Any = content
+    elif isinstance(content, str):
+        text = content.strip()
+        # Strip a leading/trailing markdown code fence if a model adds one.
+        if text.startswith("```"):
+            text = re.sub(r"^```(?:json)?\s*", "", text)
+            text = re.sub(r"\s*```$", "", text)
+        try:
+            parsed = json.loads(text)
+        except (ValueError, TypeError):
+            return ["content is not valid JSON"]
+    else:
+        return ["content is not valid JSON"]
+    if rf_type == "json_object":
+        return [] if isinstance(parsed, dict) else ["content is not a JSON object"]
+    schema = structured_output_schema(payload)
+    if schema is None:
+        return []
+    return validate_json_schema(schema, parsed)
+
+
+def structured_output_repair_instruction(payload: dict[str, Any], problems: list[str]) -> str:
+    rf = payload.get("response_format") or {}
+    base = "Your previous response did not match the required output format."
+    schema = structured_output_schema(payload)
+    parts = [base]
+    if rf.get("type") == "json_schema" and schema is not None:
+        parts.append("Return ONLY valid JSON matching this JSON Schema:")
+        parts.append(json.dumps(schema, ensure_ascii=False))
+    elif rf.get("type") == "json_object":
+        parts.append("Return ONLY a single valid JSON object.")
+    if problems:
+        parts.append("Problems: " + "; ".join(problems[:8]))
+    parts.append("No markdown, no prose, no code fences.")
+    return "\n".join(parts)
+
+
+# --- Tool calling -----------------------------------------------------------
+
+
+def _tool_names(tools: Any) -> list[str]:
+    names: list[str] = []
+    if isinstance(tools, list):
+        for tool in tools:
+            if isinstance(tool, dict):
+                fn = tool.get("function") or {}
+                name = fn.get("name") or tool.get("name")
+                if name:
+                    names.append(str(name))
+    return names
+
+
+def normalize_tool_choice(
+    tool_choice: Any,
+    tools: Any,
+) -> tuple[Any, Any, Any]:
+    """Enforce ``tool_choice``; return (tools, tool_choice, forced_name).
+
+    ``none`` strips tools. ``required`` requires at least one tool and forwards
+    ``"required"``. ``{type:"function",function:{name}}`` forces that function
+    and narrows ``tools`` to it. Unknown shapes -> ``UNSUPPORTED_PARAMETER``.
+    """
+    if not isinstance(tools, list):
+        tools = None
+    if tool_choice is None:
+        return tools, None, None
+    if isinstance(tool_choice, str):
+        choice = tool_choice.strip().lower()
+        if choice == "none":
+            return None, None, None
+        if choice in {"auto", ""}:
+            return tools, "auto", None
+        if choice == "required":
+            if not tools:
+                raise _err(
+                    "UNSUPPORTED_PARAMETER",
+                    "tool_choice='required' requires a non-empty tools list",
+                )
+            return tools, "required", None
+        raise _err("UNSUPPORTED_PARAMETER", f"unsupported tool_choice '{tool_choice}'")
+    if isinstance(tool_choice, dict):
+        ttype = str(tool_choice.get("type") or "").strip().lower()
+        if ttype == "function":
+            fn = tool_choice.get("function") or {}
+            name = fn.get("name") or tool_choice.get("name")
+            if not name:
+                raise _err(
+                    "UNSUPPORTED_PARAMETER",
+                    "tool_choice.function.name is required for forced tool choice",
+                )
+            names = _tool_names(tools)
+            if name not in names:
+                raise _err(
+                    "UNSUPPORTED_PARAMETER",
+                    f"forced tool '{name}' is not in the tools list",
+                )
+            narrowed = [
+                t
+                for t in (tools or [])
+                if isinstance(t, dict)
+                and ((t.get("function") or {}).get("name") or t.get("name")) == name
+            ]
+            return narrowed, {"type": "function", "function": {"name": name}}, str(name)
+        if ttype in {"auto", "none", "required"}:
+            return normalize_tool_choice(ttype, tools)
+        raise _err("UNSUPPORTED_PARAMETER", f"unsupported tool_choice.type '{ttype}'")
+    raise _err("UNSUPPORTED_PARAMETER", "unsupported tool_choice")
+
+
+def tool_parameters_by_name(tools: Any) -> dict[str, dict[str, Any]]:
+    out: dict[str, dict[str, Any]] = {}
+    if isinstance(tools, list):
+        for tool in tools:
+            if not isinstance(tool, dict):
+                continue
+            fn = tool.get("function") or {}
+            name = fn.get("name") or tool.get("name")
+            params = fn.get("parameters") or tool.get("parameters") or {}
+            if name:
+                out[str(name)] = params if isinstance(params, dict) else {}
+    return out
+
+
+def validate_tool_calls(message: dict[str, Any], tools: Any) -> list[str]:
+    """Validate ``tool_calls`` JSON args against each tool's JSON schema."""
+    calls = message.get("tool_calls")
+    if not isinstance(calls, list) or not calls:
+        return []
+    params = tool_parameters_by_name(tools)
+    problems: list[str] = []
+    for idx, call in enumerate(calls):
+        if not isinstance(call, dict):
+            problems.append(f"tool_calls[{idx}]: not an object")
+            continue
+        fn = call.get("function") or {}
+        name = fn.get("name")
+        if not name:
+            problems.append(f"tool_calls[{idx}]: missing function.name")
+            continue
+        raw_args = fn.get("arguments")
+        if isinstance(raw_args, str):
+            try:
+                args = json.loads(raw_args) if raw_args.strip() else {}
+            except (ValueError, TypeError):
+                problems.append(f"tool_calls[{idx}] ({name}): arguments are not valid JSON")
+                continue
+        elif isinstance(raw_args, dict):
+            args = raw_args
+        elif raw_args is None:
+            args = {}
+        else:
+            problems.append(f"tool_calls[{idx}] ({name}): arguments must be a JSON object")
+            continue
+        schema = params.get(str(name))
+        if schema:
+            for err in validate_json_schema(schema, args):
+                problems.append(f"tool_calls[{idx}] ({name}): {err}")
+    return problems
+
+
+def tool_choice_required_unmet(payload: dict[str, Any], message: dict[str, Any]) -> bool:
+    """True when ``tool_choice='required'``/forced but no tool_call was emitted."""
+    choice = payload.get("tool_choice")
+    forced = choice == "required" or (
+        isinstance(choice, dict) and (choice.get("type") or "").lower() == "function"
+    )
+    if not forced:
+        return False
+    calls = message.get("tool_calls")
+    return not (isinstance(calls, list) and calls)
+
+
+# --- Reasoning --------------------------------------------------------------
+
+REASONING_EFFORTS = frozenset({"minimal", "low", "medium", "high", "none"})
+
+
+def normalize_reasoning(payload: dict[str, Any]) -> dict[str, Any]:
+    """Return a shallow copy with ``reasoning_effort`` / ``think`` normalized."""
+    out = dict(payload)
+    effort = out.get("reasoning_effort")
+    if effort is not None:
+        eff = str(effort).strip().lower()
+        if eff and eff not in REASONING_EFFORTS:
+            raise _err(
+                "UNSUPPORTED_PARAMETER",
+                "unsupported reasoning_effort '" + eff + "'",
+            )
+        out["reasoning_effort"] = eff or None
+    # `enable_thinking` alias for `think`.
+    if "enable_thinking" in out and out.get("think") is None:
+        out["think"] = out.get("enable_thinking")
+    return out

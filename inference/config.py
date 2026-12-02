@@ -249,6 +249,11 @@ class Settings:
     llamacpp_reasoning_format: str = field(
         default_factory=lambda: os.getenv("LLAMACPP_REASONING_FORMAT", "").strip().lower()
     )
+    # `--reasoning` mode: `off` (default; strict JSON, no reasoning-only
+    # responses), `on`, or `auto`. `--reasoning-format` controls separation.
+    llamacpp_reasoning: str = field(
+        default_factory=lambda: os.getenv("LLAMACPP_REASONING", "off").strip().lower() or "off"
+    )
     # Optional RoPE extension for GGUFs whose trained window is shorter than the
     # configured context. `yarn` with a scale factor extends a model past its
     # native window; the default Qwen3.5-9B profile needs none because it is
@@ -262,6 +267,10 @@ class Settings:
     llamacpp_pooling: str = field(
         default_factory=lambda: os.getenv("LLAMACPP_POOLING", "").strip().lower()
     )
+    # Optional multimodal projector GGUF (`--mmproj`); enables vision inputs on
+    # multimodal GGUFs (e.g. Qwen3.5 with a mmproj-*.gguf). Requires a
+    # llama-server build with mmproj support; empty disables vision.
+    llamacpp_mmproj: str = field(default_factory=lambda: os.getenv("LLAMACPP_MMPROJ", "").strip())
     # Optional speculative-decoding draft model GGUF path. When set and the
     # installed llama-server supports --draft-model, the engine runs a
     # draft-then-verify loop, the largest CPU-only throughput lever available.
@@ -280,6 +289,13 @@ class Settings:
     # the engine default and only emits --draft-ctx-size when explicitly set.
     llamacpp_draft_ctx_size: int = field(
         default_factory=lambda: max(0, _int("LLAMACPP_DRAFT_CTX_SIZE", 0))
+    )
+    # Optional speculative-decoding mode (llama.cpp `--spec-type`): `none` or
+    # empty disables drafting; `draft-mtp` selects the Qwen3.5 multi-token
+    # prediction drafter, `draft-dspark`/`draft-dflash`/`draft-eagle3` select the
+    # equivalent draft families for other targets.
+    llamacpp_spec_type: str = field(
+        default_factory=lambda: os.getenv("LLAMACPP_SPEC_TYPE", "").strip().lower()
     )
     # Minimum chunk size (tokens) for prefix reuse between related prompts;
     # 0 disables the extra reuse pass.

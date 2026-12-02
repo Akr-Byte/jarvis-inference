@@ -47,6 +47,8 @@ OPTIONAL_FLAGS = {
     "--spec-draft-model": "spec_draft_model",
     "--spec-draft-n-max": "spec_draft_n_max",
     "--spec-draft-n-min": "spec_draft_n_min",
+    "--spec-type": "spec_type",
+    "--mmproj": "mmproj",
     "--threads-batch": "batch_threads",
     "--embedding": "embeddings",
 }
@@ -296,6 +298,11 @@ class LlamaCppRuntime:
         valued: list[tuple[str, str | None, str]] = [
             ("--alias", self.active_model_id or settings.llamacpp_alias or None, "alias"),
             (
+                "--mmproj",
+                settings.llamacpp_mmproj or None,
+                "mmproj",
+            ),
+            (
                 "--cache-ram",
                 # llama.cpp documents this flag in MiB. Pass 0 explicitly so
                 # the engine does not fall back to its 8192 MiB default.
@@ -321,6 +328,7 @@ class LlamaCppRuntime:
             ),
             ("--parallel", str(settings.llamacpp_parallel), "parallel_slots"),
             ("--reasoning-format", reasoning_format or None, "reasoning_format"),
+            ("--reasoning", settings.llamacpp_reasoning or None, "reasoning"),
             ("--rope-scaling", rope_scaling or None, "rope_scaling"),
             ("--rope-scale", f"{rope_scale:g}" if rope_scale else None, "rope_scale"),
             ("--pooling", pooling or None, "pooling"),
@@ -366,6 +374,9 @@ class LlamaCppRuntime:
                 "--draft-ctx-size", "draft_ctx_size"
             ):
                 cmd.extend(("--draft-ctx-size", str(settings.llamacpp_draft_ctx_size)))
+        spec_type = settings.llamacpp_spec_type or None
+        if spec_type and self._flag_supported("--spec-type", "spec_type"):
+            cmd.extend(("--spec-type", spec_type))
         return cmd
 
     def _flag_supported(self, flag: str, capability: str) -> bool:

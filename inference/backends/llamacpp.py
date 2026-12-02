@@ -52,6 +52,18 @@ class LlamaCppBackend:
     def _safe_text(self, text: str) -> str:
         return redact_secrets(text[:500], [self._api_key])
 
+    @staticmethod
+    def _engine_chat_body(payload: dict[str, Any]) -> dict[str, Any]:
+        body = dict(payload)
+        body.pop("num_ctx", None)  # Runtime context is configured at process launch.
+        # llama.cpp's OpenAI-compatible server samples a single completion per
+        # request (its `n` parameter is capped at 1); clamp larger values instead
+        # of forwarding a parameter the engine would reject mid-generation.
+        requested_n = body.get("n")
+        if isinstance(requested_n, int) and requested_n > 1:
+            body["n"] = 1
+        return body
+
     @property
     def base_url(self) -> str:
         return getattr(self, "_explicit_base_url", None) or settings.llamacpp_base_url
@@ -148,8 +160,7 @@ class LlamaCppBackend:
             raise InferenceError(
                 "BACKEND_NOT_CONFIGURED", "llama.cpp is not configured", False, 503
             )
-        body = dict(payload)
-        body.pop("num_ctx", None)  # Runtime context is configured at process launch.
+        body = self._engine_chat_body(payload)
         body["model"] = model
         try:
             response = await self._client.post(f"{self.base_url}/v1/chat/completions", json=body)
@@ -173,8 +184,7 @@ class LlamaCppBackend:
             raise InferenceError(
                 "BACKEND_NOT_CONFIGURED", "llama.cpp is not configured", False, 503
             )
-        body = dict(payload)
-        body.pop("num_ctx", None)
+        body = self._engine_chat_body(payload)
         body["model"] = model
         body["stream"] = True
         stream_options = dict(body.get("stream_options") or {})

@@ -285,6 +285,23 @@ async def test_required_route_with_usable_fallback_stays_ready(tmp_path, monkeyp
     assert beta.healthy is True
 
 
+@pytest.mark.asyncio
+async def test_readiness_recovers_open_provider_once_probe_confirms(tmp_path, monkeypatch) -> None:
+    """A passing provider readiness probe must close a half-open trial (GW-12 follow-up)."""
+    scheduler, alpha, _ = _build(tmp_path, monkeypatch)
+    scheduler.registry.providers["alpha"].circuit.failure()  # open the provider circuit
+
+    not_ready = await scheduler.readiness()
+    assert not_ready["ready"] is False
+    assert not_ready["reason"] == "circuit_open"
+
+    monkeypatch.setattr(scheduler.registry.providers["alpha"].circuit, "recovery_seconds", 0.0)
+    ready = await scheduler.readiness()
+    assert ready["ready"] is True
+    assert scheduler.registry.providers["alpha"].circuit.status()["state"] == "closed"
+    assert scheduler.registry.providers["alpha"].circuit.status()["half_open"] is False
+
+
 def test_ready_endpoint_keeps_200_for_degraded_optional_routes(tmp_path, monkeypatch) -> None:
     scheduler, _, beta = _build(tmp_path, monkeypatch, OPTIONAL_CONFIG)
     beta.healthy = False
