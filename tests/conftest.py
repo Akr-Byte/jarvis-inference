@@ -20,4 +20,4 @@ def stable_test_model_registry(monkeypatch):
     tests exercise their intended behaviour and the production default is still
     covered by the dedicated config tests.
     """
-    monkeypatch.setenv("MODEL_REGISTRY", "qwen3-30b-a3b-q6,qwen3:1.7b,qwen3:4b,qwen3:8b")
+    monkeypatch.setenv("MODEL_REGISTRY", "qwen3.5-9b,qwen3:1.7b,qwen3:4b,qwen3:8b")

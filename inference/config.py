@@ -83,7 +83,28 @@ def _default_model() -> str:
     if alias:
         return alias
     model_path = os.getenv("LLAMACPP_MODEL", "").strip()
-    return _model_id_from_path(model_path) if model_path else "qwen3-30b-a3b-q6"
+    return _model_id_from_path(model_path) if model_path else "qwen3.5-9b"
+
+
+def _embedding_model() -> str:
+    """Public embedding model ID; defaults to the served chat model when shared.
+
+    Keep explicit `EMBEDDING_MODEL` for a dedicated embedding engine. Otherwise,
+    when the same llama.cpp engine also serves embeddings, reuse `LLAMACPP_ALIAS`
+    so model identity has a single source. Pure-Ollama setups keep `nomic-embed-text`.
+    """
+    configured = os.getenv("EMBEDDING_MODEL", "").strip()
+    if configured:
+        return configured
+    alias = os.getenv("LLAMACPP_ALIAS", "").strip()
+    serves_embeddings = os.getenv("LLAMACPP_EMBEDDINGS", "false").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+    }
+    if serves_embeddings and alias:
+        return alias
+    return "nomic-embed-text"
 
 
 @dataclass
@@ -155,9 +176,7 @@ class Settings:
         default_factory=lambda: max(1.0, _float("CIRCUIT_TRIAL_TIMEOUT_SECONDS", 60.0))
     )
     default_model: str = field(default_factory=_default_model)
-    embedding_model: str = field(
-        default_factory=lambda: os.getenv("EMBEDDING_MODEL", "nomic-embed-text")
-    )
+    embedding_model: str = field(default_factory=_embedding_model)
     ollama_url: str = field(
         default_factory=lambda: os.getenv("OLLAMA_URL", "http://ollama:11434").rstrip("/")
     )
@@ -231,9 +250,9 @@ class Settings:
         default_factory=lambda: os.getenv("LLAMACPP_REASONING_FORMAT", "").strip().lower()
     )
     # Optional RoPE extension for GGUFs whose trained window is shorter than the
-    # configured context. `yarn` with a scale factor is required for the
-    # Qwen3-30B-A3B Q6_K 256K profile; without it llama.cpp caps the slot at the
-    # model's native 40960 tokens.
+    # configured context. `yarn` with a scale factor extends a model past its
+    # native window; the default Qwen3.5-9B profile needs none because it is
+    # natively trained to 262144 tokens.
     llamacpp_rope_scaling: str = field(
         default_factory=lambda: os.getenv("LLAMACPP_ROPE_SCALING", "").strip().lower()
     )
@@ -374,7 +393,7 @@ class Settings:
         fallback = ",".join(self.llamacpp_model_map) or self.llamacpp_alias
         if not fallback and self.llamacpp_model:
             fallback = _model_id_from_path(self.llamacpp_model)
-        fallback = fallback or "qwen3-30b-a3b-q6"
+        fallback = fallback or "qwen3.5-9b"
         return _csv("MODEL_REGISTRY", fallback)
 
     @property

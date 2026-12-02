@@ -45,6 +45,7 @@ from inference.models import model_manager
 from inference.provider_config import ModelRoute
 from inference.provider_registry import ProviderRegistry, ProviderRuntime
 from inference.resources import admit_request
+from inference.runs import record_run
 
 
 class StreamLine(str):
@@ -676,17 +677,54 @@ class Scheduler:
             ) from exc
 
     @staticmethod
-    def _record_inference_metrics(model: str, data: dict[str, Any]) -> None:
+    def _record_inference_metrics(
+        model: str,
+        data: dict[str, Any],
+        request_id: str | None = None,
+        provider: str | None = None,
+    ) -> None:
         timing = data.get("_inference") or {}
         load = float(timing.get("load_seconds") or 0)
         generation = float(timing.get("generation_seconds") or 0)
+        queue = float(timing.get("queue_seconds") or 0)
         if load:
             MODEL_LOAD.labels(model=model).observe(load)
         if generation:
             GENERATION_DURATION.labels(model=model).observe(generation)
-        completion = int((data.get("usage") or {}).get("completion_tokens") or 0)
+        usage = data.get("usage") or {}
+        prompt = int(usage.get("prompt_tokens") or usage.get("input_tokens") or 0)
+        completion = int(usage.get("completion_tokens") or usage.get("output_tokens") or 0)
+        total = int(usage.get("total_tokens") or (prompt + completion))
+        cached = int(usage.get("cached_tokens") or usage.get("cached_input_tokens") or 0)
         if completion and generation:
             TOKENS_PER_SECOND.labels(model=model).observe(completion / generation)
+        latency_ms = int((generation + load + queue) * 1000)
+        total_seconds = max(0.001, latency_ms / 1000.0)
+        tps = (
+            completion / total_seconds if completion else (total / total_seconds if total else None)
+        )
+        total_tps = total / total_seconds if total else None
+        record_run(
+            {
+                "run_id": request_id or data.get("id") or "",
+                "request_id": request_id or data.get("id") or "",
+                "model": model,
+                "provider": provider or "",
+                "status": "succeeded",
+                "prompt_tokens": prompt,
+                "completion_tokens": completion,
+                "total_tokens": total,
+                "cached_tokens": cached,
+                "latency_ms": latency_ms,
+                "queue_seconds": queue or None,
+                "load_seconds": load or None,
+                "generation_seconds": generation or None,
+                "tokens_per_second": tps,
+                "total_tokens_per_second": total_tps,
+                "usage": usage,
+                "timing": timing,
+            }
+        )
 
     async def _prepare(self, model: str, *, chat: bool = True) -> bool:
         route = self._resolve_model(model) if chat else self._resolve_embedding(model)
@@ -944,7 +982,9 @@ class Scheduler:
                     TOKENS.labels(model=model, kind="completion").inc(
                         usage.get("completion_tokens", 0)
                     )
-                    self._record_inference_metrics(model, result)
+                    self._record_inference_metrics(
+                        model, result, request_id=request_id, provider=route.provider
+                    )
                     REQUESTS.labels(model=model, status="success").inc()
                     PROVIDER_REQUESTS.labels(
                         provider=route.provider, model=model, status="success"

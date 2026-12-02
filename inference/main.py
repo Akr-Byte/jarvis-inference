@@ -6,7 +6,7 @@ from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as package_version
 
 from fastapi import FastAPI
-from fastapi.responses import JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from starlette.datastructures import Headers
 
 from inference.api import router
@@ -104,3 +104,12 @@ def _app_version() -> str:
 app = FastAPI(title="Jarvis Inference", version=_app_version(), lifespan=lifespan)
 app.add_middleware(BodyLimitMiddleware)
 app.include_router(router)
+
+
+@app.get("/", response_class=HTMLResponse)
+@app.get("/ui", response_class=HTMLResponse)
+async def ui() -> HTMLResponse:
+    from pathlib import Path
+
+    html_path = Path(__file__).parent / "static" / "ui.html"
+    return HTMLResponse(html_path.read_text(encoding="utf-8"))

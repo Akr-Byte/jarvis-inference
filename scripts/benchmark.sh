@@ -25,7 +25,7 @@ REQUESTS="${REQUESTS:-5}"
 # addition to the single-stream summary. Compare before/after engine tuning.
 CONCURRENCY="${CONCURRENCY:-1}"
 MODEL="${MODEL:-${DEFAULT_MODEL:-${MODEL_REGISTRY%%,*}}}"
-MODEL="${MODEL:-qwen3-30b-a3b-q6}"
+MODEL="${MODEL:-qwen3.5-9b}"
 
 python3 - "$BASE_URL" "$KEY" "$MODEL" "$REQUESTS" "$CONCURRENCY" <<'PY'
 import json

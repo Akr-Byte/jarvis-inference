@@ -110,13 +110,13 @@ def test_optional_nomic_embedding_profile_is_valid_and_opt_in() -> None:
 
     assert document.providers["local"].required is True
     assert document.providers["embed"].required is False
-    assert document.models["qwen3-30b-a3b-q6"].supports("chat")
+    assert document.models["qwen3.5-9b"].supports("chat")
     assert document.models["nomic-embed-text"].capabilities == ("embeddings",)
     assert document.default_embedding_model == "nomic-embed-text"
 
     env_example = (ROOT / ".env.example").read_text(encoding="utf-8")
     assert "# NOMIC_EMBEDDING_GGUF=/models/" in env_example
-    assert "EMBEDDING_MODEL=qwen3-30b-a3b-q6" in env_example
+    assert "EMBEDDING_MODEL=qwen3.5-9b" in env_example
 
     overlay = yaml.safe_load((ROOT / "docker-compose.nomic-embeddings.yml").read_text())
     embed = overlay["services"]["llama-embed-server"]
