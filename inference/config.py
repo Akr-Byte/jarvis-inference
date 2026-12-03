@@ -121,6 +121,11 @@ class Settings:
     cors_allow_origins_raw: str = field(
         default_factory=lambda: os.getenv("CORS_ALLOW_ORIGINS", "").strip()
     )
+    # Optional admin key for privileged routes (model lifecycle, metrics,
+    # provider/runtime introspection). If set, non-admin keys are rejected.
+    admin_api_key: str = field(
+        default_factory=lambda: os.getenv("INFERENCE_ADMIN_API_KEY", "").strip()
+    )
     # Optional per-tenant API keys: `tenant1=key1,tenant2=key2`. A caller
     # presenting a tenant key authenticates AS that tenant; tenant attribution
     # is then verified, not self-asserted. The shared `api_key` (if set) is a

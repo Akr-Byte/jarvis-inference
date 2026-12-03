@@ -332,6 +332,35 @@ def _auth(value: str | None, request: Request | None = None) -> str | None:
     raise HTTPException(401, "Invalid inference API key", headers={"WWW-Authenticate": "Bearer"})
 
 
+def _require_admin(request: Request | None) -> None:
+    """Require the admin credential for privileged routes (RBAC).
+
+    Admin access = shared global `INFERENCE_API_KEY`, a separate
+    `INFERENCE_ADMIN_API_KEY`, or insecure mode. Non-admin tenant keys are
+    rejected. The admin capability is separate from inference capability.
+    """
+    if not settings.admin_api_key and not settings.api_key and settings.allow_insecure_no_auth:
+        return  # fully insecure mode has no key separation
+    # Determine which key authenticated (caller re-presents it).
+    # `_auth` has already validated it; check admin match explicitly.
+    authorization = None
+    if request is not None:
+        authorization = request.headers.get("authorization")
+    token = _bearer(authorization)
+    try:
+        if settings.api_key and keys_equal(token, settings.api_key):
+            return
+    except TypeError:
+        pass
+    if settings.admin_api_key:
+        try:
+            if keys_equal(token, settings.admin_api_key):
+                return
+        except TypeError:
+            pass
+    raise HTTPException(403, "admin privileges required", headers={"WWW-Authenticate": "Bearer"})
+
+
 def _tenant_keys() -> dict[str, str]:
     from inference.config import _parse_tenant_keys
 
@@ -658,6 +687,7 @@ async def model_runtime_status(
 
 
 async def _model_lifecycle(model_id: str, load: bool, request: Request | None = None) -> object:
+    _require_admin(request)  # model lifecycle is an admin operation
     details = model_details(model_id)
     if details is None or not details["registered"]:
         return JSONResponse(
