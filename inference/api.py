@@ -843,7 +843,14 @@ async def _chat_frontier(
     body: dict[str, object], *, request_id: str, tenant: str | None = None, actor: str | None = None
 ) -> dict[str, object]:
     """Scheduler chat + frontier structured-output/tool-call validation + one repair retry."""
-    result = await scheduler.chat(body, request_id=request_id)  # type: ignore[arg-type]
+    try:
+        result = await scheduler.chat(  # type: ignore[arg-type]
+            body, request_id=request_id, tenant=tenant, actor=actor
+        )
+    except TypeError:
+        # Backward-compatible with schedulers/stubs that don't accept
+        # tenant/actor kwargs; usage attribution is simply omitted.
+        result = await scheduler.chat(body, request_id=request_id)  # type: ignore[arg-type]
     _apply_think_strip(result)
     _sanitize_structured_output(body, result)
     problems = _frontier_output_problems(body, result)
@@ -1019,7 +1026,13 @@ async def chat(
             background=BackgroundTask(scheduler.release_stream, lease),
         )
     try:
-        result = await _chat_frontier(body, request_id=request_id)
+        result = await _chat_frontier(
+            body,
+            request_id=request_id,
+            tenant=_safe_attribution(getattr(request.state, "tenant", None))
+            or _attribution(request)[0],
+            actor=_attribution(request)[1],
+        )
     except InferenceError as exc:
         return _error_response(exc, request_id, correlation_id, request)
     result.pop("_inference", None)
