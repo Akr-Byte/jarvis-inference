@@ -6,7 +6,8 @@ from contextlib import asynccontextmanager
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as package_version
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
 from starlette.datastructures import Headers
@@ -103,6 +104,23 @@ async def lifespan(_: FastAPI):
     except TimeoutError:
         pass
     await runtime.stop()
+
+
+def _http_code(status: int) -> str:
+    return {
+        400: "BAD_REQUEST",
+        401: "UNAUTHORIZED",
+        403: "FORBIDDEN",
+        404: "NOT_FOUND",
+        409: "CONFLICT",
+        411: "LENGTH_REQUIRED",
+        413: "REQUEST_TOO_LARGE",
+        422: "VALIDATION_ERROR",
+        426: "INCOMPATIBLE_PROTOCOL",
+        429: "RATE_LIMITED",
+        503: "UNAVAILABLE",
+        504: "MODEL_TIMEOUT",
+    }.get(status, "ERROR")
 
 
 def _app_version() -> str:
@@ -224,6 +242,45 @@ if _cors:
         allow_credentials=False,
     )
 app.include_router(router)
+
+
+@app.exception_handler(HTTPException)
+async def _http_exception_handler(request: Request, exc: HTTPException):
+    """Uniform OpenAI-compatible error envelope for auth/protocol/404 errors."""
+    request_id = getattr(request.state, "request_id", None) or f"req-{uuid.uuid4().hex}"
+    headers = getattr(exc, "headers", None)
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={
+            "error": {
+                "code": _http_code(exc.status_code),
+                "message": str(exc.detail),
+                "retryable": exc.status_code in (429, 503, 504),
+                "request_id": request_id,
+            },
+            # Preserve FastAPI-style `detail` for backward compatibility.
+            "detail": exc.detail,
+        },
+        headers=headers,
+    )
+
+
+@app.exception_handler(RequestValidationError)
+async def _validation_exception_handler(request: Request, exc: RequestValidationError):
+    """Uniform `UNSUPPORTED_PARAMETER`/`VALIDATION_ERROR` envelope instead of `{"detail"}`."""
+    request_id = getattr(request.state, "request_id", None) or f"req-{uuid.uuid4().hex}"
+    return JSONResponse(
+        status_code=422,
+        content={
+            "error": {
+                "code": "VALIDATION_ERROR",
+                "message": "request validation failed",
+                "retryable": False,
+                "request_id": request_id,
+                "details": exc.errors() if exc else [],
+            }
+        },
+    )
 
 
 @app.exception_handler(InferenceError)
