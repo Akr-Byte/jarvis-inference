@@ -991,6 +991,22 @@ class Scheduler:
                         route.backend.embeddings(route.upstream_model, inputs),
                         timeout=settings.embedding_timeout_seconds,
                     )
+                    try:
+                        record_run(
+                            {
+                                "run_id": request_id,
+                                "request_id": request_id,
+                                "model": model,
+                                "provider": route.provider,
+                                "status": "succeeded",
+                                "stream": False,
+                                "total_tokens": 0,
+                                "latency_ms": int((time.perf_counter() - started) * 1000),
+                                "kind": "embeddings",
+                            }
+                        )
+                    except Exception:
+                        pass
                     route.circuit.success()
                     self._record_circuit(route.circuit, route.provider)
                     self._record_loaded(route)

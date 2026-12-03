@@ -28,6 +28,7 @@ def record_run(run: dict[str, Any]) -> dict[str, Any]:
         "model": run.get("model") or "unknown",
         "provider": run.get("provider") or "",
         "status": run.get("status") or "succeeded",
+        "kind": run.get("kind") or "chat",
         "stream": bool(run.get("stream", False)),
         "prompt_tokens": int(run.get("prompt_tokens") or 0),
         "completion_tokens": int(run.get("completion_tokens") or 0),
