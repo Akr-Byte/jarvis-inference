@@ -1223,6 +1223,11 @@ async def _stream(
     accumulated_content: list[str] = []
     repair_initiated = False
     _done_seen = False
+    # _EmptyThinkFilter holds back a possible partial `<think>` tag; its
+    # trailing buffered text must be emitted BEFORE the terminal
+    # finish_reason chunk (OpenAI ordering), not after it. Track that we
+    # flushed so `[DONE]` does not re-emit it.
+    _flushed_before_finish = False
     try:
         stream = await scheduler.stream(body, request_id=request_id, lease=lease)
         async for line in stream:
@@ -1329,10 +1334,15 @@ async def _stream(
                 stripped = line.strip()
                 if stripped == "[DONE]":
                     _done_seen = True
-                    tail = think_filter.flush()
-                    if tail:
-                        chunk = _stream_content_chunk(request_id, model, tail)
-                        yield f"data: {json.dumps(chunk)}\n\n"
+                    # Safety net: if no finish_reason chunk preceded [DONE],
+                    # flush any buffered tail BEFORE the terminal sentinel so
+                    # content is never emitted after the stream closes.
+                    if not _flushed_before_finish:
+                        tail = think_filter.flush()
+                        if tail:
+                            chunk = _stream_content_chunk(request_id, model, tail)
+                            yield f"data: {json.dumps(chunk)}\n\n"
+                        _flushed_before_finish = True
                     yield f"data: {line}\n\n"
                     continue
                 event = getattr(line, "event", None)
@@ -1368,9 +1378,18 @@ async def _stream(
                         # Never leak an upstream provider alias back to clients.
                         event["model"] = model
                         changed = True
+                    # Normalize chunk id to the gateway request id so every
+                    # chunk in a stream shares one id (never leak upstream ids).
+                    if event.get("id") != request_id:
+                        event["id"] = request_id
+                        changed = True
                     if changed:
                         line = json.dumps(event)
                         stripped = line
+                has_finish = isinstance(event, dict) and any(
+                    isinstance(choice, dict) and choice.get("finish_reason") is not None
+                    for choice in (event.get("choices") or [])
+                )
                 if not include_usage and '"usage"' in stripped:
                     # The backend is always asked for a usage chunk so the
                     # gateway can meter tokens. Clients that did not set
@@ -1378,6 +1397,14 @@ async def _stream(
                     # usage-only chunk (OpenAI contract).
                     if isinstance(event, dict) and event.get("usage") and not event.get("choices"):
                         continue
+                if has_finish and not _flushed_before_finish:
+                    # Emit any buffered filter tail BEFORE finish_reason so
+                    # content is never ordered after the terminal chunk.
+                    tail = think_filter.flush()
+                    if tail:
+                        chunk = _stream_content_chunk(request_id, model, tail)
+                        yield f"data: {json.dumps(chunk)}\n\n"
+                    _flushed_before_finish = True
                 yield f"data: {line}\n\n"
     except InferenceError as exc:
         # Once SSE headers are committed, communicate backend failures as an

@@ -551,6 +551,102 @@ def test_stream_strips_empty_think_wrapper_split_across_chunks(monkeypatch) -> N
     assert "<think>" not in response.text
 
 
+def test_stream_flushes_think_tail_before_finish_reason(monkeypatch) -> None:
+    """Buffered filter tail must precede finish_reason; ids must be stable.
+
+    Regression: _EmptyThinkFilter holds back up to 5 trailing chars (a
+    possible partial `<think>`); the held tail was previously flushed on
+    `[DONE]` *after* the terminal finish_reason chunk, and upstream chunk
+    ids leaked through. Both break strict OpenAI stream parsers.
+    """
+    backend_id = "backend-specific-id"
+    lease = _prepare_stream_stub(
+        monkeypatch,
+        [
+            json.dumps(
+                {
+                    "id": backend_id,
+                    "choices": [{"index": 0, "delta": {"role": "assistant", "content": None}}],
+                }
+            ),
+            json.dumps(
+                {
+                    "id": backend_id,
+                    "choices": [{"index": 0, "delta": {"content": "<think>\n\n</think>\n\nHi"}}],
+                }
+            ),
+            json.dumps(
+                {"id": backend_id, "choices": [{"index": 0, "delta": {"content": " there!"}}]}
+            ),
+            json.dumps({"id": backend_id, "choices": [{"index": 0, "delta": {"content": " How"}}]}),
+            json.dumps({"id": backend_id, "choices": [{"index": 0, "delta": {"content": " can"}}]}),
+            json.dumps({"id": backend_id, "choices": [{"index": 0, "delta": {"content": " I"}}]}),
+            json.dumps(
+                {
+                    "id": backend_id,
+                    "choices": [{"index": 0, "delta": {}, "finish_reason": "length"}],
+                }
+            ),
+            json.dumps(
+                {
+                    "id": backend_id,
+                    "choices": [],
+                    "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+                }
+            ),
+            "[DONE]",
+        ],
+    )
+    lease.protocol = "openai"
+    response = TestClient(app).post(
+        "/v1/chat/completions",
+        json={
+            "model": "qwen3:1.7b",
+            "messages": [{"role": "user", "content": "hi"}],
+            "stream": True,
+        },
+    )
+
+    assert response.status_code == 200
+    chunks = [
+        json.loads(line[6:])
+        for line in response.text.splitlines()
+        if line.startswith("data: ") and not line.endswith("[DONE]")
+    ]
+
+    # Single stable id across every chunk; upstream backend id never leaks.
+    ids = {chunk.get("id") for chunk in chunks if "id" in chunk}
+    assert len(ids) == 1
+    assert backend_id not in ids
+    assert backend_id not in response.text
+
+    # Full content preserved, ordered before finish_reason.
+    content_chunks = [
+        c for c in chunks if c.get("choices") and c["choices"][0].get("delta", {}).get("content")
+    ]
+    assert (
+        "".join(c["choices"][0]["delta"]["content"] for c in content_chunks)
+        == "Hi there! How can I"
+    )
+    assert "<think>" not in response.text
+
+    finish_indices = [
+        i
+        for i, c in enumerate(chunks)
+        if c.get("choices") and c["choices"][0].get("finish_reason") is not None
+    ]
+    assert len(finish_indices) == 1
+    fin = finish_indices[0]
+    assert chunks[fin]["choices"][0]["finish_reason"] == "length"
+    # No content-bearing chunk after finish_reason.
+    assert all(
+        not (c.get("choices") and c["choices"][0].get("delta", {}).get("content"))
+        for c in chunks[fin + 1 :]
+    )
+    # Last content chunk precedes finish_reason.
+    assert max(i for i, c in enumerate(chunks) if c in content_chunks) < fin
+
+
 def test_stream_defaults_keep_inline_usage_chunk(monkeypatch) -> None:
     """Without include_usage the tracked usage chunk behavior is unchanged."""
     _prepare_stream_stub(monkeypatch, [json.dumps(_DONE_EVENT)])
