@@ -12,7 +12,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
 from starlette.datastructures import Headers
 
-from inference.api import router
+from inference.api import _setup_log_file_permissions, router
 from inference.config import (
     _validate_limits,
     settings,
@@ -95,6 +95,7 @@ async def lifespan(_: FastAPI):
     _validate_limits()
     validate_provider_config()
     validate_runtime_tuning()
+    _setup_log_file_permissions()
     if settings.llamacpp_managed:
         await runtime.start()
     scheduler.start_sweeper()
