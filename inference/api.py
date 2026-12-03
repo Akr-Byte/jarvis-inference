@@ -999,6 +999,9 @@ def _frontier_output_problems(body: dict[str, object], result: dict[str, object]
         forced_function = (
             isinstance(tool_choice, dict) and (tool_choice.get("type") or "").lower() == "function"
         )
+        # `tool_choice=none` forbids any tool call being emitted.
+        if tool_choice == "none" and message.get("tool_calls"):
+            problems.append("tool_choice=none but a tool call was emitted")
         if message.get("tool_calls") or tool_choice == "required" or forced_function:
             try:
                 problems += frontier.validate_tool_calls(message, body.get("tools"))

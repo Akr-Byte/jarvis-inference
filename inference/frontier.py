@@ -470,6 +470,13 @@ def validate_tool_calls(message: dict[str, Any], tools: Any) -> list[str]:
         else:
             problems.append(f"tool_calls[{idx}] ({name}): arguments must be a JSON object")
             continue
+        if not isinstance(args, dict):
+            problems.append(f"tool_calls[{idx}] ({name}): arguments must be a JSON object")
+            continue
+        # Unknown tool name is a hard error: caller named a tool not provided.
+        if tools is not None and str(name) not in params:
+            problems.append(f"tool_calls[{idx}]: unknown tool '{name}'")
+            continue
         schema = params.get(str(name))
         if schema:
             for err in validate_json_schema(schema, args):
