@@ -180,3 +180,53 @@ def test_rate_limit_middleware_blocks_excess(monkeypatch) -> None:
     assert blocked.json()["error"]["code"] == "RATE_LIMITED"
     assert blocked.headers.get("X-RateLimit-Limit") == "2"
     assert blocked.headers.get("Retry-After")
+
+
+def test_capability_enforcement() -> None:
+    from inference.errors import InferenceError
+
+    # `scheduler._legacy_route` produces full-capability legacy routes.
+    from inference.scheduler import (
+        _LEGACY_CAPABILITIES,
+        ResolvedRoute,
+        _enforce_request_capabilities,
+        _require_capability,
+    )
+
+    legacy = ResolvedRoute(
+        model="m",
+        upstream_model="m",
+        provider="x",
+        backend=None,
+        circuit=None,
+        capabilities=_LEGACY_CAPABILITIES,
+    )
+    _enforce_request_capabilities(
+        legacy, {"tools": [{"x": 1}], "response_format": {"type": "json_object"}}
+    )
+
+    bare = ResolvedRoute(
+        model="m",
+        upstream_model="m",
+        provider="x",
+        backend=None,
+        circuit=None,
+        capabilities=("chat",),
+    )
+    with pytest.raises(InferenceError):
+        _require_capability(bare, "streaming", "stream=true")
+    with pytest.raises(InferenceError):
+        _enforce_request_capabilities(bare, {"tools": [{"x": 1}]})
+    with pytest.raises(InferenceError):
+        _enforce_request_capabilities(
+            bare, {"response_format": {"type": "json_schema", "json_schema": {}}}
+        )
+    with pytest.raises(InferenceError):
+        _enforce_request_capabilities(
+            bare,
+            {
+                "messages": [
+                    {"role": "user", "content": [{"type": "image_url", "image_url": {"url": "x"}}]}
+                ]
+            },
+        )

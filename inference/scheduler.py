@@ -95,6 +95,18 @@ class ResolvedRoute:
     protocol: str = "ollama"
     fallback: tuple[str, ...] = ()
     route: ModelRoute | None = None
+    capabilities: tuple[str, ...] = ()
+
+    def supports_capability(self, capability: str) -> bool:
+        """Whether this resolved route advertises `capability`.
+
+        Provider routes use the configured capability set; legacy
+        single-provider routes are full-capability by construction.
+        """
+        if self.route is not None:
+            return self.route.supports(capability)
+        caps = self.capabilities
+        return capability in caps
 
 
 # Keys that do not belong to the rendered prompt. Kept in one place so the
@@ -144,6 +156,45 @@ def _safe_exc_text(exc: BaseException) -> str:
         return redact_text(str(exc))[:500]
     except Exception:
         return exc.__class__.__name__
+
+
+def _enforce_request_capabilities(route: ResolvedRoute, payload: dict[str, Any]) -> None:
+    """Reject requests using capabilities the resolved route doesn't support."""
+    if payload.get("tools"):
+        _require_capability(route, "tools", "tools")
+    rf = payload.get("response_format")
+    if isinstance(rf, dict) and rf.get("type") in {"json_object", "json_schema"}:
+        _require_capability(route, "structured_output", "response_format")
+    if _has_image_content(payload.get("messages")):
+        _require_capability(route, "vision", "image inputs")
+
+
+def _has_image_content(messages: Any) -> bool:
+    if not isinstance(messages, list):
+        return False
+    for msg in messages:
+        if not isinstance(msg, dict):
+            continue
+        content = msg.get("content")
+        if isinstance(content, list):
+            for part in content:
+                if isinstance(part, dict) and (
+                    part.get("type") in {"image", "image_url", "input_image"} or "image_url" in part
+                ):
+                    return True
+                if isinstance(part, dict) and str(part.get("type", "")).lower().startswith("image"):
+                    return True
+    return False
+
+
+def _require_capability(route: ResolvedRoute, capability: str, what: str) -> None:
+    if not route.supports_capability(capability):
+        raise InferenceError(
+            "CAPABILITY_UNSUPPORTED",
+            f"Model '{route.model}' does not support {capability} ({what})",
+            False,
+            400,
+        )
 
 
 def _as_int_limit(value: Any, name: str) -> int:
@@ -376,6 +427,17 @@ async def _admit_context_window(
     )
 
 
+_LEGACY_CAPABILITIES = (
+    "chat",
+    "streaming",
+    "structured_output",
+    "tools",
+    "reasoning",
+    "vision",
+    "embeddings",
+)
+
+
 class Scheduler:
     def __init__(self, registry: ProviderRegistry | None = None) -> None:
         self._semaphore = asyncio.Semaphore(settings.max_concurrent_requests)
@@ -454,6 +516,7 @@ class Scheduler:
             backend=backend,
             circuit=self._circuit_for(provider),
             protocol=getattr(backend, "protocol", "ollama"),
+            capabilities=_LEGACY_CAPABILITIES,
         )
 
     def _resolve_model(self, model: str) -> ResolvedRoute:
@@ -513,6 +576,7 @@ class Scheduler:
             protocol=getattr(runtime.backend, "protocol", "openai"),
             fallback=route.fallback,
             route=route,
+            capabilities=tuple(route.capabilities),
         )
 
     def _new_request_id(self) -> str:
@@ -999,6 +1063,7 @@ class Scheduler:
         model = str(payload.get("model") or settings.default_model)
         model_manager.validate_chat(model)
         route = self._resolve_model(model)
+        _enforce_request_capabilities(route, payload)
         payload = await _admit_context_window(
             payload,
             route.backend,
@@ -1183,6 +1248,7 @@ class Scheduler:
         model = str(payload.get("model") or settings.default_model)
         model_manager.validate_chat(model)
         route = self._resolve_model(model)
+        _require_capability(route, "streaming", "stream=true")
         payload = await _admit_context_window(
             payload,
             route.backend,

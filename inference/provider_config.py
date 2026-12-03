@@ -33,7 +33,7 @@ PROVIDER_TYPES = {
     "google": "gemini",
 }
 CAPABILITIES = frozenset(
-    {"chat", "streaming", "embeddings", "tools", "structured_output", "vision"}
+    {"chat", "streaming", "embeddings", "tools", "structured_output", "vision", "reasoning"}
 )
 # Provider-specific names are normalized at parse time so routing, fallbacks
 # and /v1/capabilities all advertise the same canonical vocabulary.
