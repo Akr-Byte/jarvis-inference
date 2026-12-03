@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from typing import Any
@@ -74,6 +75,7 @@ class StreamLease:
     protocol: str | None = None
     circuit: CircuitBreaker | None = None
     cache_key: str | None = None
+    lease_key: str = ""
 
     def cancel(self) -> None:
         """Cancel the task driving this stream, if it is still running."""
@@ -763,7 +765,14 @@ class Scheduler:
             ACTIVE_REQUESTS.dec()
             STALE_REQUESTS.inc()
             swept.append(request_id)
-            lease = self._leases.pop(request_id, None)
+            lease_key = request_id
+            lease = self._leases.pop(lease_key, None)
+            if lease is None:
+                for key, value in list(self._leases.items()):
+                    if value.request_id == request_id or key == request_id:
+                        lease_key = key
+                        lease = self._leases.pop(key)
+                        break
             if lease is not None:
                 # The sweep already released the slot. Marking the lease released
                 # prevents a late `release_stream` from releasing it twice, and
@@ -1347,7 +1356,8 @@ class Scheduler:
                 circuit=route.circuit,
                 cache_key=route.cache_key,
             )
-            self._leases[request_id] = lease
+            lease.lease_key = f"{request_id}#{uuid.uuid4().hex}"
+            self._leases[lease.lease_key] = lease
             lease_created = True
             return lease
         except asyncio.CancelledError:
@@ -1367,7 +1377,7 @@ class Scheduler:
         if lease.released:
             return
         lease.released = True
-        self._leases.pop(lease.request_id, None)
+        self._leases.pop(lease.lease_key or lease.request_id, None)
         self._deactivate_model(lease.model)
         self._release_slot(lease.request_id, lease.model)
 
