@@ -1,0 +1,18 @@
+# Optional GPU acceleration overlay for jarvis-inference llama-server.
+#
+# Requires: NVIDIA GPU + NVIDIA Container Toolkit, and a CUDA llama.cpp build.
+# The base image ships a CPU build; point LLAMA_CPP_URL at a CUDA release
+# tarball and rebuild llama-server, e.g.:
+#   LLAMA_CPP_URL=https://github.com/ggml-org/llama.cpp/releases/download/<rel>/llama-<rel>-bin-linux-x64-cuda-cu12.4-x64.tar.gz
+#   docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d --build
+#
+# NOTE: MTP speculative decoding (LLAMACPP_SPEC_TYPE) is not compatible with
+# --mmproj vision in upstream llama.cpp.
+
+services:
+  llama-server:
+    devices:
+      - nvidia.com/gpu=all
+    environment:
+      - LLAMACPP_GPU_LAYERS=${LLAMACPP_GPU_LAYERS:-99}
+      - LLAMACPP_FLASH_ATTENTION=${LLAMACPP_FLASH_ATTENTION:-true}
