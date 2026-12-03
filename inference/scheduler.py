@@ -784,6 +784,10 @@ class Scheduler:
         data: dict[str, Any],
         request_id: str | None = None,
         provider: str | None = None,
+        tenant: str | None = None,
+        actor: str | None = None,
+        stream: bool = False,
+        status: str = "succeeded",
     ) -> None:
         timing = data.get("_inference") or {}
         load = float(timing.get("load_seconds") or 0)
@@ -812,7 +816,10 @@ class Scheduler:
                 "request_id": request_id or data.get("id") or "",
                 "model": model,
                 "provider": provider or "",
-                "status": "succeeded",
+                "status": status,
+                "stream": stream,
+                "tenant": tenant,
+                "actor": actor,
                 "prompt_tokens": prompt,
                 "completion_tokens": completion,
                 "total_tokens": total,
@@ -982,7 +989,13 @@ class Scheduler:
         else:
             model_manager.record_loaded(route.upstream_model, cache_key=route.cache_key)
 
-    async def chat(self, payload: dict[str, Any], request_id: str | None = None) -> dict[str, Any]:
+    async def chat(
+        self,
+        payload: dict[str, Any],
+        request_id: str | None = None,
+        tenant: str | None = None,
+        actor: str | None = None,
+    ) -> dict[str, Any]:
         model = str(payload.get("model") or settings.default_model)
         model_manager.validate_chat(model)
         route = self._resolve_model(model)
@@ -998,7 +1011,7 @@ class Scheduler:
         attempted = {route.model}
         while True:
             try:
-                return await self._chat_once(route, payload, request_id)
+                return await self._chat_once(route, payload, request_id, tenant=tenant, actor=actor)
             except InferenceError as exc:
                 fallback = self._fallback_route(route, attempted, exc)
                 if fallback is None:
@@ -1052,6 +1065,8 @@ class Scheduler:
         route: ResolvedRoute,
         payload: dict[str, Any],
         request_id: str,
+        tenant: str | None = None,
+        actor: str | None = None,
     ) -> dict[str, Any]:
         model = route.model
         self._enqueue()
@@ -1098,7 +1113,12 @@ class Scheduler:
                     except (TypeError, ValueError):
                         pass
                     self._record_inference_metrics(
-                        model, result, request_id=request_id, provider=route.provider
+                        model,
+                        result,
+                        request_id=request_id,
+                        provider=route.provider,
+                        tenant=tenant,
+                        actor=actor,
                     )
                     REQUESTS.labels(model=model, status="success").inc()
                     PROVIDER_REQUESTS.labels(

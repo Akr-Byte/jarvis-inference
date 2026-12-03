@@ -835,7 +835,9 @@ def _apply_think_strip(result: dict[str, object]) -> None:
             message["content"] = _strip_empty_think(message["content"])
 
 
-async def _chat_frontier(body: dict[str, object], *, request_id: str) -> dict[str, object]:
+async def _chat_frontier(
+    body: dict[str, object], *, request_id: str, tenant: str | None = None, actor: str | None = None
+) -> dict[str, object]:
     """Scheduler chat + frontier structured-output/tool-call validation + one repair retry."""
     result = await scheduler.chat(body, request_id=request_id)  # type: ignore[arg-type]
     _apply_think_strip(result)
