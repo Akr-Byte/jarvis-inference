@@ -246,13 +246,11 @@ def _trace_headers(
     traceparent = _traceparent(request)
     if traceparent:
         headers[TRACE_PARENT_HEADER] = traceparent
-    # Security headers (GW-15)
-    headers["X-Content-Type-Options"] = "nosniff"
-    headers["X-Frame-Options"] = "DENY"
-    headers["Referrer-Policy"] = "no-referrer"
+    # Security headers (GW-15): X-Content-Type-Options / X-Frame-Options /
+    # Referrer-Policy are added by `SecurityHeadersMiddleware` in main.py;
+    # here we add `Cache-Control: no-store`. CSP / HSTS are set at the
+    # server/load-balancer level when behind a proxy.
     headers["Cache-Control"] = "no-store"
-    # CSP and HSTS are set at the server/load-balancer level when behind a proxy;
-    # the gateway adds these baseline directives for single-tenant deployments.
     return headers
 
 
@@ -1071,6 +1069,11 @@ async def chat(
     }
     body = payload.model_dump(exclude_none=True)
     body["model"] = body.get("model") or settings.default_model
+    # `developer` is an OpenAI alias for `system`; normalize to `system` so
+    # backends whose chat template only knows `system` accept it.
+    for _msg in body.get("messages") or []:
+        if isinstance(_msg, dict) and _msg.get("role") == "developer":
+            _msg["role"] = "system"
     # num_ctx is configured at process launch; silently clamp out-of-range values
     # rather than forwarding them to the backend (which would reject mid-generation).
     if body.get("num_ctx") is not None and body["num_ctx"] <= 0:
