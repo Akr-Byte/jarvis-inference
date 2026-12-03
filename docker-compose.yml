@@ -1,3 +1,4 @@
+name: jarvis-inference
 services:
   llama-server:
     build:
@@ -59,6 +60,7 @@ services:
       start_period: 300s
 
   jarvis-inference:
+    image: jarvis-inference
     build:
       context: .
       dockerfile: Dockerfile
