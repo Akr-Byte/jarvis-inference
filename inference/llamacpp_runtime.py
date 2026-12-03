@@ -144,6 +144,40 @@ def estimate_runtime_memory(
     )
 
 
+_SECRET_ENV_TOKENS = (
+    "API_KEY",
+    "APIKEY",
+    "SECRET",
+    "TOKEN",
+    "PASSWORD",
+    "PASSWD",
+    "PRIVATE_KEY",
+    "CREDENTIAL",
+    "KEY",
+    "AUTH",
+    "COOKIE",
+)
+
+
+def _scrubbed_child_env() -> dict[str, str]:
+    """Copy environment without gateway/provider secrets for the engine child."""
+    scrubbed = {k: v for k, v in os.environ.items() if not _is_secret_env_key(k)}
+    # engine has no inbound auth here; ensure it doesn't inherit gateway keys
+    for key in (
+        "INFERENCE_API_KEY",
+        "INFERENCE_ADMIN_API_KEY",
+        "INFERENCE_TENANT_API_KEYS",
+        "OPENAI_API_KEY",
+    ):
+        scrubbed.pop(key, None)
+    return scrubbed
+
+
+def _is_secret_env_key(name: str) -> bool:
+    upper = name.upper()
+    return any(tok in upper for tok in _SECRET_ENV_TOKENS)
+
+
 class LlamaCppRuntime:
     """Own only child processes created here; never signal port occupants or adopt PIDs."""
 
@@ -563,6 +597,10 @@ class LlamaCppRuntime:
                     rotated.unlink(missing_ok=True)
                     log_path.replace(rotated)
                 self._log = log_path.open("ab", buffering=0)
+                try:
+                    os.chmod(log_path, 0o600)  # log may contain sensitive output; restrict access
+                except OSError:
+                    pass
                 self._log_path = log_path
                 self._log.seek(0, 2)
                 self._log_size = self._log.tell()
@@ -571,6 +609,7 @@ class LlamaCppRuntime:
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.STDOUT,
                     start_new_session=True,
+                    env=_scrubbed_child_env(),  # don't leak gateway/provider secrets to the engine
                 )
                 self.last_return_code = None
                 self._attach_log_capture()
@@ -620,6 +659,10 @@ class LlamaCppRuntime:
                 rotated.unlink(missing_ok=True)
                 self._log_path.replace(rotated)
                 self._log = self._log_path.open("wb", buffering=0)
+                try:
+                    os.chmod(self._log_path, 0o600)
+                except OSError:
+                    pass
                 self._log_size = 0
             self._log.write(chunk)
             self._log_size += len(chunk)
