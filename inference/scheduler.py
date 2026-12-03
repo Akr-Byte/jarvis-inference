@@ -931,12 +931,22 @@ class Scheduler:
             model_manager.validate(model)
         self._check_circuit(route.circuit, route.provider)
         try:
-            return await model_manager.ensure_available(
-                route.backend,
-                route.upstream_model,
-                public=model,
-                cache_key=route.cache_key,
+            return await asyncio.wait_for(
+                model_manager.ensure_available(
+                    route.backend,
+                    route.upstream_model,
+                    public=model,
+                    cache_key=route.cache_key,
+                ),
+                timeout=settings.chat_timeout_seconds
+                if settings.chat_timeout_seconds < 30
+                else 30.0,
             )
+        except TimeoutError as exc:
+            error = InferenceError("MODEL_TIMEOUT", "model preparation timed out", True, 504)
+            self._backend_failure(error, route)
+            route.circuit.abandon_trial()
+            raise error from exc
         except InferenceError as exc:
             self._backend_failure(exc, route)
             # `_check_circuit` already started a half-open trial on this
