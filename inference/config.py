@@ -121,6 +121,15 @@ class Settings:
     cors_allow_origins_raw: str = field(
         default_factory=lambda: os.getenv("CORS_ALLOW_ORIGINS", "").strip()
     )
+    # Optional per-tenant request quotas: `tenant1=100,tenant2=500` (lifetime
+    # request cap per tenant). Empty = no per-tenant quota.
+    tenant_request_quotas_raw: str = field(
+        default_factory=lambda: os.getenv("INFERENCE_TENANT_REQUEST_QUOTAS", "").strip()
+    )
+    # Optional per-tenant total-token quotas: `tenant1=10000,tenant2=100000`.
+    tenant_token_quotas_raw: str = field(
+        default_factory=lambda: os.getenv("INFERENCE_TENANT_TOKEN_QUOTAS", "").strip()
+    )
     # Optional admin key for privileged routes (model lifecycle, metrics,
     # provider/runtime introspection). If set, non-admin keys are rejected.
     admin_api_key: str = field(
@@ -478,6 +487,24 @@ settings = Settings()
 def validate_provider_config() -> None:
     """Fail startup on an invalid or unreadable provider document."""
     settings.provider_document
+
+
+def _parse_tenant_quotas(raw: str) -> dict[str, int]:
+    """`tenant=number,tenant2=number` -> {tenant: int}. Skips malformed."""
+    mapping: dict[str, int] = {}
+    for entry in raw.split(","):
+        entry = entry.strip()
+        if not entry or "=" not in entry:
+            continue
+        tenant, num = entry.split("=", 1)
+        tenant = tenant.strip()
+        try:
+            value = int(num.strip())
+        except (ValueError, TypeError):
+            continue
+        if tenant and value >= 0:
+            mapping[tenant] = value
+    return mapping
 
 
 def _parse_tenant_keys(raw: str) -> dict[str, str]:

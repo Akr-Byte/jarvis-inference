@@ -230,3 +230,30 @@ def test_capability_enforcement() -> None:
                 ]
             },
         )
+
+
+def test_per_tenant_request_quota(monkeypatch) -> None:
+    from fastapi.testclient import TestClient
+
+    from inference.api import _TENANT_REQUEST_COUNTS
+    from inference.config import settings
+    from inference.main import app
+
+    monkeypatch.setattr(settings, "tenant_api_keys_raw", "acme=tenant-key-acme")
+    monkeypatch.setattr(settings, "api_key", "global-key")
+    monkeypatch.setattr(settings, "tenant_request_quotas_raw", "acme=1")
+    monkeypatch.setattr(settings, "allow_insecure_no_auth", False)
+    monkeypatch.setattr(settings, "admin_api_key", "")
+    _TENANT_REQUEST_COUNTS.clear()
+
+    async def fake_chat(payload, request_id=None, tenant=None, actor=None):
+        return {"model": payload.get("model", "x"), "choices": [], "usage": {}}
+
+    from inference.scheduler import scheduler as _sched
+
+    monkeypatch.setattr(_sched, "chat", fake_chat)
+    client = TestClient(app)
+    h = {"Authorization": "Bearer tenant-key-acme", "Content-Type": "application/json"}
+    body = {"model": "qwen3.5-9b", "messages": [{"role": "user", "content": "hi"}]}
+    assert client.post("/v1/chat/completions", headers=h, json=body).status_code == 200
+    assert client.post("/v1/chat/completions", headers=h, json=body).status_code == 429

@@ -326,10 +326,67 @@ def _auth(value: str | None, request: Request | None = None) -> str | None:
             if keys_equal(value, key):
                 if request is not None:
                     request.state.tenant = tenant
+                _enforce_tenant_quota(request)
                 return tenant
         except TypeError:
             continue
     raise HTTPException(401, "Invalid inference API key", headers={"WWW-Authenticate": "Bearer"})
+
+
+_TENANT_REQUEST_COUNTS: dict[str, int] = {}
+
+
+def _tenant_request_quota(tenant: str | None) -> int | None:
+    if not tenant:
+        return None
+    from inference.config import _parse_tenant_quotas
+
+    quota = _parse_tenant_quotas(settings.tenant_request_quotas_raw).get(tenant)
+    return quota
+
+
+def _tenant_token_quota(tenant: str | None) -> int | None:
+    if not tenant:
+        return None
+    from inference.config import _parse_tenant_quotas
+
+    return _parse_tenant_quotas(settings.tenant_token_quotas_raw).get(tenant)
+
+
+def _enforce_tenant_quota(request: Request | None) -> None:
+    """Per-tenant request + total-token quota; 429 when exceeded (GW quota)."""
+    if request is None:
+        return
+    tenant = _safe_attribution(getattr(request.state, "tenant", None))
+    if not tenant:
+        return
+    req_quota = _tenant_request_quota(tenant)
+    if req_quota is not None:
+        used = _TENANT_REQUEST_COUNTS.get(tenant, 0)
+        if used >= req_quota:
+            raise HTTPException(
+                429,
+                f"per-tenant request quota exceeded ({req_quota})",
+                headers={"Retry-After": "1"},
+            )
+        _TENANT_REQUEST_COUNTS[tenant] = used + 1
+    tok_quota = _tenant_token_quota(tenant)
+    if tok_quota is not None:
+        used_tokens = _tenant_used_tokens(tenant)
+        if used_tokens >= tok_quota:
+            raise HTTPException(
+                429, f"per-tenant token quota exceeded ({tok_quota})", headers={"Retry-After": "1"}
+            )
+
+
+def _tenant_used_tokens(tenant: str) -> int:
+    total = 0
+    for run in list_runs(limit=1_000_000, tenant=tenant):
+        try:
+            total += int(run.get("total_tokens") or 0)
+        except (TypeError, ValueError):
+            continue
+    return total
 
 
 def _require_admin(request: Request | None) -> None:
@@ -424,7 +481,6 @@ async def embeddings(
     authorization: str | None = Header(default=None),
 ) -> JSONResponse:
     _auth(_bearer(authorization), request)
-    _check_protocol_header(request)
     request_id = _request_id(request)
     correlation_id = _correlation_id(request)
     model = payload.model or settings.default_embedding_model
@@ -464,8 +520,7 @@ async def embeddings(
 async def models(
     request: Request, authorization: str | None = Header(default=None)
 ) -> JSONResponse:
-    _auth(_bearer(authorization))
-    _check_protocol_header(request)
+    _auth(_bearer(authorization), request)
     request_id = _request_id(request)
     correlation_id = _correlation_id(request)
     routes = settings.model_routes
@@ -510,8 +565,7 @@ async def capabilities(
     authorization: str | None = Header(default=None),
 ) -> JSONResponse:
     """Advertise the inference protocol and model capabilities."""
-    _auth(_bearer(authorization))
-    _check_protocol_header(request)
+    _auth(_bearer(authorization), request)
     request_id = _request_id(request)
     correlation_id = _correlation_id(request)
     routes = settings.model_routes
@@ -789,7 +843,7 @@ async def _model_lifecycle(model_id: str, load: bool, request: Request | None = 
 async def load_model(
     model_id: str, request: Request, authorization: str | None = Header(default=None)
 ) -> object:
-    _auth(_bearer(authorization), request)
+    _auth(_bearer(authorization))
     return await _model_lifecycle(model_id, load=True, request=request)
 
 
@@ -797,7 +851,7 @@ async def load_model(
 async def unload_model(
     model_id: str, request: Request, authorization: str | None = Header(default=None)
 ) -> object:
-    _auth(_bearer(authorization), request)
+    _auth(_bearer(authorization))
     return await _model_lifecycle(model_id, load=False, request=request)
 
 
