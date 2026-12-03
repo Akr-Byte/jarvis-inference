@@ -1253,7 +1253,8 @@ async def _stream(
                     delta["role"] = message["role"]
                 if message.get("thinking"):
                     delta["reasoning_content"] = message["thinking"]
-                accumulated_content.append(delta.get("content", ""))
+                _acc_content = delta.get("content")
+                accumulated_content.append(_acc_content if isinstance(_acc_content, str) else "")
                 if message.get("tool_calls"):
                     # Ollama streams complete tool_calls objects; OpenAI-SDK
                     # stream parsers expect indexed deltas (GW-8).
