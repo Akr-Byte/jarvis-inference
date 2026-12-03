@@ -657,7 +657,7 @@ async def model_runtime_status(
     }
 
 
-async def _model_lifecycle(model_id: str, load: bool) -> object:
+async def _model_lifecycle(model_id: str, load: bool, request: Request | None = None) -> object:
     details = model_details(model_id)
     if details is None or not details["registered"]:
         return JSONResponse(
@@ -756,15 +756,19 @@ async def _model_lifecycle(model_id: str, load: bool) -> object:
 
 
 @router.post("/v1/models/{model_id}/load")
-async def load_model(model_id: str, authorization: str | None = Header(default=None)) -> object:
-    _auth(_bearer(authorization))
-    return await _model_lifecycle(model_id, load=True)
+async def load_model(
+    model_id: str, request: Request, authorization: str | None = Header(default=None)
+) -> object:
+    _auth(_bearer(authorization), request)
+    return await _model_lifecycle(model_id, load=True, request=request)
 
 
 @router.post("/v1/models/{model_id}/unload")
-async def unload_model(model_id: str, authorization: str | None = Header(default=None)) -> object:
-    _auth(_bearer(authorization))
-    return await _model_lifecycle(model_id, load=False)
+async def unload_model(
+    model_id: str, request: Request, authorization: str | None = Header(default=None)
+) -> object:
+    _auth(_bearer(authorization), request)
+    return await _model_lifecycle(model_id, load=False, request=request)
 
 
 @router.get("/metrics", response_class=PlainTextResponse)
