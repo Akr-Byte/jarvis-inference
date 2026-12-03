@@ -885,6 +885,11 @@ class Scheduler:
         completion = int(usage.get("completion_tokens") or usage.get("output_tokens") or 0)
         total = int(usage.get("total_tokens") or (prompt + completion))
         cached = int(usage.get("cached_tokens") or usage.get("cached_input_tokens") or 0)
+        reasoning = int(
+            (usage.get("completion_tokens_details") or {}).get("reasoning_tokens")
+            or usage.get("reasoning_tokens")
+            or 0
+        )
         if completion and generation:
             TOKENS_PER_SECOND.labels(model=model).observe(completion / generation)
         # Prefer real wall-clock latency when available; fall back to a
@@ -910,6 +915,7 @@ class Scheduler:
                 "completion_tokens": completion,
                 "total_tokens": total,
                 "cached_tokens": cached,
+                "reasoning_tokens": reasoning,
                 "latency_ms": latency_ms,
                 "queue_seconds": queue or None,
                 "load_seconds": load or None,
