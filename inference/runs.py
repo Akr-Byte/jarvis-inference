@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import json
 from collections import deque
 from datetime import UTC, datetime
+from pathlib import Path
 from threading import Lock
 from typing import Any
 
@@ -9,6 +11,13 @@ MAX_RUNS = 1000
 
 _runs: deque[dict[str, Any]] = deque(maxlen=MAX_RUNS)
 _lock = Lock()
+
+
+def _persist_path():
+    import os
+
+    raw = os.getenv("INFERENCE_RUNS_PERSIST", "").strip()
+    return Path(raw).expanduser() if raw else None
 
 
 def record_run(run: dict[str, Any]) -> dict[str, Any]:
@@ -39,6 +48,15 @@ def record_run(run: dict[str, Any]) -> dict[str, Any]:
     }
     with _lock:
         _runs.appendleft(item)
+    path = _persist_path()
+    if path is not None:
+        # Durable append-only JSONL; survives restarts; never break a request.
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with open(path, "a", encoding="utf-8") as fh:
+                fh.write(json.dumps(item, ensure_ascii=False) + "\n")
+        except OSError:
+            pass
     return item
 
 
@@ -47,6 +65,22 @@ def list_runs(
 ) -> list[dict[str, Any]]:
     with _lock:
         rows = list(_runs)
+    path = _persist_path()
+    if path is not None and path.is_file():
+        persisted: list[dict[str, Any]] = []
+        try:
+            with open(path, encoding="utf-8") as fh:
+                for line in fh:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        persisted.append(json.loads(line))
+                    except ValueError:
+                        continue
+        except OSError:
+            persisted = []
+        rows = persisted + rows
     if model:
         rows = [r for r in rows if r.get("model") == model]
     if tenant:

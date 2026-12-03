@@ -1331,6 +1331,26 @@ class Scheduler:
                 self._record_circuit(route.circuit, route.provider)
                 self._record_loaded(route)
                 REQUESTS.labels(model=model, status="success").inc()
+                try:
+                    record_run(
+                        {
+                            "run_id": lease.request_id,
+                            "request_id": lease.request_id,
+                            "model": model,
+                            "provider": route.provider,
+                            "status": "succeeded",
+                            "stream": True,
+                            "prompt_tokens": prompt,
+                            "completion_tokens": completion,
+                            "total_tokens": (prompt or 0) + (completion or 0),
+                            "latency_ms": int(
+                                (time.perf_counter() - (started or time.perf_counter())) * 1000
+                            ),
+                            "queue_seconds": None,
+                        }
+                    )
+                except Exception:
+                    pass
                 PROVIDER_REQUESTS.labels(
                     provider=route.provider, model=model, status="success"
                 ).inc()
