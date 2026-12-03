@@ -36,6 +36,7 @@ def record_run(run: dict[str, Any]) -> dict[str, Any]:
         "cached_tokens": int(run.get("cached_tokens") or 0),
         "latency_ms": int(run.get("latency_ms") or 0),
         "queue_seconds": run.get("queue_seconds"),
+        "wall_seconds": run.get("wall_seconds"),
         "load_seconds": run.get("load_seconds"),
         "generation_seconds": run.get("generation_seconds"),
         "time_to_first_token_seconds": run.get("time_to_first_token_seconds"),

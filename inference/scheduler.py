@@ -852,11 +852,16 @@ class Scheduler:
         actor: str | None = None,
         stream: bool = False,
         status: str = "succeeded",
+        queue_seconds: float | None = None,
+        time_to_first_token_seconds: float | None = None,
+        wall_seconds: float | None = None,
     ) -> None:
         timing = data.get("_inference") or {}
         load = float(timing.get("load_seconds") or 0)
         generation = float(timing.get("generation_seconds") or 0)
-        queue = float(timing.get("queue_seconds") or 0)
+        queue = float(
+            queue_seconds if queue_seconds is not None else (timing.get("queue_seconds") or 0)
+        )
         if load:
             MODEL_LOAD.labels(model=model).observe(load)
         if generation:
@@ -868,8 +873,11 @@ class Scheduler:
         cached = int(usage.get("cached_tokens") or usage.get("cached_input_tokens") or 0)
         if completion and generation:
             TOKENS_PER_SECOND.labels(model=model).observe(completion / generation)
-        latency_ms = int((generation + load + queue) * 1000)
-        total_seconds = max(0.001, latency_ms / 1000.0)
+        # Prefer real wall-clock latency when available; fall back to a
+        # backend-timing estimate (generation + load + queue).
+        wall = wall_seconds if wall_seconds is not None else (generation + load + queue)
+        latency_ms = int(max(0.0, wall) * 1000)
+        total_seconds = max(0.001, wall)
         tps = (
             completion / total_seconds if completion else (total / total_seconds if total else None)
         )
@@ -892,6 +900,8 @@ class Scheduler:
                 "queue_seconds": queue or None,
                 "load_seconds": load or None,
                 "generation_seconds": generation or None,
+                "wall_seconds": round(max(0.0, wall), 4),
+                "time_to_first_token_seconds": time_to_first_token_seconds,
                 "tokens_per_second": tps,
                 "total_tokens_per_second": total_tps,
                 "usage": usage,
@@ -1215,6 +1225,7 @@ class Scheduler:
                         provider=route.provider,
                         tenant=tenant,
                         actor=actor,
+                        wall_seconds=max(0.0, time.perf_counter() - started),
                     )
                     REQUESTS.labels(model=model, status="success").inc()
                     PROVIDER_REQUESTS.labels(
@@ -1462,6 +1473,14 @@ class Scheduler:
                             "total_tokens": (prompt or 0) + (completion or 0),
                             "latency_ms": int(
                                 (time.perf_counter() - (started or time.perf_counter())) * 1000
+                            ),
+                            "wall_seconds": round(
+                                time.perf_counter() - (started or time.perf_counter()), 4
+                            ),
+                            "time_to_first_token_seconds": (
+                                round(first_token - started, 4)
+                                if first_token is not None and started is not None
+                                else None
                             ),
                             "queue_seconds": None,
                         }
