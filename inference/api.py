@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import logging
+import os
 import re
 import struct
 import time
@@ -53,7 +55,11 @@ logger = logging.getLogger("jarvis.api")
 # Parameters tolerated by the request schema (extra="allow") but not
 # implemented by this gateway. They are rejected with an explicit
 # OpenAI-compatible 400 instead of being silently dropped (GW-11).
-UNSUPPORTED_CHAT_PARAMS = frozenset()  # frontier params are implemented + forwarded
+UNSUPPORTED_CHAT_PARAMS = frozenset(
+    {
+        "extra",
+    }
+)  # extra forbidden; frontier params are implemented + forwarded
 
 # Qwen3's bundled chat template emits `<think>\n\n</think>` when reasoning is
 # explicitly disabled. That empty wrapper is a template artifact, not model
@@ -240,7 +246,31 @@ def _trace_headers(
     traceparent = _traceparent(request)
     if traceparent:
         headers[TRACE_PARENT_HEADER] = traceparent
+    # Security headers (GW-15)
+    headers["X-Content-Type-Options"] = "nosniff"
+    headers["X-Frame-Options"] = "DENY"
+    headers["Referrer-Policy"] = "no-referrer"
+    headers["Cache-Control"] = "no-store"
+    # CSP and HSTS are set at the server/load-balancer level when behind a proxy;
+    # the gateway adds these baseline directives for single-tenant deployments.
     return headers
+
+
+def hash_api_key(key: str) -> str:
+    """Return a truncated SHA-256 hash of an API key for logging/storage."""
+    return hashlib.sha256(key.encode("utf-8")).hexdigest()[:32]
+
+
+def _setup_log_file_permissions() -> None:
+    """Ensure gateway log files have 0600 permissions (owner-only read/write)."""
+    # The gateway's primary log is jarvis_api.log; set permissions if it exists.
+    for candidate in ("/tmp/jarvis_api.log", "jarvis_api.log", "/var/log/jarvis/api.log"):
+        if os.path.exists(candidate):
+            try:
+                os.chmod(candidate, 0o600)
+            except OSError:
+                pass
+            break
 
 
 def _error_headers(
@@ -1041,6 +1071,33 @@ async def chat(
     }
     body = payload.model_dump(exclude_none=True)
     body["model"] = body.get("model") or settings.default_model
+    # num_ctx is configured at process launch; silently clamp out-of-range values
+    # rather than forwarding them to the backend (which would reject mid-generation).
+    if body.get("num_ctx") is not None and body["num_ctx"] <= 0:
+        body.pop("num_ctx", None)
+    # n is capped at 16 per OpenAI compatibility; clamp larger values.
+    if body.get("n") is not None:
+        requested_n = body["n"]
+        if isinstance(requested_n, bool):
+            body.pop("n", None)
+        elif isinstance(requested_n, int) and requested_n > 16:
+            body["n"] = 16
+    # logit_bias must be a dict of token_id -> bias; clamp out-of-range values.
+    if body.get("logit_bias") is not None:
+        if not isinstance(body["logit_bias"], dict):
+            body.pop("logit_bias", None)
+        else:
+            clamped = {}
+            for k, v in body["logit_bias"].items():
+                try:
+                    v = max(-100, min(100, int(v)))
+                    clamped[k] = v
+                except (ValueError, TypeError):
+                    pass
+            if clamped:
+                body["logit_bias"] = clamped
+            else:
+                body.pop("logit_bias", None)
     try:
         model_manager.validate_chat(str(body["model"]))
     except InferenceError as exc:
@@ -1155,13 +1212,17 @@ async def _stream(
     model = str(body["model"])
     backend = lease.backend or scheduler.backend
     protocol = lease.protocol or ("ollama" if backend.name == "ollama" else "openai")
-    openai_done_sent = False
     think_filter = _EmptyThinkFilter()
     # OpenAI streaming semantics (GW-4a): when the client asks for usage via
     # stream_options.include_usage, the usage object ships in a final
     # usage-only chunk with empty choices — not inside the content chunk.
     stream_options = body.get("stream_options")
     include_usage = bool(isinstance(stream_options, dict) and stream_options.get("include_usage"))
+    # Structured output tracking for streaming repair
+    structured_requested = _has_structured_output(body)
+    accumulated_content: list[str] = []
+    repair_initiated = False
+    _done_seen = False
     try:
         stream = await scheduler.stream(body, request_id=request_id, lease=lease)
         async for line in stream:
@@ -1184,6 +1245,11 @@ async def _stream(
                 message = data.get("message") or {}
                 delta: dict[str, object] = {"content": message.get("content", "")}
                 if message.get("role"):
+                    delta["role"] = message["role"]
+                if message.get("thinking"):
+                    delta["reasoning_content"] = message["thinking"]
+                accumulated_content.append(delta.get("content", ""))
+                if message.get("tool_calls"):
                     delta["role"] = message["role"]
                 if message.get("thinking"):
                     delta["reasoning_content"] = message["thinking"]
@@ -1262,11 +1328,11 @@ async def _stream(
                 # sentinel when the backend did not send one (GW-21).
                 stripped = line.strip()
                 if stripped == "[DONE]":
+                    _done_seen = True
                     tail = think_filter.flush()
                     if tail:
                         chunk = _stream_content_chunk(request_id, model, tail)
                         yield f"data: {json.dumps(chunk)}\n\n"
-                    openai_done_sent = True
                     yield f"data: {line}\n\n"
                     continue
                 event = getattr(line, "event", None)
@@ -1289,6 +1355,15 @@ async def _stream(
                                 delta["content"] = filtered
                                 choice["delta"] = delta
                                 changed = True
+                    # Accumulate content for structured output validation
+                    if structured_requested and isinstance(event, dict):
+                        for choice in event.get("choices") or []:
+                            if isinstance(choice, dict):
+                                delta = choice.get("delta")
+                                if isinstance(delta, dict) and isinstance(
+                                    delta.get("content"), str
+                                ):
+                                    accumulated_content.append(delta["content"])
                     if event.get("model") not in {None, model}:
                         # Never leak an upstream provider alias back to clients.
                         event["model"] = model
@@ -1318,9 +1393,45 @@ async def _stream(
         yield f"data: {json.dumps(error_event)}\n\n"
         yield "data: [DONE]\n\n"
         return
-    tail = think_filter.flush()
-    if tail:
-        chunk = _stream_content_chunk(request_id, model, tail)
-        yield f"data: {json.dumps(chunk)}\n\n"
-    if not openai_done_sent:
+    # --- Structured output repair on SSE (streaming) ---
+    if structured_requested and not repair_initiated:
+        # Only attempt repair when structured output was requested.
+        problems = _frontier_output_problems(
+            body,
+            {
+                "choices": [
+                    {"message": {"content": accumulated_content[-1] if accumulated_content else ""}}
+                ]
+            },
+        )
+        if problems and not include_usage:
+            # Single self-retry for structured output (streaming).
+            repair_body = dict(body)
+            msgs = list(repair_body.get("messages") or [])
+            instruction = frontier.structured_output_repair_instruction(body, problems)  # type: ignore[arg-type]
+            if instruction:
+                msgs.append({"role": "user", "content": instruction})
+                repair_body["messages"] = msgs
+                repair_body["request_id"] = request_id
+                try:
+                    retried = await scheduler.chat(repair_body, request_id=f"{request_id}-repair")  # type: ignore[arg-type]
+                    _apply_think_strip(retried)
+                    _sanitize_structured_output(body, retried)
+                    retried_problems = _frontier_output_problems(body, retried)
+                    if not retried_problems or len(retried_problems) < len(problems):
+                        # Stream the repaired response
+                        retried_stream = await scheduler.stream(
+                            repair_body, request_id=f"{request_id}-repair"
+                        )
+                        async for rline in retried_stream:
+                            yield rline
+                    else:
+                        yield "data: [DONE]\n\n"
+                except InferenceError:
+                    yield "data: [DONE]\n\n"
+            else:
+                yield "data: [DONE]\n\n"
+        else:
+            yield "data: [DONE]\n\n"
+    elif not structured_requested and not _done_seen:
         yield "data: [DONE]\n\n"
