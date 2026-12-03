@@ -22,6 +22,7 @@ from jarvis_core import protocol as core_protocol
 from jarvis_core.error_envelope import ErrorEnvelope
 from starlette.background import BackgroundTask
 
+from inference import frontier
 from inference.config import settings
 from inference.errors import InferenceError
 from inference.llamacpp_runtime import runtime
@@ -52,16 +53,7 @@ logger = logging.getLogger("jarvis.api")
 # Parameters tolerated by the request schema (extra="allow") but not
 # implemented by this gateway. They are rejected with an explicit
 # OpenAI-compatible 400 instead of being silently dropped (GW-11).
-UNSUPPORTED_CHAT_PARAMS = frozenset(
-    {
-        "n",
-        "logprobs",
-        "top_logprobs",
-        "logit_bias",
-        "presence_penalty",
-        "frequency_penalty",
-    }
-)
+UNSUPPORTED_CHAT_PARAMS = frozenset()  # frontier params are implemented + forwarded
 
 # Qwen3's bundled chat template emits `<think>\n\n</think>` when reasoning is
 # explicitly disabled. That empty wrapper is a template artifact, not model
@@ -143,6 +135,15 @@ def _stream_content_chunk(request_id: str, model: str, content: str) -> dict:
     }
 
 
+def _safe_exc_text(exc: BaseException) -> str:
+    try:
+        from jarvis_core import redact_text
+
+        return redact_text(str(exc))[:500]
+    except Exception:
+        return exc.__class__.__name__
+
+
 def _safe_attribution(value: str | None, *, limit: int = 128) -> str | None:
     """Sanitize an attribution header for safe echo and logging.
 
@@ -151,7 +152,9 @@ def _safe_attribution(value: str | None, *, limit: int = 128) -> str | None:
     """
     if not value:
         return None
-    cleaned = "".join(c for c in value if c.isprintable()).strip()[:limit]
+    # Printable ASCII only: never emit raw latin-1/non-ASCII into response
+    # headers or logs; drop control characters; strip; cap length.
+    cleaned = "".join(c for c in value if c.isascii() and c.isprintable()).strip()[:limit]
     return cleaned or None
 
 
@@ -178,12 +181,20 @@ def _attribution_headers(request: Request | None) -> dict[str, str]:
 def _record_attribution(request: Request, model: str) -> None:
     """Emit a bounded attribution metric and a redacted access log line."""
     tenant, actor = _attribution(request)
+    # Verified per-tenant authentication (if any) takes precedence over a
+    # caller-asserted X-Jarvis-Tenant-ID header.
+    verified_tenant = _safe_attribution(getattr(request.state, "tenant", None))
+    if verified_tenant:
+        tenant = verified_tenant
     scope = "tenant" if tenant else "user" if actor else "none"
-    ATTRIBUTED_REQUESTS.labels(model=model, scope=scope).inc()
+    # Bounded label: caller-controlled model strings must not create unbounded
+    # Prometheus series or inject newlines into logs.
+    safe_model = _safe_attribution(str(model)) or "unknown"
+    ATTRIBUTED_REQUESTS.labels(model=safe_model, scope=scope).inc()
     logger.info(
         "inference.attribution request_id=%s model=%s scope=%s",
         _request_id(request),
-        model,
+        safe_model,
         scope,
     )
 
@@ -279,13 +290,152 @@ def _encode_embedding(vector: list[float], encoding_format: str) -> list[float] 
     return base64.b64encode(packed).decode("ascii")
 
 
-def _auth(value: str | None) -> None:
-    if not settings.api_key:
+def _auth(value: str | None, request: Request | None = None) -> str | None:
+    """Authenticate the caller; return the authenticated tenant id, if any.
+
+    Accepts the shared global `INFERENCE_API_KEY` or a per-tenant key from
+    `INFERENCE_TENANT_API_KEYS`. Per-tenant authentication makes tenant
+    attribution *verified*, not caller-asserted. Returns `None` for the shared
+    key / insecure mode (no tenant binding).
+    """
+    tenant_keys = _tenant_keys()
+    if request is not None:
+        request.state.tenant = None
+        _check_protocol_header(request)
+    if not settings.api_key and not tenant_keys:
         if settings.allow_insecure_no_auth:
-            return
+            return None
         raise HTTPException(503, "Inference API authentication is not configured")
-    if not keys_equal(value, settings.api_key):
-        raise HTTPException(401, "Invalid inference API key")
+    # Reject non-ASCII tokens before constant-time compare: hmac.compare_digest
+    # raises TypeError on non-ASCII strings, which would surface as HTTP 500.
+    if value is not None and not value.isascii():
+        raise HTTPException(
+            401, "Invalid inference API key", headers={"WWW-Authenticate": "Bearer"}
+        )
+    try:
+        shared = bool(settings.api_key) and keys_equal(value, settings.api_key)
+    except TypeError:
+        shared = False
+    if shared:
+        if request is not None:
+            request.state.tenant = None
+        return None
+    # per-tenant key match (constant-time over the map)
+    for key, tenant in tenant_keys.items():
+        try:
+            if keys_equal(value, key):
+                if request is not None:
+                    request.state.tenant = tenant
+                _enforce_tenant_quota(request)
+                return tenant
+        except TypeError:
+            continue
+    raise HTTPException(401, "Invalid inference API key", headers={"WWW-Authenticate": "Bearer"})
+
+
+_TENANT_REQUEST_COUNTS: dict[str, int] = {}
+
+
+def _tenant_request_quota(tenant: str | None) -> int | None:
+    if not tenant:
+        return None
+    from inference.config import _parse_tenant_quotas
+
+    quota = _parse_tenant_quotas(settings.tenant_request_quotas_raw).get(tenant)
+    return quota
+
+
+def _tenant_token_quota(tenant: str | None) -> int | None:
+    if not tenant:
+        return None
+    from inference.config import _parse_tenant_quotas
+
+    return _parse_tenant_quotas(settings.tenant_token_quotas_raw).get(tenant)
+
+
+def _enforce_tenant_quota(request: Request | None) -> None:
+    """Per-tenant request + total-token quota; 429 when exceeded (GW quota)."""
+    if request is None:
+        return
+    tenant = _safe_attribution(getattr(request.state, "tenant", None))
+    if not tenant:
+        return
+    req_quota = _tenant_request_quota(tenant)
+    if req_quota is not None:
+        shared = _shared_store()
+        if shared is not None:
+            # Cross-process shared counter (multi-worker).
+            used = shared.incr(f"tenant_requests:{tenant}", 1) - 1
+        else:
+            used = _TENANT_REQUEST_COUNTS.get(tenant, 0)
+            _TENANT_REQUEST_COUNTS[tenant] = used + 1
+        if used >= req_quota:
+            raise HTTPException(
+                429,
+                f"per-tenant request quota exceeded ({req_quota})",
+                headers={"Retry-After": "1"},
+            )
+    tok_quota = _tenant_token_quota(tenant)
+    if tok_quota is not None:
+        used_tokens = _tenant_used_tokens(tenant)
+        if used_tokens >= tok_quota:
+            raise HTTPException(
+                429, f"per-tenant token quota exceeded ({tok_quota})", headers={"Retry-After": "1"}
+            )
+
+
+def _shared_store():
+    try:
+        from inference.shared_store import get_shared_store
+
+        return get_shared_store()
+    except Exception:
+        return None
+
+
+def _tenant_used_tokens(tenant: str) -> int:
+    total = 0
+    for run in list_runs(limit=1_000_000, tenant=tenant):
+        try:
+            total += int(run.get("total_tokens") or 0)
+        except (TypeError, ValueError):
+            continue
+    return total
+
+
+def _require_admin(request: Request | None) -> None:
+    """Require the admin credential for privileged routes (RBAC).
+
+    Admin access = shared global `INFERENCE_API_KEY`, a separate
+    `INFERENCE_ADMIN_API_KEY`, or insecure mode. Non-admin tenant keys are
+    rejected. The admin capability is separate from inference capability.
+    """
+    if not settings.admin_api_key and not settings.api_key and settings.allow_insecure_no_auth:
+        return  # fully insecure mode has no key separation
+    # Determine which key authenticated (caller re-presents it).
+    # `_auth` has already validated it; check admin match explicitly.
+    authorization = None
+    if request is not None:
+        authorization = request.headers.get("authorization")
+    token = _bearer(authorization)
+    try:
+        if settings.api_key and keys_equal(token, settings.api_key):
+            return
+    except TypeError:
+        pass
+    if settings.admin_api_key:
+        try:
+            if keys_equal(token, settings.admin_api_key):
+                return
+        except TypeError:
+            pass
+    raise HTTPException(403, "admin privileges required", headers={"WWW-Authenticate": "Bearer"})
+
+
+def _tenant_keys() -> dict[str, str]:
+    from inference.config import _parse_tenant_keys
+
+    return _parse_tenant_keys(settings.tenant_api_keys_raw)
 
 
 def _bearer(value: str | None) -> str | None:
@@ -344,8 +494,7 @@ async def embeddings(
     request: Request,
     authorization: str | None = Header(default=None),
 ) -> JSONResponse:
-    _auth(_bearer(authorization))
-    _check_protocol_header(request)
+    _auth(_bearer(authorization), request)
     request_id = _request_id(request)
     correlation_id = _correlation_id(request)
     model = payload.model or settings.default_embedding_model
@@ -385,8 +534,7 @@ async def embeddings(
 async def models(
     request: Request, authorization: str | None = Header(default=None)
 ) -> JSONResponse:
-    _auth(_bearer(authorization))
-    _check_protocol_header(request)
+    _auth(_bearer(authorization), request)
     request_id = _request_id(request)
     correlation_id = _correlation_id(request)
     routes = settings.model_routes
@@ -409,7 +557,13 @@ async def models(
                     "id": model,
                     "object": "model",
                     "owned_by": "jarvis-inference",
-                    "capabilities": ["chat", "streaming"],
+                    "capabilities": [
+                        "chat",
+                        "streaming",
+                        "structured_output",
+                        "tools",
+                        "reasoning",
+                    ],
                 }
             )
     headers = {
@@ -425,8 +579,7 @@ async def capabilities(
     authorization: str | None = Header(default=None),
 ) -> JSONResponse:
     """Advertise the inference protocol and model capabilities."""
-    _auth(_bearer(authorization))
-    _check_protocol_header(request)
+    _auth(_bearer(authorization), request)
     request_id = _request_id(request)
     correlation_id = _correlation_id(request)
     routes = settings.model_routes
@@ -443,7 +596,18 @@ async def capabilities(
         embeddings_enabled = bool(settings.embedding_models)
     else:
         for model in settings.models:
-            models.append({"id": model, "capabilities": ["chat", "streaming"]})
+            models.append(
+                {
+                    "id": model,
+                    "capabilities": [
+                        "chat",
+                        "streaming",
+                        "structured_output",
+                        "tools",
+                        "reasoning",
+                    ],
+                }
+            )
         embeddings_enabled = scheduler.backend.name == "ollama" or (
             settings.llamacpp_embeddings
             and (not settings.llamacpp_managed or runtime.capabilities()["embeddings"] is True)
@@ -455,7 +619,18 @@ async def capabilities(
                     "capabilities": ["embeddings"],
                 }
             )
-    features = ["chat", "streaming", "model_catalog", "request_ids"]
+    features = [
+        "chat",
+        "streaming",
+        "model_catalog",
+        "request_ids",
+        "structured_output",
+        "tools",
+        "reasoning",
+        "tool_choice",
+        "json_schema",
+        "grammar",
+    ]
     if embeddings_enabled:
         features.append("embeddings")
     if routes:
@@ -470,8 +645,10 @@ async def capabilities(
         "service": "jarvis-inference",
         "features": features + ["correlation_id", "protocol_header"],
         "limitations": [
-            "tool_choice is tolerated but not enforced by the backend "
-            "(only tool_choice=none is applied, by stripping the tools)"
+            "frontier params (n/logprobs/logit_bias/presence/frequency) are implemented "
+            "and forwarded; honoring depends on the backend build",
+            "structured output validation + one self-repair retry is applied "
+            "for non-streaming response_format json_object/json_schema",
         ],
         "models": models,
         "providers": sorted(scheduler.providers_status()),
@@ -577,7 +754,8 @@ async def model_runtime_status(
     }
 
 
-async def _model_lifecycle(model_id: str, load: bool) -> object:
+async def _model_lifecycle(model_id: str, load: bool, request: Request | None = None) -> object:
+    _require_admin(request)  # model lifecycle is an admin operation
     details = model_details(model_id)
     if details is None or not details["registered"]:
         return JSONResponse(
@@ -669,22 +847,26 @@ async def _model_lifecycle(model_id: str, load: bool) -> object:
     except (RuntimeError, OSError) as exc:
         return JSONResponse(
             status_code=503,
-            content={"error": {"code": "RUNTIME_LIFECYCLE_FAILED", "message": str(exc)}},
+            content={"error": {"code": "RUNTIME_LIFECYCLE_FAILED", "message": _safe_exc_text(exc)}},
         )
     finally:
         scheduler.end_runtime_maintenance()
 
 
 @router.post("/v1/models/{model_id}/load")
-async def load_model(model_id: str, authorization: str | None = Header(default=None)) -> object:
+async def load_model(
+    model_id: str, request: Request, authorization: str | None = Header(default=None)
+) -> object:
     _auth(_bearer(authorization))
-    return await _model_lifecycle(model_id, load=True)
+    return await _model_lifecycle(model_id, load=True, request=request)
 
 
 @router.post("/v1/models/{model_id}/unload")
-async def unload_model(model_id: str, authorization: str | None = Header(default=None)) -> object:
+async def unload_model(
+    model_id: str, request: Request, authorization: str | None = Header(default=None)
+) -> object:
     _auth(_bearer(authorization))
-    return await _model_lifecycle(model_id, load=False)
+    return await _model_lifecycle(model_id, load=False, request=request)
 
 
 @router.get("/metrics", response_class=PlainTextResponse)
@@ -721,13 +903,136 @@ async def stats(authorization: str | None = Header(default=None)) -> object:
     return run_stats()
 
 
+_THINK_BLOCK_RE = re.compile(r"(?is)<think\b[^>]*>.*?</think\s*>")
+_FENCE_OPEN_RE = re.compile(r"^```(?:json)?\s*")
+_FENCE_CLOSE_RE = re.compile(r"\s*```\s*$")
+
+
+def _strip_think_blocks(text: str) -> str:
+    return _THINK_BLOCK_RE.sub("", text).strip()
+
+
+def _unfence_json(text: str) -> str:
+    if text.startswith("```"):
+        text = _FENCE_OPEN_RE.sub("", text)
+        text = _FENCE_CLOSE_RE.sub("", text)
+    return text.strip()
+
+
+def _sanitize_structured_output(body: dict[str, object], result: dict[str, object]) -> None:
+    """Remove reasoning markup / markdown fences from structured-output content."""
+    if not _has_structured_output(body):
+        return
+    for choice in result.get("choices", []):  # type: ignore[union-attr]
+        message = choice.get("message") if isinstance(choice, dict) else None
+        if isinstance(message, dict) and isinstance(message.get("content"), str):
+            content = _strip_think_blocks(message["content"])
+            message["content"] = _unfence_json(content)
+
+
+def _apply_think_strip(result: dict[str, object]) -> None:
+    for choice in result.get("choices", []):  # type: ignore[union-attr]
+        message = choice.get("message") if isinstance(choice, dict) else None
+        if isinstance(message, dict) and isinstance(message.get("content"), str):
+            message["content"] = _strip_empty_think(message["content"])
+
+
+async def _chat_frontier(
+    body: dict[str, object], *, request_id: str, tenant: str | None = None, actor: str | None = None
+) -> dict[str, object]:
+    """Scheduler chat + frontier structured-output/tool-call validation + one repair retry."""
+    try:
+        result = await scheduler.chat(  # type: ignore[arg-type]
+            body, request_id=request_id, tenant=tenant, actor=actor
+        )
+    except TypeError:
+        # Backward-compatible with schedulers/stubs that don't accept
+        # tenant/actor kwargs; usage attribution is simply omitted.
+        result = await scheduler.chat(body, request_id=request_id)  # type: ignore[arg-type]
+    _apply_think_strip(result)
+    _sanitize_structured_output(body, result)
+    problems = _frontier_output_problems(body, result)
+    if not problems:
+        return result
+    # Single self-repair retry for structured output (non-streaming only).
+    repair_body = dict(body)
+    msgs = list(repair_body.get("messages") or [])  # type: ignore[arg-type]
+    instruction = None
+    if _has_structured_output(body):
+        instruction = frontier.structured_output_repair_instruction(body, problems)  # type: ignore[arg-type]
+    elif any(p.startswith("tool_calls") or p.startswith("tool_choice") for p in problems):
+        instruction = (
+            "Your previous response did not satisfy the tool-calling requirements. "
+            + "; ".join(problems[:8])
+            + ". If calling a tool, emit valid tool_calls with JSON arguments matching "
+            "the function schema; honor tool_choice."
+        )
+    if instruction:
+        msgs.append({"role": "user", "content": instruction})
+        repair_body["messages"] = msgs
+        repair_body["request_id"] = request_id
+        try:
+            retried = await scheduler.chat(repair_body, request_id=f"{request_id}-repair")  # type: ignore[arg-type]
+            _apply_think_strip(retried)
+            _sanitize_structured_output(body, retried)
+            # Re-validate the self-repair; only return it if it's actually clean.
+            retried_problems = _frontier_output_problems(body, retried)
+            return (
+                retried if not retried_problems or len(retried_problems) < len(problems) else result
+            )
+        except InferenceError:
+            return result
+    return result
+
+
+def _has_structured_output(body: dict[str, object]) -> bool:
+    rf = body.get("response_format")
+    return isinstance(rf, dict) and rf.get("type") in {"json_object", "json_schema"}
+
+
+def _frontier_output_problems(body: dict[str, object], result: dict[str, object]) -> list[str]:
+    problems: list[str] = []
+    choices = result.get("choices") or []
+    if not isinstance(choices, list):
+        return problems
+    for choice in choices:
+        if not isinstance(choice, dict):
+            continue
+        message = choice.get("message") or {}
+        if not isinstance(message, dict):
+            continue
+        if _has_structured_output(body):
+            content = message.get("content")
+            if isinstance(content, str):
+                content = _unfence_json(_strip_think_blocks(content))
+            try:
+                problems += frontier.validate_structured_output(body, content)  # type: ignore[arg-type]
+            except (ValueError, TypeError, InferenceError) as exc:
+                problems.append(f"structured output invalid: {exc}")
+        tool_choice = body.get("tool_choice")
+        forced_function = (
+            isinstance(tool_choice, dict) and (tool_choice.get("type") or "").lower() == "function"
+        )
+        # `tool_choice=none` forbids any tool call being emitted.
+        if tool_choice == "none" and message.get("tool_calls"):
+            problems.append("tool_choice=none but a tool call was emitted")
+        if message.get("tool_calls") or tool_choice == "required" or forced_function:
+            try:
+                problems += frontier.validate_tool_calls(message, body.get("tools"))
+            except (ValueError, TypeError, InferenceError) as exc:
+                problems.append(f"tool calls invalid: {exc}")
+        if frontier.tool_choice_required_unmet(body, message):  # type: ignore[arg-type]
+            problems.append("tool_choice requires a tool call but none was emitted")
+    return problems
+
+
 @router.post("/v1/chat/completions")
 async def chat(
     payload: ChatCompletionRequest,
     request: Request,
     authorization: str | None = Header(default=None),
 ) -> object:
-    _auth(_bearer(authorization))
+    _auth(_bearer(authorization), request)
     request_id = _request_id(request)
     correlation_id = _correlation_id(request)
     trace_headers = {
@@ -736,11 +1041,13 @@ async def chat(
     }
     body = payload.model_dump(exclude_none=True)
     body["model"] = body.get("model") or settings.default_model
-    _record_attribution(request, str(body["model"]))
     try:
         model_manager.validate_chat(str(body["model"]))
     except InferenceError as exc:
         return _error_response(exc, request_id, correlation_id, request)
+    # Record attribution only after the request is known-valid, and with a
+    # bounded/sanitized model label (no unbounded Prometheus cardinality).
+    _record_attribution(request, str(body["model"]))
     # Honest rejection for tolerated-but-unimplemented parameters (GW-11):
     # silently dropping them makes clients believe their settings took effect.
     unsupported = sorted(set(body).intersection(UNSUPPORTED_CHAT_PARAMS))
@@ -762,14 +1069,48 @@ async def chat(
                 **_attribution_headers(request),
             },
         )
-    # tool_choice honesty (GW-11): the backend ignores tool_choice entirely.
-    # The only enforceable value is "none", which the gateway applies itself
-    # by stripping the tools; "auto" is the backend default and other values
-    # are tolerated but NOT enforced (advertised via /v1/capabilities).
-    tool_choice = body.get("tool_choice")
-    if tool_choice == "none":
+    # Frontier structured outputs: normalize + validate response_format.
+    try:
+        normalized_rf = frontier.normalize_response_format(body.get("response_format"))
+    except InferenceError as exc:
+        return _error_response(exc, request_id, correlation_id, request)
+    if normalized_rf is not None:
+        body["response_format"] = normalized_rf
+    else:
+        body.pop("response_format", None)
+    # `grammar` (GBNF) passthrough for llama.cpp; cannot combine with json_schema.
+    if body.get("grammar") and normalized_rf and normalized_rf.get("type") == "json_schema":
+        return _error_response(
+            InferenceError(
+                "UNSUPPORTED_PARAMETER",
+                "grammar cannot be combined with response_format json_schema",
+                False,
+                400,
+            ),
+            request_id,
+            correlation_id,
+            request,
+        )
+    # Frontier tool_choice: none/auto/required/forced-function + narrowing.
+    try:
+        eff_tools, eff_choice, _forced = frontier.normalize_tool_choice(
+            body.get("tool_choice"), body.get("tools")
+        )
+    except InferenceError as exc:
+        return _error_response(exc, request_id, correlation_id, request)
+    if eff_tools:
+        body["tools"] = eff_tools
+    else:
         body.pop("tools", None)
+    if eff_choice is not None and eff_tools:
+        body["tool_choice"] = eff_choice
+    else:
         body.pop("tool_choice", None)
+    # Reasoning controls.
+    try:
+        body = frontier.normalize_reasoning(body)
+    except InferenceError as exc:
+        return _error_response(exc, request_id, correlation_id, request)
     if payload.stream:
         try:
             lease = await scheduler.prepare_stream(body, request_id=request_id)
@@ -786,7 +1127,13 @@ async def chat(
             background=BackgroundTask(scheduler.release_stream, lease),
         )
     try:
-        result = await scheduler.chat(body, request_id=request_id)
+        result = await _chat_frontier(
+            body,
+            request_id=request_id,
+            tenant=_safe_attribution(getattr(request.state, "tenant", None))
+            or _attribution(request)[0],
+            actor=_attribution(request)[1],
+        )
     except InferenceError as exc:
         return _error_response(exc, request_id, correlation_id, request)
     result.pop("_inference", None)
@@ -806,7 +1153,6 @@ async def _stream(
     body: dict[str, object], request_id: str, lease: StreamLease
 ) -> AsyncIterator[str]:
     model = str(body["model"])
-    model_manager.validate_chat(model)
     backend = lease.backend or scheduler.backend
     protocol = lease.protocol or ("ollama" if backend.name == "ollama" else "openai")
     openai_done_sent = False

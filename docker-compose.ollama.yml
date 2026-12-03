@@ -8,7 +8,8 @@ services:
     init: true
     stop_grace_period: 30s
     ports:
-      - "11434:11434"
+      # Publish Ollama on loopback only; it has no built-in auth.
+      - "127.0.0.1:11434:11434"
     healthcheck:
       test: ["CMD-SHELL", "curl -f http://127.0.0.1:11434/api/tags || exit 1"]
       interval: 15s

@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from typing import Any
@@ -74,6 +75,7 @@ class StreamLease:
     protocol: str | None = None
     circuit: CircuitBreaker | None = None
     cache_key: str | None = None
+    lease_key: str = ""
 
     def cancel(self) -> None:
         """Cancel the task driving this stream, if it is still running."""
@@ -95,6 +97,18 @@ class ResolvedRoute:
     protocol: str = "ollama"
     fallback: tuple[str, ...] = ()
     route: ModelRoute | None = None
+    capabilities: tuple[str, ...] = ()
+
+    def supports_capability(self, capability: str) -> bool:
+        """Whether this resolved route advertises `capability`.
+
+        Provider routes use the configured capability set; legacy
+        single-provider routes are full-capability by construction.
+        """
+        if self.route is not None:
+            return self.route.supports(capability)
+        caps = self.capabilities
+        return capability in caps
 
 
 # Keys that do not belong to the rendered prompt. Kept in one place so the
@@ -113,6 +127,22 @@ _NON_PROMPT_KEYS = frozenset(
         "stop",
         "presence_penalty",
         "frequency_penalty",
+        "logit_bias",
+        "logprobs",
+        "top_logprobs",
+        "n",
+        "num_keep",
+        "parallel_tool_calls",
+        "reasoning_effort",
+        "enable_thinking",
+        "think",
+        "keep_alive",
+        "response_format",
+        "grammar",
+        "tool_choice",
+        "max_completion_tokens",
+        "min_p",
+        "repeat_penalty",
     }
 )
 # Below this fraction of the context window an exact tokenizer count cannot
@@ -120,25 +150,110 @@ _NON_PROMPT_KEYS = frozenset(
 TOKENIZER_ADMISSION_RATIO = 0.8
 
 
-def _context_limits(payload: dict[str, Any]) -> tuple[int, int]:
-    """Return the effective context window and the reserved output budget."""
-    requested_context = payload.get("num_ctx")
-    if requested_context is not None and int(requested_context) > settings.max_context_length:
+def _safe_exc_text(exc: BaseException) -> str:
+    """Never surface raw exception text to clients; redact secrets, keep short."""
+    try:
+        from jarvis_core import redact_text
+
+        return redact_text(str(exc))[:500]
+    except Exception:
+        return exc.__class__.__name__
+
+
+def _enforce_request_capabilities(route: ResolvedRoute, payload: dict[str, Any]) -> None:
+    """Reject requests using capabilities the resolved route doesn't support."""
+    if payload.get("tools"):
+        _require_capability(route, "tools", "tools")
+    rf = payload.get("response_format")
+    if isinstance(rf, dict) and rf.get("type") in {"json_object", "json_schema"}:
+        _require_capability(route, "structured_output", "response_format")
+    if _has_image_content(payload.get("messages")):
+        _require_capability(route, "vision", "image inputs")
+    if any(
+        payload.get(k) is not None
+        for k in ("think", "enable_thinking", "reasoning_effort", "reasoning")
+    ):
+        _require_capability(route, "reasoning", "reasoning controls")
+
+
+def _has_image_content(messages: Any) -> bool:
+    if not isinstance(messages, list):
+        return False
+    for msg in messages:
+        if not isinstance(msg, dict):
+            continue
+        content = msg.get("content")
+        if isinstance(content, list):
+            for part in content:
+                if isinstance(part, dict) and (
+                    part.get("type") in {"image", "image_url", "input_image"} or "image_url" in part
+                ):
+                    return True
+                if isinstance(part, dict) and str(part.get("type", "")).lower().startswith("image"):
+                    return True
+    return False
+
+
+def _require_capability(route: ResolvedRoute, capability: str, what: str) -> None:
+    if not route.supports_capability(capability):
         raise InferenceError(
-            "CONTEXT_LIMIT_EXCEEDED",
-            f"num_ctx cannot exceed the configured limit of {settings.max_context_length}",
+            "CAPABILITY_UNSUPPORTED",
+            f"Model '{route.model}' does not support {capability} ({what})",
             False,
             400,
         )
-    effective = (
-        int(requested_context) if requested_context is not None else settings.max_context_length
-    )
+
+
+def _as_int_limit(value: Any, name: str) -> int:
+    """Coerce a caller limit to a positive int, or raise a clean 400.
+
+    Never leak a raw ValueError/TypeError; reject non-integer, non-finite and
+    non-positive values instead of forwarding nonsense to admission.
+    """
+    if isinstance(value, bool) or value is None:
+        raise InferenceError("CONTEXT_LIMIT_EXCEEDED", f"{name} must be an integer", False, 400)
+    try:
+        if isinstance(value, float):
+            if value != int(value):
+                raise ValueError
+            number = int(value)
+        elif isinstance(value, int):
+            number = value
+        else:
+            number = int(str(value).strip())
+    except (ValueError, TypeError, OverflowError) as exc:
+        raise InferenceError(
+            "CONTEXT_LIMIT_EXCEEDED", f"{name} must be an integer, got {value!r}", False, 400
+        ) from exc
+    return number
+
+
+def _context_limits(payload: dict[str, Any]) -> tuple[int, int]:
+    """Return the effective context window and the reserved output budget."""
+    requested_context = payload.get("num_ctx")
+    if requested_context is not None:
+        num_ctx = _as_int_limit(requested_context, "num_ctx")
+        if num_ctx < 1:
+            raise InferenceError("CONTEXT_LIMIT_EXCEEDED", "num_ctx must be >= 1", False, 400)
+        if num_ctx > settings.max_context_length:
+            raise InferenceError(
+                "CONTEXT_LIMIT_EXCEEDED",
+                f"num_ctx cannot exceed the configured limit of {settings.max_context_length}",
+                False,
+                400,
+            )
+        effective = num_ctx
+    else:
+        effective = settings.max_context_length
     requested_output = payload.get("max_tokens")
     if requested_output is None:
         requested_output = payload.get("max_completion_tokens")
-    output_budget = (
-        int(requested_output) if requested_output is not None else settings.max_output_tokens
-    )
+    if requested_output is None:
+        output_budget = settings.max_output_tokens
+    else:
+        output_budget = _as_int_limit(requested_output, "max_tokens")
+        if output_budget < 1:
+            raise InferenceError("OUTPUT_LIMIT_EXCEEDED", "max_tokens must be >= 1", False, 400)
     if output_budget > settings.max_output_tokens:
         raise InferenceError(
             "OUTPUT_LIMIT_EXCEEDED",
@@ -156,21 +271,35 @@ def _prompt_payload(payload: dict[str, Any]) -> dict[str, Any]:
 def _compact_payload(
     payload: dict[str, Any], effective: int, output_budget: int
 ) -> dict[str, Any] | None:
-    """Return a suffix-only candidate that fits the heuristic budget, if one exists."""
+    """Return a suffix-only candidate that fits the heuristic budget, if one exists.
+
+    The newest (last) non-system message is ALWAYS preserved; compaction may
+    only drop the oldest turns. If the newest message alone cannot fit (with
+    system messages + output budget), no compaction is possible and ``None`` is
+    returned so the caller can reject rather than silently drop the user's ask.
+    """
     messages = payload.get("messages", [])
     if len(messages) <= 1:
         return None
     system = [msg for msg in messages if msg.get("role") == "system"]
     conversation = [msg for msg in messages if msg.get("role") != "system"]
-    running = sum(estimate_prompt_tokens([msg]) for msg in system)
-    newest_first: list[dict[str, Any]] = []
-    for msg in reversed(conversation):
+    if not conversation:
+        return None
+    base = sum(estimate_prompt_tokens([msg]) for msg in system) + output_budget
+    # Newest message must always survive; compact only the oldest turns.
+    newest = conversation[-1]
+    newest_tokens = estimate_prompt_tokens([newest])
+    if base + newest_tokens > effective:
+        return None
+    running = newest_tokens
+    kept_newest_first: list[dict[str, Any]] = [newest]
+    for msg in reversed(conversation[:-1]):
         msg_tokens = estimate_prompt_tokens([msg])
-        if running + msg_tokens + output_budget > effective:
+        if base + running + msg_tokens > effective:
             break
-        newest_first.append(msg)
+        kept_newest_first.append(msg)
         running += msg_tokens
-    compacted_messages = system + list(reversed(newest_first))
+    compacted_messages = system + list(reversed(kept_newest_first))
     if len(compacted_messages) >= len(messages):
         return None
     compacted = dict(payload)
@@ -179,6 +308,14 @@ def _compact_payload(
     if compacted_tokens + output_budget > effective:
         return None
     return compacted
+
+
+def _with_output_budget(payload: dict[str, Any], output_budget: int) -> dict[str, Any]:
+    """Sync max_tokens for the engine; accept `max_completion_tokens` alias."""
+    out = dict(payload)
+    out["max_tokens"] = output_budget
+    out.pop("max_completion_tokens", None)
+    return out
 
 
 def _check_context_window(
@@ -207,7 +344,7 @@ def _check_context_window(
     model_label = metric_model or str(payload.get("model") or settings.default_model)
     CONTEXT_USAGE.labels(model=model_label).observe((prompt_tokens + output_budget) / effective)
     if prompt_tokens + output_budget <= effective:
-        return payload
+        return _with_output_budget(payload, output_budget)
 
     if allow_compaction:
         compacted = _compact_payload(payload, effective, output_budget)
@@ -218,7 +355,7 @@ def _check_context_window(
             CONTEXT_USAGE.labels(model=model_label).observe(
                 (compacted_tokens + output_budget) / effective
             )
-            return compacted
+            return _with_output_budget(compacted, output_budget)
 
     count_label = (
         "tokenizer-counted prompt" if actual_prompt_tokens is not None else "estimated prompt"
@@ -285,7 +422,7 @@ async def _admit_context_window(
                 CONTEXT_USAGE.labels(model=metric_model or model).observe(
                     (verified + output_budget) / effective
                 )
-                return candidate
+                return _with_output_budget(candidate, output_budget)
     # A heuristic must not re-admit a prompt the engine's tokenizer rejected;
     # when no exact count is available, the heuristic is still the best signal.
     return _check_context_window(
@@ -295,6 +432,17 @@ async def _admit_context_window(
         allow_compaction=actual is None,
         metric_model=metric_model,
     )
+
+
+_LEGACY_CAPABILITIES = (
+    "chat",
+    "streaming",
+    "structured_output",
+    "tools",
+    "reasoning",
+    "vision",
+    "embeddings",
+)
 
 
 class Scheduler:
@@ -375,6 +523,7 @@ class Scheduler:
             backend=backend,
             circuit=self._circuit_for(provider),
             protocol=getattr(backend, "protocol", "ollama"),
+            capabilities=_LEGACY_CAPABILITIES,
         )
 
     def _resolve_model(self, model: str) -> ResolvedRoute:
@@ -434,6 +583,7 @@ class Scheduler:
             protocol=getattr(runtime.backend, "protocol", "openai"),
             fallback=route.fallback,
             route=route,
+            capabilities=tuple(route.capabilities),
         )
 
     def _new_request_id(self) -> str:
@@ -508,8 +658,17 @@ class Scheduler:
                 raise
         provider = route.provider if route is not None else self.backend.name
         QUEUE_WAIT.labels(model=model).observe(time.perf_counter() - enqueued)
-        self._active[request_id] = {
+        # Unique internal slot key: a caller-supplied `request_id` may collide
+        # across concurrent requests and must not overwrite an active entry or
+        # unbalance semaphore accounting. Echoed `request_id` stays separate.
+        slot_key = request_id
+        suffix = 0
+        while slot_key in self._active:
+            suffix += 1
+            slot_key = f"{request_id}#{suffix}"
+        self._active[slot_key] = {
             "request_id": request_id,
+            "slot_key": slot_key,
             "model": model,
             "backend": provider,
             "provider": provider,
@@ -543,6 +702,13 @@ class Scheduler:
 
     def _release_slot(self, request_id: str, model: str) -> None:
         entry = self._active.pop(request_id, None)
+        if entry is None:
+            # The slot key may be a disambiguated `request_id#n`; find one
+            # still-active entry for this request (GW-15 sweep uses raw key).
+            for key, value in list(self._active.items()):
+                if value.get("request_id") == request_id:
+                    entry = self._active.pop(key)
+                    break
         if entry is None:
             # The slot was already reclaimed by the stale sweeper (GW-15);
             # releasing again would double-count the semaphore.
@@ -604,15 +770,26 @@ class Scheduler:
             ACTIVE_REQUESTS.dec()
             STALE_REQUESTS.inc()
             swept.append(request_id)
-            lease = self._leases.pop(request_id, None)
+            lease_key = request_id
+            lease = self._leases.pop(lease_key, None)
+            if lease is None:
+                for key, value in list(self._leases.items()):
+                    if value.request_id == request_id or key == request_id:
+                        lease_key = key
+                        lease = self._leases.pop(key)
+                        break
             if lease is not None:
-                # The sweep already released the slot and model gauge. Marking
-                # the lease released prevents a late cleanup from decrementing
-                # another live request's gauge; cancelling the driving task
-                # also stops the abandoned backend generation.
+                # The sweep already released the slot. Marking the lease released
+                # prevents a late `release_stream` from releasing it twice, and
+                # cancelling the driving task stops the abandoned backend
+                # generation; cancelling also runs the request's own cleanup.
                 lease.released = True
                 lease.cancel()
-            if not any(other["model"] == model for other in self._active.values()):
+                # Balance this swept streaming request's `_activate_model`
+                # increment; its own `_deactivate_model` is suppressed by
+                # `lease.released`, and other same-model requests are untouched.
+                self._deactivate_model(model)
+            elif not any(other["model"] == model for other in self._active.values()):
                 self._model_active.pop(model, None)
                 ACTIVE_MODEL.labels(model=model).set(0)
         if self._active:
@@ -643,6 +820,9 @@ class Scheduler:
             "MODEL_TIMEOUT",
             "EMBEDDING_TIMEOUT",
             "INFERENCE_ERROR",
+            # A truncated/incomplete stream is a backend health signal, not a
+            # success: repeated incomplete streams must trip the circuit.
+            "STREAM_INCOMPLETE",
         }:
             circuit.failure()
             BACKEND_ERRORS.labels(backend=provider, code=exc.code).inc()
@@ -682,11 +862,20 @@ class Scheduler:
         data: dict[str, Any],
         request_id: str | None = None,
         provider: str | None = None,
+        tenant: str | None = None,
+        actor: str | None = None,
+        stream: bool = False,
+        status: str = "succeeded",
+        queue_seconds: float | None = None,
+        time_to_first_token_seconds: float | None = None,
+        wall_seconds: float | None = None,
     ) -> None:
         timing = data.get("_inference") or {}
         load = float(timing.get("load_seconds") or 0)
         generation = float(timing.get("generation_seconds") or 0)
-        queue = float(timing.get("queue_seconds") or 0)
+        queue = float(
+            queue_seconds if queue_seconds is not None else (timing.get("queue_seconds") or 0)
+        )
         if load:
             MODEL_LOAD.labels(model=model).observe(load)
         if generation:
@@ -696,10 +885,18 @@ class Scheduler:
         completion = int(usage.get("completion_tokens") or usage.get("output_tokens") or 0)
         total = int(usage.get("total_tokens") or (prompt + completion))
         cached = int(usage.get("cached_tokens") or usage.get("cached_input_tokens") or 0)
+        reasoning = int(
+            (usage.get("completion_tokens_details") or {}).get("reasoning_tokens")
+            or usage.get("reasoning_tokens")
+            or 0
+        )
         if completion and generation:
             TOKENS_PER_SECOND.labels(model=model).observe(completion / generation)
-        latency_ms = int((generation + load + queue) * 1000)
-        total_seconds = max(0.001, latency_ms / 1000.0)
+        # Prefer real wall-clock latency when available; fall back to a
+        # backend-timing estimate (generation + load + queue).
+        wall = wall_seconds if wall_seconds is not None else (generation + load + queue)
+        latency_ms = int(max(0.0, wall) * 1000)
+        total_seconds = max(0.001, wall)
         tps = (
             completion / total_seconds if completion else (total / total_seconds if total else None)
         )
@@ -710,15 +907,21 @@ class Scheduler:
                 "request_id": request_id or data.get("id") or "",
                 "model": model,
                 "provider": provider or "",
-                "status": "succeeded",
+                "status": status,
+                "stream": stream,
+                "tenant": tenant,
+                "actor": actor,
                 "prompt_tokens": prompt,
                 "completion_tokens": completion,
                 "total_tokens": total,
                 "cached_tokens": cached,
+                "reasoning_tokens": reasoning,
                 "latency_ms": latency_ms,
                 "queue_seconds": queue or None,
                 "load_seconds": load or None,
                 "generation_seconds": generation or None,
+                "wall_seconds": round(max(0.0, wall), 4),
+                "time_to_first_token_seconds": time_to_first_token_seconds,
                 "tokens_per_second": tps,
                 "total_tokens_per_second": total_tps,
                 "usage": usage,
@@ -733,12 +936,30 @@ class Scheduler:
         else:
             model_manager.validate(model)
         self._check_circuit(route.circuit, route.provider)
-        return await model_manager.ensure_available(
-            route.backend,
-            route.upstream_model,
-            public=model,
-            cache_key=route.cache_key,
-        )
+        try:
+            return await asyncio.wait_for(
+                model_manager.ensure_available(
+                    route.backend,
+                    route.upstream_model,
+                    public=model,
+                    cache_key=route.cache_key,
+                ),
+                timeout=settings.chat_timeout_seconds
+                if settings.chat_timeout_seconds < 30
+                else 30.0,
+            )
+        except TimeoutError as exc:
+            error = InferenceError("MODEL_TIMEOUT", "model preparation timed out", True, 504)
+            self._backend_failure(error, route)
+            route.circuit.abandon_trial()
+            raise error from exc
+        except InferenceError as exc:
+            self._backend_failure(exc, route)
+            # `_check_circuit` already started a half-open trial on this
+            # circuit; a non-backend failure here produces no verdict, so
+            # release the trial instead of leaving it armed (GW-15).
+            route.circuit.abandon_trial()
+            raise
 
     async def embeddings(
         self, model: str, inputs: list[str], request_id: str | None = None
@@ -791,16 +1012,17 @@ class Scheduler:
                 queued = False
                 try:
                     warm = await self._prepare(model, chat=False)
-                except InferenceError as exc:
-                    # ensure_available fails before the backend call; a
-                    # half-open trial started here never produced a verdict
-                    # (GW-15).
-                    self._backend_failure(exc, route)
+                except InferenceError:
+                    # `_prepare` records `_backend_failure` + releases the
+                    # half-open trial; nothing more to record here (GW-15).
                     raise
                 try:
                     admit_request()
                 except InferenceError:
+                    # `_prepare` started a half-open trial; rejecting admission
+                    # produces no verdict, so release the trial (GW-15).
                     RESOURCE_REJECTIONS.inc()
+                    route.circuit.abandon_trial()
                     raise
                 model_manager.activate(model, warm)
                 self._activate_model(model)
@@ -809,6 +1031,22 @@ class Scheduler:
                         route.backend.embeddings(route.upstream_model, inputs),
                         timeout=settings.embedding_timeout_seconds,
                     )
+                    try:
+                        record_run(
+                            {
+                                "run_id": request_id,
+                                "request_id": request_id,
+                                "model": model,
+                                "provider": route.provider,
+                                "status": "succeeded",
+                                "stream": False,
+                                "total_tokens": 0,
+                                "latency_ms": int((time.perf_counter() - started) * 1000),
+                                "kind": "embeddings",
+                            }
+                        )
+                    except Exception:
+                        pass
                     route.circuit.success()
                     self._record_circuit(route.circuit, route.provider)
                     self._record_loaded(route)
@@ -826,6 +1064,21 @@ class Scheduler:
                     PROVIDER_REQUESTS.labels(
                         provider=route.provider, model=model, status="error"
                     ).inc()
+                    try:
+                        record_run(
+                            {
+                                "run_id": request_id,
+                                "request_id": request_id,
+                                "model": model,
+                                "provider": route.provider,
+                                "status": "failed",
+                                "kind": "chat",
+                                "error": exc.code,
+                                "latency_ms": int((time.perf_counter() - started) * 1000),
+                            }
+                        )
+                    except Exception:
+                        pass
                     raise
                 except TimeoutError as exc:
                     error = InferenceError(
@@ -845,7 +1098,7 @@ class Scheduler:
                     route.circuit.abandon_trial()
                     raise
                 except Exception as exc:
-                    error = InferenceError("INFERENCE_ERROR", str(exc), True, 503)
+                    error = InferenceError("INFERENCE_ERROR", _safe_exc_text(exc), True, 503)
                     self._backend_failure(error, route)
                     REQUESTS.labels(model=model, status="error").inc()
                     PROVIDER_REQUESTS.labels(
@@ -871,10 +1124,17 @@ class Scheduler:
         else:
             model_manager.record_loaded(route.upstream_model, cache_key=route.cache_key)
 
-    async def chat(self, payload: dict[str, Any], request_id: str | None = None) -> dict[str, Any]:
+    async def chat(
+        self,
+        payload: dict[str, Any],
+        request_id: str | None = None,
+        tenant: str | None = None,
+        actor: str | None = None,
+    ) -> dict[str, Any]:
         model = str(payload.get("model") or settings.default_model)
         model_manager.validate_chat(model)
         route = self._resolve_model(model)
+        _enforce_request_capabilities(route, payload)
         payload = await _admit_context_window(
             payload,
             route.backend,
@@ -887,7 +1147,7 @@ class Scheduler:
         attempted = {route.model}
         while True:
             try:
-                return await self._chat_once(route, payload, request_id)
+                return await self._chat_once(route, payload, request_id, tenant=tenant, actor=actor)
             except InferenceError as exc:
                 fallback = self._fallback_route(route, attempted, exc)
                 if fallback is None:
@@ -941,6 +1201,8 @@ class Scheduler:
         route: ResolvedRoute,
         payload: dict[str, Any],
         request_id: str,
+        tenant: str | None = None,
+        actor: str | None = None,
     ) -> dict[str, Any]:
         model = route.model
         self._enqueue()
@@ -956,16 +1218,17 @@ class Scheduler:
                 queued = False
                 try:
                     warm = await self._prepare(model)
-                except InferenceError as exc:
-                    # ensure_available fails before the backend call; a
-                    # half-open trial started here never produced a verdict
-                    # (GW-15).
-                    self._backend_failure(exc, route)
+                except InferenceError:
+                    # `_prepare` records `_backend_failure` + releases the
+                    # half-open trial; nothing more to record here (GW-15).
                     raise
                 try:
                     admit_request()
                 except InferenceError:
+                    # `_prepare` started a half-open trial; rejecting admission
+                    # produces no verdict, so release the trial (GW-15).
                     RESOURCE_REJECTIONS.inc()
+                    route.circuit.abandon_trial()
                     raise
                 model_manager.activate(model, warm)
                 self._activate_model(model)
@@ -977,13 +1240,22 @@ class Scheduler:
                     route.circuit.success()
                     self._record_circuit(route.circuit, route.provider)
                     self._record_loaded(route)
-                    usage = result.get("usage", {})
-                    TOKENS.labels(model=model, kind="prompt").inc(usage.get("prompt_tokens", 0))
-                    TOKENS.labels(model=model, kind="completion").inc(
-                        usage.get("completion_tokens", 0)
-                    )
+                    usage = result.get("usage", {}) if isinstance(result.get("usage"), dict) else {}
+                    prompt_n = usage.get("prompt_tokens") or usage.get("input_tokens") or 0
+                    completion_n = usage.get("completion_tokens") or usage.get("output_tokens") or 0
+                    try:
+                        TOKENS.labels(model=model, kind="prompt").inc(int(prompt_n) or 0)
+                        TOKENS.labels(model=model, kind="completion").inc(int(completion_n) or 0)
+                    except (TypeError, ValueError):
+                        pass
                     self._record_inference_metrics(
-                        model, result, request_id=request_id, provider=route.provider
+                        model,
+                        result,
+                        request_id=request_id,
+                        provider=route.provider,
+                        tenant=tenant,
+                        actor=actor,
+                        wall_seconds=max(0.0, time.perf_counter() - started),
                     )
                     REQUESTS.labels(model=model, status="success").inc()
                     PROVIDER_REQUESTS.labels(
@@ -1021,7 +1293,7 @@ class Scheduler:
                     ).inc()
                     raise error from exc
                 except Exception as exc:
-                    error = InferenceError("INFERENCE_ERROR", str(exc), True, 503)
+                    error = InferenceError("INFERENCE_ERROR", _safe_exc_text(exc), True, 503)
                     self._backend_failure(error, route)
                     REQUESTS.labels(model=model, status="error").inc()
                     PROVIDER_REQUESTS.labels(
@@ -1048,6 +1320,7 @@ class Scheduler:
         model = str(payload.get("model") or settings.default_model)
         model_manager.validate_chat(model)
         route = self._resolve_model(model)
+        _require_capability(route, "streaming", "stream=true")
         payload = await _admit_context_window(
             payload,
             route.backend,
@@ -1070,14 +1343,26 @@ class Scheduler:
             try:
                 warm = await self._prepare(model)
             except InferenceError as exc:
-                # ensure_available fails before the backend call; a half-open
-                # trial started here never produced a verdict (GW-15).
-                self._backend_failure(exc, route)
-                raise
+                # `_prepare` records `_backend_failure` + releases the
+                # half-open trial; nothing more to record here (GW-15).
+                # Streaming fallback parity with non-streaming `chat`: replay a
+                # provably-safe failure on a capability-compatible fallback.
+                attempted = {route.model}
+                fallback = self._fallback_route(route, attempted, exc)
+                if fallback is None:
+                    raise
+                self._release_slot(request_id, model)
+                await self._acquire_slot(model, enqueued, request_id, fallback)
+                FALLBACKS.labels(model=route.model, fallback=fallback.model, reason=exc.code).inc()
+                route = fallback
+                warm = await self._prepare(fallback.model)
             try:
                 admit_request()
             except InferenceError:
+                # `_prepare` started a half-open trial; rejecting admission
+                # produces no verdict, so release the trial (GW-15).
                 RESOURCE_REJECTIONS.inc()
+                route.circuit.abandon_trial()
                 raise
             model_manager.activate(model, warm)
             self._activate_model(model)
@@ -1092,7 +1377,8 @@ class Scheduler:
                 circuit=route.circuit,
                 cache_key=route.cache_key,
             )
-            self._leases[request_id] = lease
+            lease.lease_key = f"{request_id}#{uuid.uuid4().hex}"
+            self._leases[lease.lease_key] = lease
             lease_created = True
             return lease
         except asyncio.CancelledError:
@@ -1112,7 +1398,7 @@ class Scheduler:
         if lease.released:
             return
         lease.released = True
-        self._leases.pop(lease.request_id, None)
+        self._leases.pop(lease.lease_key or lease.request_id, None)
         self._deactivate_model(lease.model)
         self._release_slot(lease.request_id, lease.model)
 
@@ -1214,6 +1500,34 @@ class Scheduler:
                 self._record_circuit(route.circuit, route.provider)
                 self._record_loaded(route)
                 REQUESTS.labels(model=model, status="success").inc()
+                try:
+                    record_run(
+                        {
+                            "run_id": lease.request_id,
+                            "request_id": lease.request_id,
+                            "model": model,
+                            "provider": route.provider,
+                            "status": "succeeded",
+                            "stream": True,
+                            "prompt_tokens": prompt,
+                            "completion_tokens": completion,
+                            "total_tokens": (prompt or 0) + (completion or 0),
+                            "latency_ms": int(
+                                (time.perf_counter() - (started or time.perf_counter())) * 1000
+                            ),
+                            "wall_seconds": round(
+                                time.perf_counter() - (started or time.perf_counter()), 4
+                            ),
+                            "time_to_first_token_seconds": (
+                                round(first_token - started, 4)
+                                if first_token is not None and started is not None
+                                else None
+                            ),
+                            "queue_seconds": None,
+                        }
+                    )
+                except Exception:
+                    pass
                 PROVIDER_REQUESTS.labels(
                     provider=route.provider, model=model, status="success"
                 ).inc()
@@ -1241,7 +1555,7 @@ class Scheduler:
                 PROVIDER_REQUESTS.labels(provider=route.provider, model=model, status="error").inc()
                 raise error from exc
             except Exception as exc:
-                error = InferenceError("INFERENCE_ERROR", str(exc), True, 503)
+                error = InferenceError("INFERENCE_ERROR", _safe_exc_text(exc), True, 503)
                 self._backend_failure(error, route)
                 REQUESTS.labels(model=model, status="error").inc()
                 PROVIDER_REQUESTS.labels(provider=route.provider, model=model, status="error").inc()
@@ -1325,6 +1639,18 @@ class Scheduler:
                     unhealthy_required.append(runtime.name)
                 else:
                     optional_unhealthy.append(runtime.name)
+            else:
+                # A readiness probe doubles as the half-open trial verdict: a
+                # passing probe confirms the provider backend and must close the
+                # trial instead of leaving it armed in half-open limbo.
+                try:
+                    runtime.circuit.allow()
+                    runtime.circuit.success()
+                    self._record_circuit(runtime.circuit, runtime.name)
+                except CircuitOpenError:
+                    # The trial is still in progress; keep treating the provider
+                    # as open until the trial reports a verdict.
+                    pass
 
         refreshed: dict[str, bool] = {}
         available_by_provider: dict[str, set[str]] = {}
@@ -1461,6 +1787,14 @@ class Scheduler:
             self._check_circuit()
         except InferenceError:
             return {"ready": False, "reason": "circuit_open"}
+        # A readiness probe doubles as the half-open trial verdict: once the
+        # backend health check passes, the trial is confirmed and the circuit
+        # must close. Without this success verdict a passing probe leaves the
+        # breaker wedged in half-open limbo (every later probe would re-arm a
+        # trial that never resolves) and the gateway stays unready forever.
+        circuit = self.circuit
+        circuit.success()
+        self._record_circuit(circuit, self.backend.name)
         return {"ready": True, "missing_models": []}
 
     async def close(self) -> None:

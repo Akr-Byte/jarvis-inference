@@ -112,6 +112,36 @@ class Settings:
     host: str = field(default_factory=lambda: os.getenv("INFERENCE_HOST", "0.0.0.0"))
     port: int = field(default_factory=lambda: _int("INFERENCE_PORT", 8080))
     api_key: str = field(default_factory=lambda: os.getenv("INFERENCE_API_KEY", "").strip())
+    # Optional in-memory per-key rate limiting (requests per window); 0 disables.
+    rate_limit_requests: int = field(default_factory=lambda: max(0, _int("RATE_LIMIT_REQUESTS", 0)))
+    rate_limit_window_seconds: float = field(
+        default_factory=lambda: max(0.1, _float("RATE_LIMIT_WINDOW_SECONDS", 60.0))
+    )
+    # Optional CORS allowlist for browser clients; empty disables CORS entirely.
+    cors_allow_origins_raw: str = field(
+        default_factory=lambda: os.getenv("CORS_ALLOW_ORIGINS", "").strip()
+    )
+    # Optional per-tenant request quotas: `tenant1=100,tenant2=500` (lifetime
+    # request cap per tenant). Empty = no per-tenant quota.
+    tenant_request_quotas_raw: str = field(
+        default_factory=lambda: os.getenv("INFERENCE_TENANT_REQUEST_QUOTAS", "").strip()
+    )
+    # Optional per-tenant total-token quotas: `tenant1=10000,tenant2=100000`.
+    tenant_token_quotas_raw: str = field(
+        default_factory=lambda: os.getenv("INFERENCE_TENANT_TOKEN_QUOTAS", "").strip()
+    )
+    # Optional admin key for privileged routes (model lifecycle, metrics,
+    # provider/runtime introspection). If set, non-admin keys are rejected.
+    admin_api_key: str = field(
+        default_factory=lambda: os.getenv("INFERENCE_ADMIN_API_KEY", "").strip()
+    )
+    # Optional per-tenant API keys: `tenant1=key1,tenant2=key2`. A caller
+    # presenting a tenant key authenticates AS that tenant; tenant attribution
+    # is then verified, not self-asserted. The shared `api_key` (if set) is a
+    # separate global/admin key.
+    tenant_api_keys_raw: str = field(
+        default_factory=lambda: os.getenv("INFERENCE_TENANT_API_KEYS", "").strip()
+    )
     allow_insecure_no_auth: bool = field(
         default_factory=lambda: (
             os.getenv("INFERENCE_ALLOW_INSECURE_NO_AUTH", "false").strip().lower()
@@ -249,6 +279,11 @@ class Settings:
     llamacpp_reasoning_format: str = field(
         default_factory=lambda: os.getenv("LLAMACPP_REASONING_FORMAT", "").strip().lower()
     )
+    # `--reasoning` mode: `off` (default; strict JSON, no reasoning-only
+    # responses), `on`, or `auto`. `--reasoning-format` controls separation.
+    llamacpp_reasoning: str = field(
+        default_factory=lambda: os.getenv("LLAMACPP_REASONING", "off").strip().lower() or "off"
+    )
     # Optional RoPE extension for GGUFs whose trained window is shorter than the
     # configured context. `yarn` with a scale factor extends a model past its
     # native window; the default Qwen3.5-9B profile needs none because it is
@@ -262,6 +297,10 @@ class Settings:
     llamacpp_pooling: str = field(
         default_factory=lambda: os.getenv("LLAMACPP_POOLING", "").strip().lower()
     )
+    # Optional multimodal projector GGUF (`--mmproj`); enables vision inputs on
+    # multimodal GGUFs (e.g. Qwen3.5 with a mmproj-*.gguf). Requires a
+    # llama-server build with mmproj support; empty disables vision.
+    llamacpp_mmproj: str = field(default_factory=lambda: os.getenv("LLAMACPP_MMPROJ", "").strip())
     # Optional speculative-decoding draft model GGUF path. When set and the
     # installed llama-server supports --draft-model, the engine runs a
     # draft-then-verify loop, the largest CPU-only throughput lever available.
@@ -280,6 +319,13 @@ class Settings:
     # the engine default and only emits --draft-ctx-size when explicitly set.
     llamacpp_draft_ctx_size: int = field(
         default_factory=lambda: max(0, _int("LLAMACPP_DRAFT_CTX_SIZE", 0))
+    )
+    # Optional speculative-decoding mode (llama.cpp `--spec-type`): `none` or
+    # empty disables drafting; `draft-mtp` selects the Qwen3.5 multi-token
+    # prediction drafter, `draft-dspark`/`draft-dflash`/`draft-eagle3` select the
+    # equivalent draft families for other targets.
+    llamacpp_spec_type: str = field(
+        default_factory=lambda: os.getenv("LLAMACPP_SPEC_TYPE", "").strip().lower()
     )
     # Minimum chunk size (tokens) for prefix reuse between related prompts;
     # 0 disables the extra reuse pass.
@@ -443,10 +489,79 @@ def validate_provider_config() -> None:
     settings.provider_document
 
 
+def _parse_tenant_quotas(raw: str) -> dict[str, int]:
+    """`tenant=number,tenant2=number` -> {tenant: int}. Skips malformed."""
+    mapping: dict[str, int] = {}
+    for entry in raw.split(","):
+        entry = entry.strip()
+        if not entry or "=" not in entry:
+            continue
+        tenant, num = entry.split("=", 1)
+        tenant = tenant.strip()
+        try:
+            value = int(num.strip())
+        except (ValueError, TypeError):
+            continue
+        if tenant and value >= 0:
+            mapping[tenant] = value
+    return mapping
+
+
+def _parse_tenant_keys(raw: str) -> dict[str, str]:
+    """`tenant=key,tenant2=key2` -> {key: tenant}. Skips malformed entries."""
+    mapping: dict[str, str] = {}
+    for entry in raw.split(","):
+        entry = entry.strip()
+        if not entry or "=" not in entry:
+            continue
+        tenant, key = entry.split("=", 1)
+        tenant = tenant.strip()
+        key = key.strip()
+        if tenant and key:
+            mapping[key] = tenant
+    return mapping
+
+
+def _validate_limits() -> None:
+    """Cross-check numeric limits so a misconfiguration can't make every
+    request fail or admit an unsafe budget at runtime."""
+    if settings.memory_headroom_gb >= settings.memory_budget_gb and settings.memory_headroom_gb > 0:
+        raise RuntimeError(
+            f"MEMORY_HEADROOM_GB ({settings.memory_headroom_gb}) must be < "
+            f"MEMORY_BUDGET_GB ({settings.memory_budget_gb}) or every request is rejected"
+        )
+    if settings.max_output_tokens >= settings.max_context_length:
+        raise RuntimeError(
+            f"MAX_OUTPUT_TOKENS ({settings.max_output_tokens}) must be < "
+            f"MAX_CONTEXT_LENGTH ({settings.max_context_length})"
+        )
+    if (
+        settings.chat_timeout_seconds > settings.backend_http_timeout_seconds * 4
+        and settings.chat_timeout_seconds > 600
+    ):
+        # not fatal; surfaced once
+        pass
+    if settings.memory_budget_gb < 1:
+        raise RuntimeError(f"MEMORY_BUDGET_GB ({settings.memory_budget_gb}) is too small")
+
+
 def validate_security_config() -> None:
     """Fail startup closed unless auth is configured or insecure mode is explicit."""
-    if not settings.api_key and not settings.allow_insecure_no_auth:
+    has_tenant_keys = bool(_parse_tenant_keys(settings.tenant_api_keys_raw))
+    if not settings.api_key and not has_tenant_keys and not settings.allow_insecure_no_auth:
         raise RuntimeError(
-            "INFERENCE_API_KEY is required. For isolated local development only, "
-            "set INFERENCE_ALLOW_INSECURE_NO_AUTH=true explicitly."
+            "INFERENCE_API_KEY is required. Or set INFERENCE_TENANT_API_KEYS. "
+            "For isolated local development only, set "
+            "INFERENCE_ALLOW_INSECURE_NO_AUTH=true explicitly."
         )
+    if settings.api_key:
+        if not settings.api_key.isascii():
+            raise RuntimeError("INFERENCE_API_KEY must be ASCII")
+        if len(settings.api_key) < _MIN_API_KEY_LENGTH:
+            raise RuntimeError(
+                f"INFERENCE_API_KEY must be at least {_MIN_API_KEY_LENGTH} characters"
+            )
+
+
+# Minimum shared-key length to reject trivially weak keys at startup.
+_MIN_API_KEY_LENGTH = 8

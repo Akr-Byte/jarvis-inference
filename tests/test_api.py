@@ -361,23 +361,37 @@ def test_stream_backend_error_is_emitted_as_sse_event(monkeypatch) -> None:
     assert "data: [DONE]" in response.text
 
 
-def test_unsupported_parameters_are_rejected() -> None:
-    """GW-11: tolerated-but-unimplemented params must 400, not silently drop."""
+def test_frontier_parameters_are_not_rejected_as_unsupported(monkeypatch) -> None:
+    """n/logprobs/logit_bias/presence/frequency are implemented + forwarded."""
+
+    async def fake_chat(body, request_id=None):  # noqa: ANN001
+        return {
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {"role": "assistant", "content": "ok"},
+                    "finish_reason": "stop",
+                }
+            ],
+            "usage": {},
+        }
+
+    monkeypatch.setattr("inference.api.scheduler.chat", fake_chat)
     response = TestClient(app).post(
         "/v1/chat/completions",
         json={
             "model": "qwen3:1.7b",
             "messages": [{"role": "user", "content": "hi"}],
             "logprobs": True,
-            "n": 2,
+            "n": 1,
+            "logit_bias": {"1": 1.0},
+            "presence_penalty": 0.5,
+            "frequency_penalty": 0.5,
         },
     )
 
-    assert response.status_code == 400
-    error = response.json()["error"]
-    assert error["code"] == "UNSUPPORTED_PARAMETER"
-    assert "logprobs" in error["message"]
-    assert "n" in error["message"]
+    assert response.status_code == 200
+    assert response.json()["choices"][0]["message"]["content"] == "ok"
 
 
 def _prepare_stream_stub(monkeypatch, events: list[str]) -> StreamLease:

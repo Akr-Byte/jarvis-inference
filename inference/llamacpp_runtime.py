@@ -42,11 +42,14 @@ OPTIONAL_FLAGS = {
     "--parallel": "parallel_slots",
     "--pooling": "pooling",
     "--reasoning-format": "reasoning_format",
+    "--reasoning": "reasoning",
     "--rope-scaling": "rope_scaling",
     "--rope-scale": "rope_scale",
     "--spec-draft-model": "spec_draft_model",
     "--spec-draft-n-max": "spec_draft_n_max",
     "--spec-draft-n-min": "spec_draft_n_min",
+    "--spec-type": "spec_type",
+    "--mmproj": "mmproj",
     "--threads-batch": "batch_threads",
     "--embedding": "embeddings",
 }
@@ -99,7 +102,9 @@ def estimate_runtime_memory(
         context_tokens,
         parallel_sequences,
         settings.llamacpp_cache_type_k or "f16",
-        settings.llamacpp_cache_type_v or settings.llamacpp_cache_type_k or "f16",
+        # V cache defaults to f16 in llama.cpp; `--cache-type-v` is only emitted
+        # when set, so don't underestimate V memory by reusing cache-type-k.
+        settings.llamacpp_cache_type_v or "f16",
     )
     if not kv.complete or kv.bytes_total is None:
         raise ValueError(f"cannot safely estimate {architecture} KV/recurrent memory: {kv.reason}")
@@ -137,6 +142,40 @@ def estimate_runtime_memory(
         False,
         incomplete_notes,
     )
+
+
+_SECRET_ENV_TOKENS = (
+    "API_KEY",
+    "APIKEY",
+    "SECRET",
+    "TOKEN",
+    "PASSWORD",
+    "PASSWD",
+    "PRIVATE_KEY",
+    "CREDENTIAL",
+    "KEY",
+    "AUTH",
+    "COOKIE",
+)
+
+
+def _scrubbed_child_env() -> dict[str, str]:
+    """Copy environment without gateway/provider secrets for the engine child."""
+    scrubbed = {k: v for k, v in os.environ.items() if not _is_secret_env_key(k)}
+    # engine has no inbound auth here; ensure it doesn't inherit gateway keys
+    for key in (
+        "INFERENCE_API_KEY",
+        "INFERENCE_ADMIN_API_KEY",
+        "INFERENCE_TENANT_API_KEYS",
+        "OPENAI_API_KEY",
+    ):
+        scrubbed.pop(key, None)
+    return scrubbed
+
+
+def _is_secret_env_key(name: str) -> bool:
+    upper = name.upper()
+    return any(tok in upper for tok in _SECRET_ENV_TOKENS)
 
 
 class LlamaCppRuntime:
@@ -296,6 +335,11 @@ class LlamaCppRuntime:
         valued: list[tuple[str, str | None, str]] = [
             ("--alias", self.active_model_id or settings.llamacpp_alias or None, "alias"),
             (
+                "--mmproj",
+                settings.llamacpp_mmproj or None,
+                "mmproj",
+            ),
+            (
                 "--cache-ram",
                 # llama.cpp documents this flag in MiB. Pass 0 explicitly so
                 # the engine does not fall back to its 8192 MiB default.
@@ -321,6 +365,7 @@ class LlamaCppRuntime:
             ),
             ("--parallel", str(settings.llamacpp_parallel), "parallel_slots"),
             ("--reasoning-format", reasoning_format or None, "reasoning_format"),
+            ("--reasoning", settings.llamacpp_reasoning or None, "reasoning"),
             ("--rope-scaling", rope_scaling or None, "rope_scaling"),
             ("--rope-scale", f"{rope_scale:g}" if rope_scale else None, "rope_scale"),
             ("--pooling", pooling or None, "pooling"),
@@ -366,6 +411,14 @@ class LlamaCppRuntime:
                 "--draft-ctx-size", "draft_ctx_size"
             ):
                 cmd.extend(("--draft-ctx-size", str(settings.llamacpp_draft_ctx_size)))
+        spec_type = settings.llamacpp_spec_type or None
+        if spec_type and self._flag_supported("--spec-type", "spec_type"):
+            cmd.extend(("--spec-type", spec_type))
+        # Forward operator-supplied engine flags in managed mode (word-split,
+        # matching the external container entrypoint); never shell-executed.
+        extra_args = os.getenv("LLAMA_EXTRA_ARGS", "").strip()
+        if extra_args:
+            cmd.extend(extra_args.split())
         return cmd
 
     def _flag_supported(self, flag: str, capability: str) -> bool:
@@ -544,6 +597,10 @@ class LlamaCppRuntime:
                     rotated.unlink(missing_ok=True)
                     log_path.replace(rotated)
                 self._log = log_path.open("ab", buffering=0)
+                try:
+                    os.chmod(log_path, 0o600)  # log may contain sensitive output; restrict access
+                except OSError:
+                    pass
                 self._log_path = log_path
                 self._log.seek(0, 2)
                 self._log_size = self._log.tell()
@@ -552,6 +609,7 @@ class LlamaCppRuntime:
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.STDOUT,
                     start_new_session=True,
+                    env=_scrubbed_child_env(),  # don't leak gateway/provider secrets to the engine
                 )
                 self.last_return_code = None
                 self._attach_log_capture()
@@ -601,6 +659,10 @@ class LlamaCppRuntime:
                 rotated.unlink(missing_ok=True)
                 self._log_path.replace(rotated)
                 self._log = self._log_path.open("wb", buffering=0)
+                try:
+                    os.chmod(self._log_path, 0o600)
+                except OSError:
+                    pass
                 self._log_size = 0
             self._log.write(chunk)
             self._log_size += len(chunk)

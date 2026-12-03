@@ -10,6 +10,25 @@ from inference.config import settings
 from inference.errors import InferenceError
 
 
+async def _response_text(response: httpx.Response) -> str:
+    """Read an error body safely; streaming responses may not be read yet."""
+    try:
+        await response.aread()
+    except Exception:
+        pass
+    try:
+        return response.text
+    except Exception:
+        return ""
+
+
+def _safe_exc(exc: BaseException) -> str:
+    try:
+        return str(exc)[:500]
+    except Exception:
+        return exc.__class__.__name__
+
+
 class LlamaCppBackend:
     name = "llama.cpp"
     protocol = "openai"
@@ -50,7 +69,21 @@ class LlamaCppBackend:
         )
 
     def _safe_text(self, text: str) -> str:
-        return redact_secrets(text[:500], [self._api_key])
+        return redact_secrets(text, [self._api_key])[:500]  # redact before truncating
+
+    @staticmethod
+    def _engine_chat_body(payload: dict[str, Any]) -> dict[str, Any]:
+        body = dict(payload)
+        body.pop("num_ctx", None)  # Runtime context is configured at process launch.
+        # llama.cpp's OpenAI-compatible server samples a single completion per
+        # request (its `n` parameter is capped at 1); clamp larger values instead
+        # of forwarding a parameter the engine would reject mid-generation.
+        requested_n = body.get("n")
+        if isinstance(requested_n, bool):
+            body.pop("n", None)
+        elif isinstance(requested_n, int) and requested_n > 1:
+            body["n"] = 1
+        return body
 
     @property
     def base_url(self) -> str:
@@ -120,14 +153,14 @@ class LlamaCppBackend:
             raise InferenceError(
                 "BACKEND_NOT_CONFIGURED", "llama.cpp is not configured", False, 503
             )
+        if not inputs:
+            return []
         try:
             response = await self._client.post(
                 f"{self.base_url}/v1/embeddings",
                 json={"model": model, "input": inputs},
             )
             response.raise_for_status()
-            data = response.json()
-            return [list(map(float, item["embedding"])) for item in data.get("data", [])]
         except httpx.TimeoutException as exc:
             raise InferenceError(
                 "EMBEDDING_TIMEOUT", "Embedding request timed out", True, 504
@@ -136,21 +169,38 @@ class LlamaCppBackend:
             retryable = exc.response.status_code >= 500
             raise InferenceError(
                 "BACKEND_ERROR",
-                f"llama.cpp returned HTTP {exc.response.status_code}: {self._safe_text(exc.response.text)}",
+                f"llama.cpp returned HTTP {exc.response.status_code}: {self._safe_text(await _response_text(exc.response))}",
                 retryable,
                 503 if retryable else 400,
             ) from exc
+        except httpx.ConnectError as exc:
+            raise InferenceError(
+                "PROVIDER_UNAVAILABLE", str(exc), True, 503, safe_to_retry=True
+            ) from exc
         except httpx.HTTPError as exc:
-            raise InferenceError("BACKEND_UNAVAILABLE", str(exc), True, 503) from exc
+            raise InferenceError("BACKEND_UNAVAILABLE", _safe_exc(exc), True, 503) from exc
+        try:
+            data = response.json()
+            items = data.get("data", []) if isinstance(data, dict) else []
+            ordered = sorted(items, key=lambda item: item.get("index", 0))
+            vectors = [list(map(float, item["embedding"])) for item in ordered]
+        except (ValueError, TypeError, KeyError, AttributeError) as exc:
+            raise InferenceError(
+                "BACKEND_ERROR", f"malformed embeddings response: {exc}", False, 400
+            ) from exc
+        if len(vectors) != len(inputs) or any(not v for v in vectors):
+            raise InferenceError("BACKEND_ERROR", "embeddings count/content mismatch", False, 400)
+        return vectors
 
     async def chat(self, model: str, payload: dict[str, Any]) -> dict[str, Any]:
         if not self.base_url:
             raise InferenceError(
                 "BACKEND_NOT_CONFIGURED", "llama.cpp is not configured", False, 503
             )
-        body = dict(payload)
-        body.pop("num_ctx", None)  # Runtime context is configured at process launch.
+        body = self._engine_chat_body(payload)
         body["model"] = model
+        body["stream"] = False  # /chat (non-streaming) must never request SSE
+        body.pop("stream_options", None)
         try:
             response = await self._client.post(f"{self.base_url}/v1/chat/completions", json=body)
             response.raise_for_status()
@@ -173,8 +223,7 @@ class LlamaCppBackend:
             raise InferenceError(
                 "BACKEND_NOT_CONFIGURED", "llama.cpp is not configured", False, 503
             )
-        body = dict(payload)
-        body.pop("num_ctx", None)
+        body = self._engine_chat_body(payload)
         body["model"] = model
         body["stream"] = True
         stream_options = dict(body.get("stream_options") or {})
@@ -189,8 +238,9 @@ class LlamaCppBackend:
             ) as response:
                 response.raise_for_status()
                 async for line in response.aiter_lines():
-                    if line.startswith("data: "):
-                        yield line[6:]
+                    stripped = line.strip()
+                    if stripped.startswith("data:"):
+                        yield stripped[5:].strip()
         except httpx.TimeoutException as exc:
             raise InferenceError("MODEL_TIMEOUT", "Inference request timed out", True, 504) from exc
         except httpx.HTTPStatusError as exc:

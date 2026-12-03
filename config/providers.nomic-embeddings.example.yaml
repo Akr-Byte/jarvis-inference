@@ -35,6 +35,7 @@ models:
   qwen3.5-9b:
     provider: local
     upstream_model: qwen3.5-9b
+    capabilities: [chat, streaming, structured_output, tools, reasoning, vision]
 
   nomic-embed-text:
     provider: embed

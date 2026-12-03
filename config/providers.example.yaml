@@ -57,10 +57,13 @@ models:
   local-chat:
     provider: local
     upstream_model: qwen3.5-9b
+    # Capability enforcement is honored: declare what the upstream supports.
+    capabilities: [chat, streaming, structured_output, tools, reasoning, vision]
 
   remote-chat:
     provider: remote
     upstream_model: gpt-4o-mini
+    capabilities: [chat, streaming, structured_output, tools, reasoning, vision]
     # Safe pre-generation failures may replay on a chat-capable fallback.
     # Timeouts, ambiguous generation errors and streams never fall back.
     fallback: [local-chat]

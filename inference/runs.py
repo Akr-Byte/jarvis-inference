@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import json
 from collections import deque
 from datetime import UTC, datetime
+from pathlib import Path
 from threading import Lock
 from typing import Any
 
@@ -9,6 +11,13 @@ MAX_RUNS = 1000
 
 _runs: deque[dict[str, Any]] = deque(maxlen=MAX_RUNS)
 _lock = Lock()
+
+
+def _persist_path():
+    import os
+
+    raw = os.getenv("INFERENCE_RUNS_PERSIST", "").strip()
+    return Path(raw).expanduser() if raw else None
 
 
 def record_run(run: dict[str, Any]) -> dict[str, Any]:
@@ -19,13 +28,16 @@ def record_run(run: dict[str, Any]) -> dict[str, Any]:
         "model": run.get("model") or "unknown",
         "provider": run.get("provider") or "",
         "status": run.get("status") or "succeeded",
+        "kind": run.get("kind") or "chat",
         "stream": bool(run.get("stream", False)),
         "prompt_tokens": int(run.get("prompt_tokens") or 0),
         "completion_tokens": int(run.get("completion_tokens") or 0),
         "total_tokens": int(run.get("total_tokens") or 0),
         "cached_tokens": int(run.get("cached_tokens") or 0),
+        "reasoning_tokens": int(run.get("reasoning_tokens") or 0),
         "latency_ms": int(run.get("latency_ms") or 0),
         "queue_seconds": run.get("queue_seconds"),
+        "wall_seconds": run.get("wall_seconds"),
         "load_seconds": run.get("load_seconds"),
         "generation_seconds": run.get("generation_seconds"),
         "time_to_first_token_seconds": run.get("time_to_first_token_seconds"),
@@ -39,7 +51,31 @@ def record_run(run: dict[str, Any]) -> dict[str, Any]:
     }
     with _lock:
         _runs.appendleft(item)
+    store = _shared_run_store()
+    if store is not None:
+        try:
+            store.append_run(item)
+        except Exception:
+            pass
+    path = _persist_path()
+    if path is not None:
+        # Durable append-only JSONL; survives restarts; never break a request.
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with open(path, "a", encoding="utf-8") as fh:
+                fh.write(json.dumps(item, ensure_ascii=False) + "\n")
+        except OSError:
+            pass
     return item
+
+
+def _shared_run_store():
+    try:
+        from inference.shared_store import get_shared_store
+
+        return get_shared_store()
+    except Exception:
+        return None
 
 
 def list_runs(
@@ -47,6 +83,29 @@ def list_runs(
 ) -> list[dict[str, Any]]:
     with _lock:
         rows = list(_runs)
+    store = _shared_run_store()
+    if store is not None:
+        try:
+            shared_rows = store.list_runs(limit=MAX_RUNS, model=model, tenant=tenant)
+            rows = shared_rows + rows
+        except Exception:
+            pass
+    path = _persist_path()
+    if path is not None and path.is_file():
+        persisted: list[dict[str, Any]] = []
+        try:
+            with open(path, encoding="utf-8") as fh:
+                for line in fh:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        persisted.append(json.loads(line))
+                    except ValueError:
+                        continue
+        except OSError:
+            persisted = []
+        rows = persisted + rows
     if model:
         rows = [r for r in rows if r.get("model") == model]
     if tenant:
