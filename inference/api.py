@@ -301,6 +301,7 @@ def _auth(value: str | None, request: Request | None = None) -> str | None:
     tenant_keys = _tenant_keys()
     if request is not None:
         request.state.tenant = None
+        _check_protocol_header(request)
     if not settings.api_key and not tenant_keys:
         if settings.allow_insecure_no_auth:
             return None
