@@ -1312,10 +1312,20 @@ class Scheduler:
             queued = False
             try:
                 warm = await self._prepare(model)
-            except InferenceError:
+            except InferenceError as exc:
                 # `_prepare` records `_backend_failure` + releases the
                 # half-open trial; nothing more to record here (GW-15).
-                raise
+                # Streaming fallback parity with non-streaming `chat`: replay a
+                # provably-safe failure on a capability-compatible fallback.
+                attempted = {route.model}
+                fallback = self._fallback_route(route, attempted, exc)
+                if fallback is None:
+                    raise
+                self._release_slot(request_id, model)
+                await self._acquire_slot(model, enqueued, request_id, fallback)
+                FALLBACKS.labels(model=route.model, fallback=fallback.model, reason=exc.code).inc()
+                route = fallback
+                warm = await self._prepare(fallback.model)
             try:
                 admit_request()
             except InferenceError:
