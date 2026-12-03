@@ -1024,6 +1024,21 @@ class Scheduler:
                     PROVIDER_REQUESTS.labels(
                         provider=route.provider, model=model, status="error"
                     ).inc()
+                    try:
+                        record_run(
+                            {
+                                "run_id": request_id,
+                                "request_id": request_id,
+                                "model": model,
+                                "provider": route.provider,
+                                "status": "failed",
+                                "kind": "chat",
+                                "error": exc.code,
+                                "latency_ms": int((time.perf_counter() - started) * 1000),
+                            }
+                        )
+                    except Exception:
+                        pass
                     raise
                 except TimeoutError as exc:
                     error = InferenceError(
