@@ -1090,7 +1090,7 @@ async def chat(
             clamped = {}
             for k, v in body["logit_bias"].items():
                 try:
-                    v = max(-100, min(100, int(v)))
+                    v = max(-100, min(100, float(v)))
                     clamped[k] = v
                 except (ValueError, TypeError):
                     pass
@@ -1254,10 +1254,6 @@ async def _stream(
                 if message.get("thinking"):
                     delta["reasoning_content"] = message["thinking"]
                 accumulated_content.append(delta.get("content", ""))
-                if message.get("tool_calls"):
-                    delta["role"] = message["role"]
-                if message.get("thinking"):
-                    delta["reasoning_content"] = message["thinking"]
                 if message.get("tool_calls"):
                     # Ollama streams complete tool_calls objects; OpenAI-SDK
                     # stream parsers expect indexed deltas (GW-8).
@@ -1425,11 +1421,7 @@ async def _stream(
         # Only attempt repair when structured output was requested.
         problems = _frontier_output_problems(
             body,
-            {
-                "choices": [
-                    {"message": {"content": accumulated_content[-1] if accumulated_content else ""}}
-                ]
-            },
+            {"choices": [{"message": {"content": "".join(accumulated_content)}}]},
         )
         if problems and not include_usage:
             # Single self-retry for structured output (streaming).
