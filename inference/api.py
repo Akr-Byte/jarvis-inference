@@ -246,13 +246,11 @@ def _trace_headers(
     traceparent = _traceparent(request)
     if traceparent:
         headers[TRACE_PARENT_HEADER] = traceparent
-    # Security headers (GW-15)
-    headers["X-Content-Type-Options"] = "nosniff"
-    headers["X-Frame-Options"] = "DENY"
-    headers["Referrer-Policy"] = "no-referrer"
+    # Security headers (GW-15): X-Content-Type-Options / X-Frame-Options /
+    # Referrer-Policy are added by `SecurityHeadersMiddleware` in main.py;
+    # here we add `Cache-Control: no-store`. CSP / HSTS are set at the
+    # server/load-balancer level when behind a proxy.
     headers["Cache-Control"] = "no-store"
-    # CSP and HSTS are set at the server/load-balancer level when behind a proxy;
-    # the gateway adds these baseline directives for single-tenant deployments.
     return headers
 
 
@@ -1071,6 +1069,11 @@ async def chat(
     }
     body = payload.model_dump(exclude_none=True)
     body["model"] = body.get("model") or settings.default_model
+    # `developer` is an OpenAI alias for `system`; normalize to `system` so
+    # backends whose chat template only knows `system` accept it.
+    for _msg in body.get("messages") or []:
+        if isinstance(_msg, dict) and _msg.get("role") == "developer":
+            _msg["role"] = "system"
     # num_ctx is configured at process launch; silently clamp out-of-range values
     # rather than forwarding them to the backend (which would reject mid-generation).
     if body.get("num_ctx") is not None and body["num_ctx"] <= 0:
@@ -1090,7 +1093,7 @@ async def chat(
             clamped = {}
             for k, v in body["logit_bias"].items():
                 try:
-                    v = max(-100, min(100, int(v)))
+                    v = max(-100, min(100, float(v)))
                     clamped[k] = v
                 except (ValueError, TypeError):
                     pass
@@ -1206,9 +1209,176 @@ async def chat(
     return JSONResponse(content=result, headers=trace_headers)
 
 
+async def _stream_structured_buffered(
+    body: dict[str, object], request_id: str, lease: StreamLease
+) -> AsyncIterator[str]:
+    """Buffered streaming for structured output.
+
+    Inherent limitation of SSE streaming: once invalid partial chunks are
+    emitted they cannot be retracted. For structured-output requests we buffer
+    content, validate + one self-repair at the end, and only then emit a single
+    validated content chunk + [DONE]. Non-content streaming is preserved for
+    non-structured requests (`_stream`). This sacrifices token-by-token
+    streaming for structured output in exchange for never sending invalid
+    structured output to the client.
+    """
+    model = str(body["model"])
+    backend = lease.backend or scheduler.backend
+    protocol = lease.protocol or ("ollama" if backend.name == "ollama" else "openai")
+    think_filter = _EmptyThinkFilter()
+    stream_options = body.get("stream_options")
+    include_usage = bool(isinstance(stream_options, dict) and stream_options.get("include_usage"))
+    content_parts: list[str] = []
+    tool_calls: list[object] = []
+    finish_reason: str | None = None
+    usage: dict[str, object] | None = None
+    try:
+        stream = await scheduler.stream(body, request_id=request_id, lease=lease)
+        async for line in stream:
+            if protocol == "ollama":
+                data = getattr(line, "event", None)
+                if not isinstance(data, dict):
+                    try:
+                        data = backend.sse_data(line)
+                    except (json.JSONDecodeError, TypeError, ValueError):
+                        continue
+                message = data.get("message") or {}
+                if isinstance(message, dict):
+                    c = message.get("content")
+                    if isinstance(c, str):
+                        filtered = think_filter.feed(c)
+                        if filtered:
+                            content_parts.append(filtered)
+                    if message.get("tool_calls"):
+                        tool_calls = message["tool_calls"]
+                if data.get("done"):
+                    finish_reason = "tool_calls" if tool_calls else data.get("done_reason", "stop")
+                    if data.get("eval_count") is not None:
+                        usage = {
+                            "prompt_tokens": int(data.get("prompt_eval_count") or 0),
+                            "completion_tokens": int(data.get("eval_count") or 0),
+                            "total_tokens": int(data.get("prompt_eval_count") or 0)
+                            + int(data.get("eval_count") or 0),
+                        }
+            else:
+                stripped = line.strip()
+                if stripped == "[DONE]":
+                    break
+                event = getattr(line, "event", None)
+                if not isinstance(event, dict):
+                    try:
+                        event = json.loads(stripped)
+                    except (TypeError, ValueError):
+                        event = None
+                if isinstance(event, dict):
+                    for choice in event.get("choices") or []:
+                        if not isinstance(choice, dict):
+                            continue
+                        delta = choice.get("delta")
+                        if isinstance(delta, dict):
+                            c = delta.get("content")
+                            if isinstance(c, str):
+                                filtered = think_filter.feed(c)
+                                if filtered:
+                                    content_parts.append(filtered)
+                            if delta.get("tool_calls"):
+                                tool_calls = delta["tool_calls"]
+                        fr = choice.get("finish_reason")
+                        if fr:
+                            finish_reason = fr
+                    eu = event.get("usage")
+                    if isinstance(eu, dict) and eu:
+                        usage = eu
+    except InferenceError as exc:
+        error_event = {
+            "error": {
+                "code": exc.code,
+                "message": exc.message,
+                "retryable": exc.retryable,
+                "request_id": request_id,
+            }
+        }
+        yield f"data: {json.dumps(error_event)}\n\n"
+        yield "data: [DONE]\n\n"
+        return
+    # flush think filter tail
+    tail = think_filter.flush()
+    if tail:
+        content_parts.append(tail)
+    full_content = "".join(content_parts)
+    # Build a synthetic non-streaming result for validation/repair.
+    message: dict[str, object] = {"role": "assistant", "content": full_content}
+    if tool_calls:
+        message["tool_calls"] = tool_calls
+    result: dict[str, object] = {
+        "id": request_id,
+        "object": "chat.completion",
+        "created": int(time.time()),
+        "model": model,
+        "choices": [{"index": 0, "message": message, "finish_reason": finish_reason or "stop"}],
+    }
+    if usage is not None:
+        result["usage"] = usage
+    _apply_think_strip(result)  # type: ignore[arg-type]
+    _sanitize_structured_output(body, result)  # type: ignore[arg-type]
+    problems = _frontier_output_problems(body, result)  # type: ignore[arg-type]
+    out_content = full_content
+    out_tool_calls = tool_calls
+    out_finish = finish_reason or "stop"
+    if problems and not include_usage:
+        # Single self-retry for structured output (buffered streaming).
+        repair_body = dict(body)
+        msgs = list(repair_body.get("messages") or [])
+        instruction = frontier.structured_output_repair_instruction(body, problems)  # type: ignore[arg-type]
+        if instruction:
+            msgs.append({"role": "user", "content": instruction})
+            repair_body["messages"] = msgs
+            repair_body["request_id"] = request_id
+            try:
+                retried = await scheduler.chat(repair_body, request_id=f"{request_id}-repair")  # type: ignore[arg-type]
+                _apply_think_strip(retried)
+                _sanitize_structured_output(body, retried)
+                retried_problems = _frontier_output_problems(body, retried)  # type: ignore[arg-type]
+                if not retried_problems or len(retried_problems) < len(problems):
+                    rchoices = retried.get("choices") or []  # type: ignore[union-attr]
+                    if rchoices and isinstance(rchoices[0], dict):
+                        rmsg = rchoices[0].get("message") or {}
+                        if isinstance(rmsg, dict):
+                            rc = rmsg.get("content")
+                            if isinstance(rc, str):
+                                out_content = rc
+                            if rmsg.get("tool_calls"):
+                                out_tool_calls = rmsg["tool_calls"]
+                        if rchoices[0].get("finish_reason"):
+                            out_finish = rchoices[0]["finish_reason"]
+                    ru = retried.get("usage")
+                    if isinstance(ru, dict) and ru:
+                        usage = ru
+            except InferenceError:
+                pass
+    # Emit: role chunk, content chunk(s), finish chunk, optional usage, [DONE].
+    yield f"data: {json.dumps({'id': request_id, 'object': 'chat.completion.chunk', 'created': int(time.time()), 'model': model, 'choices': [{'index': 0, 'delta': {'role': 'assistant'}, 'finish_reason': None}]})}\n\n"
+    if out_content:
+        yield f"data: {json.dumps(_stream_content_chunk(request_id, model, out_content))}\n\n"
+    if out_tool_calls:
+        yield f"data: {json.dumps({'id': request_id, 'object': 'chat.completion.chunk', 'created': int(time.time()), 'model': model, 'choices': [{'index': 0, 'delta': {'tool_calls': out_tool_calls}, 'finish_reason': None}]})}\n\n"
+    yield f"data: {json.dumps({'id': request_id, 'object': 'chat.completion.chunk', 'created': int(time.time()), 'model': model, 'choices': [{'index': 0, 'delta': {}, 'finish_reason': out_finish}]})}\n\n"
+    if usage is not None and include_usage:
+        yield f"data: {json.dumps({'id': request_id, 'object': 'chat.completion.chunk', 'created': int(time.time()), 'model': model, 'choices': [], 'usage': usage})}\n\n"
+    elif usage is not None and not include_usage:
+        pass
+    yield "data: [DONE]\n\n"
+
+
 async def _stream(
     body: dict[str, object], request_id: str, lease: StreamLease
 ) -> AsyncIterator[str]:
+    # Structured output: use buffered streaming so invalid chunks are never
+    # sent; validate + one self-repair before emitting. See `_stream_structured_buffered`.
+    if _has_structured_output(body):
+        async for _s in _stream_structured_buffered(body, request_id, lease):
+            yield _s
+        return
     model = str(body["model"])
     backend = lease.backend or scheduler.backend
     protocol = lease.protocol or ("ollama" if backend.name == "ollama" else "openai")
@@ -1223,6 +1393,11 @@ async def _stream(
     accumulated_content: list[str] = []
     repair_initiated = False
     _done_seen = False
+    # _EmptyThinkFilter holds back a possible partial `<think>` tag; its
+    # trailing buffered text must be emitted BEFORE the terminal
+    # finish_reason chunk (OpenAI ordering), not after it. Track that we
+    # flushed so `[DONE]` does not re-emit it.
+    _flushed_before_finish = False
     try:
         stream = await scheduler.stream(body, request_id=request_id, lease=lease)
         async for line in stream:
@@ -1248,11 +1423,8 @@ async def _stream(
                     delta["role"] = message["role"]
                 if message.get("thinking"):
                     delta["reasoning_content"] = message["thinking"]
-                accumulated_content.append(delta.get("content", ""))
-                if message.get("tool_calls"):
-                    delta["role"] = message["role"]
-                if message.get("thinking"):
-                    delta["reasoning_content"] = message["thinking"]
+                _acc_content = delta.get("content")
+                accumulated_content.append(_acc_content if isinstance(_acc_content, str) else "")
                 if message.get("tool_calls"):
                     # Ollama streams complete tool_calls objects; OpenAI-SDK
                     # stream parsers expect indexed deltas (GW-8).
@@ -1329,10 +1501,15 @@ async def _stream(
                 stripped = line.strip()
                 if stripped == "[DONE]":
                     _done_seen = True
-                    tail = think_filter.flush()
-                    if tail:
-                        chunk = _stream_content_chunk(request_id, model, tail)
-                        yield f"data: {json.dumps(chunk)}\n\n"
+                    # Safety net: if no finish_reason chunk preceded [DONE],
+                    # flush any buffered tail BEFORE the terminal sentinel so
+                    # content is never emitted after the stream closes.
+                    if not _flushed_before_finish:
+                        tail = think_filter.flush()
+                        if tail:
+                            chunk = _stream_content_chunk(request_id, model, tail)
+                            yield f"data: {json.dumps(chunk)}\n\n"
+                        _flushed_before_finish = True
                     yield f"data: {line}\n\n"
                     continue
                 event = getattr(line, "event", None)
@@ -1368,9 +1545,18 @@ async def _stream(
                         # Never leak an upstream provider alias back to clients.
                         event["model"] = model
                         changed = True
+                    # Normalize chunk id to the gateway request id so every
+                    # chunk in a stream shares one id (never leak upstream ids).
+                    if event.get("id") != request_id:
+                        event["id"] = request_id
+                        changed = True
                     if changed:
                         line = json.dumps(event)
                         stripped = line
+                has_finish = isinstance(event, dict) and any(
+                    isinstance(choice, dict) and choice.get("finish_reason") is not None
+                    for choice in (event.get("choices") or [])
+                )
                 if not include_usage and '"usage"' in stripped:
                     # The backend is always asked for a usage chunk so the
                     # gateway can meter tokens. Clients that did not set
@@ -1378,6 +1564,14 @@ async def _stream(
                     # usage-only chunk (OpenAI contract).
                     if isinstance(event, dict) and event.get("usage") and not event.get("choices"):
                         continue
+                if has_finish and not _flushed_before_finish:
+                    # Emit any buffered filter tail BEFORE finish_reason so
+                    # content is never ordered after the terminal chunk.
+                    tail = think_filter.flush()
+                    if tail:
+                        chunk = _stream_content_chunk(request_id, model, tail)
+                        yield f"data: {json.dumps(chunk)}\n\n"
+                    _flushed_before_finish = True
                 yield f"data: {line}\n\n"
     except InferenceError as exc:
         # Once SSE headers are committed, communicate backend failures as an
@@ -1398,11 +1592,7 @@ async def _stream(
         # Only attempt repair when structured output was requested.
         problems = _frontier_output_problems(
             body,
-            {
-                "choices": [
-                    {"message": {"content": accumulated_content[-1] if accumulated_content else ""}}
-                ]
-            },
+            {"choices": [{"message": {"content": "".join(accumulated_content)}}]},
         )
         if problems and not include_usage:
             # Single self-retry for structured output (streaming).
