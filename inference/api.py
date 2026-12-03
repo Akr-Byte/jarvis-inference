@@ -1263,7 +1263,9 @@ async def _stream_structured_buffered(
             else:
                 stripped = line.strip()
                 if stripped == "[DONE]":
-                    break
+                    # `continue` (not break) so the scheduler `_stream_prepared`
+                    # generator finishes and records `route.circuit.success()`.
+                    continue
                 event = getattr(line, "event", None)
                 if not isinstance(event, dict):
                     try:

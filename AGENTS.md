@@ -18,3 +18,22 @@ Before any commit or push, run local checks and do not push if they fail:
 - `python scripts/check_release_consistency.py` if present
 
 Run CI-parity checks for touched areas (Docker/config/scripts) before pushing. CI must be expected green before push.
+
+## Before committing / pushing (always; local CI parity)
+You MUST NOT commit or push unless **all local checks pass**. Run the same checks
+CI runs, **locally, first**; do not commit/push with anything red. Re-run after
+resolving merge conflicts.
+
+- **Unit tests:** `python -m pytest -q` (or `npm test` + `npm run build` for UI;
+  repo-specific equivalent). **No failing tests.** Never skip/disable/faking tests
+  to make CI green; if a test looks wrong, fix it openly and say why. Record what ran.
+- **Formatting:** `ruff format --check .` (or `src tests`; `npm run format:check`
+  for UI). Apply `ruff format`; no unformatted code.
+- **Lint:** `ruff check .` (repo scope; minimum `--select E9,F63,F7,F82`).
+- **Type checks** where applicable: `mypy src`. **Build** when packaging touched.
+- **Compose:** `docker compose config` when compose/runtime files change.
+- **CI parity:** inspect `.github/workflows/`; run the same commands locally.
+  **CI must be expected green once committed.** Run `check_release_consistency`,
+  `mypy`, coverage thresholds, image/conformance checks as CI requires. If a CI
+  check cannot be run locally, say so explicitly; do not assume it passes.
+- Keep docs, changelog, version, tests consistent. Commit only green; push only green.
