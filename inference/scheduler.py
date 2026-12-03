@@ -169,6 +169,11 @@ def _enforce_request_capabilities(route: ResolvedRoute, payload: dict[str, Any])
         _require_capability(route, "structured_output", "response_format")
     if _has_image_content(payload.get("messages")):
         _require_capability(route, "vision", "image inputs")
+    if any(
+        payload.get(k) is not None
+        for k in ("think", "enable_thinking", "reasoning_effort", "reasoning")
+    ):
+        _require_capability(route, "reasoning", "reasoning controls")
 
 
 def _has_image_content(messages: Any) -> bool:

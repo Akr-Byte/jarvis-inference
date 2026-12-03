@@ -153,14 +153,14 @@ class LlamaCppBackend:
             raise InferenceError(
                 "BACKEND_NOT_CONFIGURED", "llama.cpp is not configured", False, 503
             )
+        if not inputs:
+            return []
         try:
             response = await self._client.post(
                 f"{self.base_url}/v1/embeddings",
                 json={"model": model, "input": inputs},
             )
             response.raise_for_status()
-            data = response.json()
-            return [list(map(float, item["embedding"])) for item in data.get("data", [])]
         except httpx.TimeoutException as exc:
             raise InferenceError(
                 "EMBEDDING_TIMEOUT", "Embedding request timed out", True, 504
@@ -173,8 +173,24 @@ class LlamaCppBackend:
                 retryable,
                 503 if retryable else 400,
             ) from exc
+        except httpx.ConnectError as exc:
+            raise InferenceError(
+                "PROVIDER_UNAVAILABLE", str(exc), True, 503, safe_to_retry=True
+            ) from exc
         except httpx.HTTPError as exc:
             raise InferenceError("BACKEND_UNAVAILABLE", _safe_exc(exc), True, 503) from exc
+        try:
+            data = response.json()
+            items = data.get("data", []) if isinstance(data, dict) else []
+            ordered = sorted(items, key=lambda item: item.get("index", 0))
+            vectors = [list(map(float, item["embedding"])) for item in ordered]
+        except (ValueError, TypeError, KeyError, AttributeError) as exc:
+            raise InferenceError(
+                "BACKEND_ERROR", f"malformed embeddings response: {exc}", False, 400
+            ) from exc
+        if len(vectors) != len(inputs) or any(not v for v in vectors):
+            raise InferenceError("BACKEND_ERROR", "embeddings count/content mismatch", False, 400)
+        return vectors
 
     async def chat(self, model: str, payload: dict[str, Any]) -> dict[str, Any]:
         if not self.base_url:

@@ -7,7 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 class ChatMessage(BaseModel):
     model_config = ConfigDict(extra="allow")
-    role: Literal["system", "user", "assistant", "tool"]
+    role: Literal["system", "user", "assistant", "tool", "developer", "function"]
     content: Any
 
 
@@ -40,6 +40,7 @@ class ChatCompletionRequest(BaseModel):
     num_keep: int | None = Field(default=None, ge=0)
     grammar: str | None = None
     stream: bool = False
+    stream_options: dict[str, Any] | None = None
     think: bool | None = None
     keep_alive: str | int | None = None
 
