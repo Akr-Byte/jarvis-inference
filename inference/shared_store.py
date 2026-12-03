@@ -1,0 +1,189 @@
+"""Cross-process shared store backed by SQLite (local, transactional).
+
+Optional shared backend for multi-worker deployments on one host. A real
+fleet can point `INFERENCE_SHARED_STORE` at a shared SQLite path, or swap the
+implementation for a Redis-backed one implementing the same interface; the
+rest of the gateway is already per-process correct and calls through here.
+
+NOTE: this shares *persistent* state (usage/quota/rate-limit/counters). The
+hot-path asyncio admission state (`_active`, `_leases`, `_model_active`,
+`_provider_active`, `asyncio.Semaphore`, `CircuitBreaker` in-memory) remains
+per-process by design; full distributed admission control would require a
+distributed lock manager, which is out of scope for a single-host gateway.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+import threading
+from typing import Any
+
+_lock = threading.RLock()
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS kv (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    updated_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS counters (
+    key TEXT PRIMARY KEY,
+    count INTEGER NOT NULL,
+    updated_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS hits (
+    key TEXT NOT NULL,
+    ts REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_hits_key_ts ON hits (key, ts);
+"""
+
+
+def shared_store_path() -> str | None:
+    raw = os.getenv("INFERENCE_SHARED_STORE", "").strip()
+    return raw or None
+
+
+class SharedStore:
+    """SQLite-backed shared key/value + counters + sliding-window hits."""
+
+    def __init__(self, path: str) -> None:
+        self._path = path
+        self._conn: sqlite3.Connection | None = None
+        with _lock:
+            self._conn = sqlite3.connect(path, check_same_thread=False, timeout=5.0)
+            self._conn.execute("PRAGMA journal_mode=WAL;")
+            self._conn.executescript(_SCHEMA)
+            self._conn.commit()
+
+    def kv_set(self, key: str, value: Any) -> None:
+        with _lock:
+            assert self._conn
+            self._conn.execute(
+                "INSERT INTO kv(key,value,updated_at) VALUES(?,?,?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+                (key, json.dumps(value), _now()),
+            )
+            self._conn.commit()
+
+    def kv_get(self, key: str, default: Any = None) -> Any:
+        with _lock:
+            assert self._conn
+            row = self._conn.execute("SELECT value FROM kv WHERE key=?", (key,)).fetchone()
+        if row is None:
+            return default
+        try:
+            return json.loads(row[0])
+        except ValueError:
+            return default
+
+    def incr(self, key: str, amount: int = 1) -> int:
+        with _lock:
+            assert self._conn
+            self._conn.execute(
+                "INSERT INTO counters(key,count,updated_at) VALUES(?,?,?) "
+                "ON CONFLICT(key) DO UPDATE SET count=count+?, updated_at=excluded.updated_at",
+                (key, amount, _now(), amount),
+            )
+            row = self._conn.execute("SELECT count FROM counters WHERE key=?", (key,)).fetchone()
+            self._conn.commit()
+        return int(row[0]) if row else amount
+
+    def get_count(self, key: str) -> int:
+        with _lock:
+            assert self._conn
+            row = self._conn.execute("SELECT count FROM counters WHERE key=?", (key,)).fetchone()
+        return int(row[0]) if row else 0
+
+    def hit(self, key: str, ts: float, window_seconds: float, limit: int) -> bool:
+        """Record a hit; return True if `key` is within `limit` inside `window`."""
+        with _lock:
+            assert self._conn
+            self._conn.execute(
+                "DELETE FROM hits WHERE key=? AND ts < ?", (key, ts - window_seconds)
+            )
+            self._conn.execute("INSERT INTO hits(key,ts) VALUES(?,?)", (key, ts))
+            count = self._conn.execute("SELECT COUNT(*) FROM hits WHERE key=?", (key,)).fetchone()[
+                0
+            ]
+            self._conn.commit()
+        return count <= limit
+
+    def append_run(self, item: dict[str, Any]) -> None:
+        with _lock:
+            assert self._conn
+            self._conn.execute(
+                "CREATE TABLE IF NOT EXISTS runs (id INTEGER PRIMARY KEY AUTOINCREMENT, data TEXT NOT NULL, created_at TEXT)"
+            )
+            self._conn.execute(
+                "INSERT INTO runs(data, created_at) VALUES(?, ?)",
+                (json.dumps(item, ensure_ascii=False), item.get("created_at") or _now_str()),
+            )
+            self._conn.commit()
+
+    def list_runs(
+        self, *, limit: int = 100, model: str | None = None, tenant: str | None = None
+    ) -> list[dict[str, Any]]:
+        with _lock:
+            assert self._conn
+            try:
+                self._conn.execute(
+                    "CREATE TABLE IF NOT EXISTS runs (id INTEGER PRIMARY KEY AUTOINCREMENT, data TEXT NOT NULL, created_at TEXT)"
+                )
+                rows = self._conn.execute("SELECT data FROM runs ORDER BY id DESC").fetchall()
+            except sqlite3.Error:
+                return []
+        out = []
+        for (data,) in rows:
+            try:
+                item = json.loads(data)
+            except ValueError:
+                continue
+            if model and item.get("model") != model:
+                continue
+            if tenant and item.get("tenant") != tenant:
+                continue
+            out.append(item)
+            if len(out) >= max(1, limit):
+                break
+        return out
+
+    def close(self) -> None:
+        with _lock:
+            if self._conn is not None:
+                self._conn.close()
+                self._conn = None
+
+
+def _now_str() -> str:
+    import datetime
+
+    return datetime.datetime.now(datetime.UTC).isoformat()
+
+
+def _now() -> float:
+    import time
+
+    return time.time()
+
+
+_store: SharedStore | None = None
+_store_lock = threading.Lock()
+
+
+def get_shared_store() -> SharedStore | None:
+    """Return a process-wide shared store if `INFERENCE_SHARED_STORE` is set."""
+    global _store
+    path = shared_store_path()
+    if not path:
+        return None
+    if _store is None:
+        with _store_lock:
+            if _store is None:
+                try:
+                    _store = SharedStore(path)
+                except sqlite3.Error:
+                    return None
+    return _store

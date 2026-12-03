@@ -362,14 +362,19 @@ def _enforce_tenant_quota(request: Request | None) -> None:
         return
     req_quota = _tenant_request_quota(tenant)
     if req_quota is not None:
-        used = _TENANT_REQUEST_COUNTS.get(tenant, 0)
+        shared = _shared_store()
+        if shared is not None:
+            # Cross-process shared counter (multi-worker).
+            used = shared.incr(f"tenant_requests:{tenant}", 1) - 1
+        else:
+            used = _TENANT_REQUEST_COUNTS.get(tenant, 0)
+            _TENANT_REQUEST_COUNTS[tenant] = used + 1
         if used >= req_quota:
             raise HTTPException(
                 429,
                 f"per-tenant request quota exceeded ({req_quota})",
                 headers={"Retry-After": "1"},
             )
-        _TENANT_REQUEST_COUNTS[tenant] = used + 1
     tok_quota = _tenant_token_quota(tenant)
     if tok_quota is not None:
         used_tokens = _tenant_used_tokens(tenant)
@@ -377,6 +382,15 @@ def _enforce_tenant_quota(request: Request | None) -> None:
             raise HTTPException(
                 429, f"per-tenant token quota exceeded ({tok_quota})", headers={"Retry-After": "1"}
             )
+
+
+def _shared_store():
+    try:
+        from inference.shared_store import get_shared_store
+
+        return get_shared_store()
+    except Exception:
+        return None
 
 
 def _tenant_used_tokens(tenant: str) -> int:

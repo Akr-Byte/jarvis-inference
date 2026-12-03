@@ -51,6 +51,12 @@ def record_run(run: dict[str, Any]) -> dict[str, Any]:
     }
     with _lock:
         _runs.appendleft(item)
+    store = _shared_run_store()
+    if store is not None:
+        try:
+            store.append_run(item)
+        except Exception:
+            pass
     path = _persist_path()
     if path is not None:
         # Durable append-only JSONL; survives restarts; never break a request.
@@ -63,11 +69,27 @@ def record_run(run: dict[str, Any]) -> dict[str, Any]:
     return item
 
 
+def _shared_run_store():
+    try:
+        from inference.shared_store import get_shared_store
+
+        return get_shared_store()
+    except Exception:
+        return None
+
+
 def list_runs(
     *, limit: int = 100, model: str | None = None, tenant: str | None = None
 ) -> list[dict[str, Any]]:
     with _lock:
         rows = list(_runs)
+    store = _shared_run_store()
+    if store is not None:
+        try:
+            shared_rows = store.list_runs(limit=MAX_RUNS, model=model, tenant=tenant)
+            rows = shared_rows + rows
+        except Exception:
+            pass
     path = _persist_path()
     if path is not None and path.is_file():
         persisted: list[dict[str, Any]] = []

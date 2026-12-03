@@ -106,6 +106,15 @@ async def lifespan(_: FastAPI):
     await runtime.stop()
 
 
+def _shared_rate_store():
+    try:
+        from inference.shared_store import get_shared_store
+
+        return get_shared_store()
+    except Exception:
+        return None
+
+
 def _http_code(status: int) -> str:
     return {
         400: "BAD_REQUEST",
@@ -186,10 +195,16 @@ class RateLimitMiddleware:
         key = f"{auth}|{client[0]}"
         now = _time.monotonic()
         window = settings.rate_limit_window_seconds
-        bucket = self._hits.setdefault(key, [])
-        bucket[:] = [t for t in bucket if now - t < window]
-        if len(bucket) >= settings.rate_limit_requests:
-            retry_after = max(1, int(window - (now - bucket[0])) + 1)
+        shared = _shared_rate_store()
+        if shared is not None:
+            blocked = not shared.hit(key, _time.time(), window, settings.rate_limit_requests)
+            retry_after = max(1, int(window) + 1)
+        else:
+            bucket = self._hits.setdefault(key, [])
+            bucket[:] = [t for t in bucket if now - t < window]
+            blocked = len(bucket) >= settings.rate_limit_requests
+            retry_after = max(1, int(window - (now - bucket[0])) + 1) if bucket else 1
+        if blocked:
             await JSONResponse(
                 status_code=429,
                 content={
@@ -206,7 +221,8 @@ class RateLimitMiddleware:
                 },
             )(scope, receive, send)
             return
-        bucket.append(now)
+        if shared is None:
+            self._hits[key].append(now)
         await self.app(scope, receive, send)
 
 
