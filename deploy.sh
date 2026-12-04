@@ -7,5 +7,5 @@ if [[ ! -f .env && -f .env.example ]]; then cp .env.example .env; chmod 600 .env
 # ensure shared network for forge consumers exists (optional)
 docker network inspect jarvis-ai >/dev/null 2>&1 || docker network create jarvis-ai || true
 docker compose build
-docker compose up -d
+docker compose -f docker-compose.yml -f docker-compose.nomic-embeddings.yml up -d
 echo "jarvis-inference deployed: http://127.0.0.1:${INFERENCE_PORT:-8080}"

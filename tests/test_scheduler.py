@@ -152,7 +152,7 @@ async def test_resource_pressure_is_normalized(monkeypatch, scheduler: Scheduler
 @pytest.mark.asyncio
 async def test_readiness_reports_model_availability(monkeypatch, scheduler: Scheduler) -> None:
     # This fixture advertises the two legacy Ollama IDs; scope the registry to them.
-    monkeypatch.setenv("MODEL_REGISTRY", "qwen3:1.7b,qwen3:4b")
+    monkeypatch.setattr("inference.config.MODEL_REGISTRY", "qwen3:1.7b,qwen3:4b")
     scheduler._ollama = FakeBackend()
     result = await scheduler.readiness()
     assert result["ready"] is True
@@ -221,7 +221,7 @@ async def test_readiness_blocks_then_recovers_via_confirmed_probe(
     monkeypatch, scheduler: Scheduler
 ) -> None:
     """A passing readiness probe must close a half-open trial instead of re-arming it."""
-    monkeypatch.setenv("MODEL_REGISTRY", "qwen3:1.7b,qwen3:4b")
+    monkeypatch.setattr("inference.config.MODEL_REGISTRY", "qwen3:1.7b,qwen3:4b")
     scheduler._ollama = FakeBackend()
     breaker = scheduler.circuit
     breaker.failure_threshold = 1

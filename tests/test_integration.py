@@ -2,6 +2,7 @@ import asyncio
 
 import pytest
 
+from inference.config import settings
 from inference.models import model_manager
 from inference.scheduler import Scheduler
 
@@ -47,7 +48,7 @@ class LoadBackend:
 
 
 @pytest.mark.asyncio
-async def test_bounded_load_never_exceeds_single_generation_slot() -> None:
+async def test_bounded_load_never_exceeds_concurrency_limit() -> None:
     instance = Scheduler()
     backend = LoadBackend()
     instance._ollama = backend
@@ -60,7 +61,7 @@ async def test_bounded_load_never_exceeds_single_generation_slot() -> None:
     )
 
     assert len(results) == 8
-    assert backend.max_active == 1
+    assert backend.max_active <= settings.max_concurrent_requests
     assert instance.status()["queue_depth"] == 0
 
 

@@ -5,10 +5,6 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from jarvis_core.env import env_csv as _csv
-from jarvis_core.env import env_float as _float
-from jarvis_core.env import env_int as _int
-
 from inference.provider_config import ModelRoute, ProviderDocument, load_provider_document
 
 
@@ -65,52 +61,103 @@ def _model_id_from_path(value: str) -> str:
     return re.sub(r"-\d{5}-of-\d{5}$", "", stem)
 
 
+def _split_csv(value: str) -> tuple[str, ...]:
+    return tuple(item.strip() for item in value.split(",") if item.strip())
+
+
+DEFAULT_MODEL = "qwen3.5-9b"
+EMBEDDING_MODEL = "nomic-embed-text"
+INFERENCE_HOST = "0.0.0.0"
+INFERENCE_PORT = 8080
+INFERENCE_BACKEND = "llamacpp"
+INFERENCE_ALLOW_INSECURE_NO_AUTH = False
+RATE_LIMIT_REQUESTS = 0
+RATE_LIMIT_WINDOW_SECONDS = 60.0
+CORS_ALLOW_ORIGINS_RAW = ""
+TENANT_REQUEST_QUOTAS_RAW = ""
+TENANT_TOKEN_QUOTAS_RAW = ""
+MAX_CONCURRENT_REQUESTS = 4
+MAX_QUEUE_SIZE = 64
+MAX_REQUEST_BODY_MIB = 8.0
+MAX_LOADED_MODELS = 1
+MEMORY_BUDGET_GB = 56.0
+MEMORY_HEADROOM_GB = 4.0
+MODEL_MEMORY_ESTIMATE_GB = 0.0
+BACKEND_HTTP_TIMEOUT_SECONDS = 600.0
+CHAT_TIMEOUT_SECONDS = 600.0
+STREAM_TIMEOUT_SECONDS = 600.0
+EMBEDDING_TIMEOUT_SECONDS = 30.0
+QUEUE_TIMEOUT_SECONDS = 300.0
+SHUTDOWN_TIMEOUT_SECONDS = 30.0
+MODEL_REFRESH_SECONDS = 15.0
+CIRCUIT_FAILURE_THRESHOLD = 3
+CIRCUIT_RECOVERY_SECONDS = 15.0
+CIRCUIT_TRIAL_TIMEOUT_SECONDS = 60.0
+OLLAMA_URL = "http://ollama:11434"
+LLAMACPP_URL = ""
+LLAMACPP_MANAGED = False
+LLAMACPP_SERVER = "/usr/local/bin/llama-server"
+LLAMACPP_MODEL = "~/models/qwen3.5-9B-Q4_K_M.gguf"
+LLAMACPP_MODEL_MAP_RAW = ""
+MODEL_DIRECTORY = Path("~/models").expanduser()
+LLAMACPP_ALIAS = "qwen3.5-9b"
+LLAMACPP_HOST = "127.0.0.1"
+LLAMACPP_PORT = 8081
+LLAMACPP_THREADS = 8
+LLAMACPP_BATCH_THREADS = 8
+LLAMACPP_BATCH_SIZE = 1024
+LLAMACPP_UBATCH_SIZE = 1024
+LLAMACPP_PARALLEL = 4
+LLAMACPP_GPU_LAYERS = 0
+LLAMACPP_FLASH_ATTENTION = True
+LLAMACPP_JINJA = True
+LLAMACPP_METRICS = True
+LLAMACPP_MLOCK = False
+LLAMACPP_REASONING_FORMAT = "none"
+LLAMACPP_REASONING = "off"
+LLAMACPP_ROPE_SCALING = ""
+LLAMACPP_ROPE_SCALE = 0.0
+LLAMACPP_POOLING = ""
+LLAMACPP_MMPROJ = "/models/qwen3.5-9b/mmproj-F16.gguf"
+LLAMACPP_DRAFT_MODEL = ""
+LLAMACPP_DRAFT_MAX_LEN = 6
+LLAMACPP_DRAFT_MIN_LEN = 2
+LLAMACPP_DRAFT_CTX_SIZE = 0
+LLAMACPP_SPEC_TYPE = ""
+LLAMACPP_CACHE_REUSE = 256
+LLAMACPP_EMBEDDINGS = False
+LLAMACPP_CACHE_PROMPT = True
+LLAMACPP_CACHE_RAM_MIB = 0
+LLAMACPP_CACHE_TYPE_K = "q8_0"
+LLAMACPP_CACHE_TYPE_V = "q8_0"
+LLAMACPP_LOG_FILE = "logs/llama-server.log"
+LLAMACPP_LOG_MAX_MIB = 50
+LLAMACPP_RESTART_ENABLED = True
+LLAMACPP_MAX_RESTARTS = 5
+LLAMACPP_RESTART_DELAY_SECONDS = 3.0
+LLAMACPP_STARTUP_TIMEOUT_SECONDS = 300.0
+OLLAMA_KEEP_ALIVE = "30m"
+OLLAMA_DEFAULT_THINK = False
+MAX_CONTEXT_LENGTH = 262144
+MAX_OUTPUT_TOKENS = 8192
+MAX_EMBEDDING_BATCH_SIZE = 64
+MODEL_REGISTRY = ""
+OLLAMA_MODELS = ""
+
+
 def _default_model() -> str:
-    configured = os.getenv("DEFAULT_MODEL", "").strip()
-    if configured:
-        return configured
-    mapped = next(
-        (
-            entry.split("=", 1)[0].strip()
-            for entry in os.getenv("LLAMACPP_MODEL_MAP", "").split(";")
-            if "=" in entry
-        ),
-        "",
-    )
-    if mapped:
-        return mapped
-    alias = os.getenv("LLAMACPP_ALIAS", "").strip()
-    if alias:
-        return alias
-    model_path = os.getenv("LLAMACPP_MODEL", "").strip()
-    return _model_id_from_path(model_path) if model_path else "qwen3.5-9b"
+    return DEFAULT_MODEL
 
 
 def _embedding_model() -> str:
-    """Public embedding model ID; defaults to the served chat model when shared.
-
-    Keep explicit `EMBEDDING_MODEL` for a dedicated embedding engine. Otherwise,
-    when the same llama.cpp engine also serves embeddings, reuse `LLAMACPP_ALIAS`
-    so model identity has a single source. Pure-Ollama setups keep `nomic-embed-text`.
-    """
-    configured = os.getenv("EMBEDDING_MODEL", "").strip()
-    if configured:
-        return configured
-    alias = os.getenv("LLAMACPP_ALIAS", "").strip()
-    serves_embeddings = os.getenv("LLAMACPP_EMBEDDINGS", "false").strip().lower() in {
-        "1",
-        "true",
-        "yes",
-    }
-    if serves_embeddings and alias:
-        return alias
-    return "nomic-embed-text"
+    """Public embedding model ID; defaults to the served chat model when shared."""
+    return EMBEDDING_MODEL
 
 
 @dataclass
 class Settings:
-    host: str = field(default_factory=lambda: os.getenv("INFERENCE_HOST", "0.0.0.0"))
-    port: int = field(default_factory=lambda: _int("INFERENCE_PORT", 8080))
+    host: str = INFERENCE_HOST
+    port: int = INFERENCE_PORT
     api_key: str = field(
         default_factory=lambda: (
             Path(os.getenv("INFERENCE_API_KEY_FILE", "")).expanduser().read_text().strip()
@@ -118,281 +165,97 @@ class Settings:
             else os.getenv("INFERENCE_API_KEY", "").strip()
         )
     )
-    # Optional in-memory per-key rate limiting (requests per window); 0 disables.
-    rate_limit_requests: int = field(default_factory=lambda: max(0, _int("RATE_LIMIT_REQUESTS", 0)))
-    rate_limit_window_seconds: float = field(
-        default_factory=lambda: max(0.1, _float("RATE_LIMIT_WINDOW_SECONDS", 60.0))
-    )
-    # Optional CORS allowlist for browser clients; empty disables CORS entirely.
-    cors_allow_origins_raw: str = field(
-        default_factory=lambda: os.getenv("CORS_ALLOW_ORIGINS", "").strip()
-    )
-    # Optional per-tenant request quotas: `tenant1=100,tenant2=500` (lifetime
-    # request cap per tenant). Empty = no per-tenant quota.
-    tenant_request_quotas_raw: str = field(
-        default_factory=lambda: os.getenv("INFERENCE_TENANT_REQUEST_QUOTAS", "").strip()
-    )
-    # Optional per-tenant total-token quotas: `tenant1=10000,tenant2=100000`.
-    tenant_token_quotas_raw: str = field(
-        default_factory=lambda: os.getenv("INFERENCE_TENANT_TOKEN_QUOTAS", "").strip()
-    )
-    # Optional admin key for privileged routes (model lifecycle, metrics,
-    # provider/runtime introspection). If set, non-admin keys are rejected.
+    rate_limit_requests: int = RATE_LIMIT_REQUESTS
+    rate_limit_window_seconds: float = RATE_LIMIT_WINDOW_SECONDS
+    cors_allow_origins_raw: str = CORS_ALLOW_ORIGINS_RAW
+    tenant_request_quotas_raw: str = TENANT_REQUEST_QUOTAS_RAW
+    tenant_token_quotas_raw: str = TENANT_TOKEN_QUOTAS_RAW
     admin_api_key: str = field(
         default_factory=lambda: os.getenv("INFERENCE_ADMIN_API_KEY", "").strip()
     )
-    # Optional per-tenant API keys: `tenant1=key1,tenant2=key2`. A caller
-    # presenting a tenant key authenticates AS that tenant; tenant attribution
-    # is then verified, not self-asserted. The shared `api_key` (if set) is a
-    # separate global/admin key.
     tenant_api_keys_raw: str = field(
         default_factory=lambda: os.getenv("INFERENCE_TENANT_API_KEYS", "").strip()
     )
+    # Deployment security switch: explicit opt-in for isolated local dev.
+    # This is NOT a tunable policy default; it only relaxes key requirement
+    # when set deliberately in the environment for a non-production instance.
     allow_insecure_no_auth: bool = field(
         default_factory=lambda: (
             os.getenv("INFERENCE_ALLOW_INSECURE_NO_AUTH", "false").strip().lower()
             in {"1", "true", "yes"}
         )
     )
-    max_concurrent_requests: int = field(
-        default_factory=lambda: max(1, _int("MAX_CONCURRENT_REQUESTS", 1))
-    )
-    # asyncio.Queue treats maxsize=0 as "unbounded" (GW-1), so clamp to 1+.
-    max_queue_size: int = field(default_factory=lambda: max(1, _int("MAX_QUEUE_SIZE", 8)))
-    max_request_body_mib: float = field(
-        default_factory=lambda: max(0.05, _float("MAX_REQUEST_BODY_MIB", 8.0))
-    )
-    max_loaded_models: int = field(default_factory=lambda: max(1, _int("MAX_LOADED_MODELS", 1)))
-    memory_budget_gb: float = field(
-        default_factory=lambda: max(0.5, _float("MEMORY_BUDGET_GB", 10.0))
-    )
-    memory_headroom_gb: float = field(
-        default_factory=lambda: max(1.0, _float("MEMORY_HEADROOM_GB", 1.0))
-    )
-    model_memory_estimate_gb: float = field(
-        default_factory=lambda: max(0.0, _float("MODEL_MEMORY_ESTIMATE_GB", 0.0))
-    )
-    backend_http_timeout_seconds: float = field(
-        default_factory=lambda: max(
-            1.0,
-            _float(
-                "BACKEND_HTTP_TIMEOUT_SECONDS",
-                float(os.getenv("REQUEST_TIMEOUT_SECONDS", "600")),
-            ),
-        )
-    )
-    chat_timeout_seconds: float = field(
-        default_factory=lambda: max(1.0, _float("CHAT_TIMEOUT_SECONDS", 300.0))
-    )
-    stream_timeout_seconds: float = field(
-        default_factory=lambda: max(1.0, _float("STREAM_TIMEOUT_SECONDS", 300.0))
-    )
-    embedding_timeout_seconds: float = field(
-        default_factory=lambda: max(1.0, _float("EMBEDDING_TIMEOUT_SECONDS", 30.0))
-    )
-    queue_timeout_seconds: float = field(
-        default_factory=lambda: max(0.1, _float("QUEUE_TIMEOUT_SECONDS", 90.0))
-    )
-    shutdown_timeout_seconds: float = field(
-        default_factory=lambda: max(1.0, _float("SHUTDOWN_TIMEOUT_SECONDS", 30.0))
-    )
-    model_refresh_seconds: float = field(
-        default_factory=lambda: max(1.0, _float("MODEL_REFRESH_SECONDS", 15.0))
-    )
-    circuit_failure_threshold: int = field(
-        default_factory=lambda: max(1, _int("CIRCUIT_FAILURE_THRESHOLD", 3))
-    )
-    circuit_recovery_seconds: float = field(
-        default_factory=lambda: max(1.0, _float("CIRCUIT_RECOVERY_SECONDS", 15.0))
-    )
-    # A half-open trial request that exits without a verdict (client
-    # disconnect, admission rejection, cancellation) must not wedge the
-    # circuit: after this timeout a fresh trial is allowed (GW-15).
-    circuit_trial_timeout_seconds: float = field(
-        default_factory=lambda: max(1.0, _float("CIRCUIT_TRIAL_TIMEOUT_SECONDS", 60.0))
-    )
-    default_model: str = field(default_factory=_default_model)
-    embedding_model: str = field(default_factory=_embedding_model)
-    ollama_url: str = field(
-        default_factory=lambda: os.getenv("OLLAMA_URL", "http://ollama:11434").rstrip("/")
-    )
-    # Explicit inference backend selector ("ollama" or "llamacpp"). Empty
-    # keeps the legacy derivation: LLAMACPP_URL / LLAMACPP_MANAGED selects
-    # llama.cpp, anything else falls back to Ollama.
-    backend: str = field(default_factory=lambda: os.getenv("INFERENCE_BACKEND", "").strip().lower())
+    max_concurrent_requests: int = MAX_CONCURRENT_REQUESTS
+    max_queue_size: int = MAX_QUEUE_SIZE
+    max_request_body_mib: float = MAX_REQUEST_BODY_MIB
+    max_loaded_models: int = MAX_LOADED_MODELS
+    memory_budget_gb: float = MEMORY_BUDGET_GB
+    memory_headroom_gb: float = MEMORY_HEADROOM_GB
+    model_memory_estimate_gb: float = MODEL_MEMORY_ESTIMATE_GB
+    backend_http_timeout_seconds: float = BACKEND_HTTP_TIMEOUT_SECONDS
+    chat_timeout_seconds: float = CHAT_TIMEOUT_SECONDS
+    stream_timeout_seconds: float = STREAM_TIMEOUT_SECONDS
+    embedding_timeout_seconds: float = EMBEDDING_TIMEOUT_SECONDS
+    queue_timeout_seconds: float = QUEUE_TIMEOUT_SECONDS
+    shutdown_timeout_seconds: float = SHUTDOWN_TIMEOUT_SECONDS
+    model_refresh_seconds: float = MODEL_REFRESH_SECONDS
+    circuit_failure_threshold: int = CIRCUIT_FAILURE_THRESHOLD
+    circuit_recovery_seconds: float = CIRCUIT_RECOVERY_SECONDS
+    circuit_trial_timeout_seconds: float = CIRCUIT_TRIAL_TIMEOUT_SECONDS
+    default_model: str = DEFAULT_MODEL
+    embedding_model: str = EMBEDDING_MODEL
+    ollama_url: str = OLLAMA_URL
+    backend: str = INFERENCE_BACKEND
     providers_config_file: Path | None = field(
         default_factory=lambda: _optional_path("INFERENCE_PROVIDERS_CONFIG")
     )
-    llamacpp_url: str = field(default_factory=lambda: os.getenv("LLAMACPP_URL", "").rstrip("/"))
-    llamacpp_managed: bool = field(
-        default_factory=lambda: (
-            os.getenv("LLAMACPP_MANAGED", "false").strip().lower() in {"1", "true", "yes"}
-        )
-    )
-    llamacpp_server: str = field(
-        default_factory=lambda: os.getenv("LLAMACPP_SERVER", "llama-server")
-    )
-    llamacpp_model: str = field(default_factory=lambda: os.getenv("LLAMACPP_MODEL", ""))
-    llamacpp_model_map_raw: str = field(default_factory=lambda: os.getenv("LLAMACPP_MODEL_MAP", ""))
-    model_directory: Path = field(
-        default_factory=lambda: Path(os.getenv("MODEL_DIRECTORY", "~/models")).expanduser()
-    )
-    llamacpp_alias: str = field(default_factory=lambda: os.getenv("LLAMACPP_ALIAS", ""))
-    llamacpp_host: str = field(default_factory=lambda: os.getenv("LLAMACPP_HOST", "127.0.0.1"))
-    llamacpp_port: int = field(default_factory=lambda: _int("LLAMACPP_PORT", 8081))
-    llamacpp_threads: int = field(
-        default_factory=lambda: max(1, _int("LLAMACPP_THREADS", _available_cores()))
-    )
-    llamacpp_batch_threads: int = field(
-        default_factory=lambda: max(1, _int("LLAMACPP_BATCH_THREADS", _available_cores()))
-    )
-    llamacpp_batch_size: int = field(
-        default_factory=lambda: max(1, _int("LLAMACPP_BATCH_SIZE", 512))
-    )
-    llamacpp_ubatch_size: int = field(
-        default_factory=lambda: max(1, _int("LLAMACPP_UBATCH_SIZE", 128))
-    )
-    llamacpp_parallel: int = field(default_factory=lambda: max(1, _int("LLAMACPP_PARALLEL", 1)))
-    llamacpp_gpu_layers: int = field(default_factory=lambda: max(0, _int("LLAMACPP_GPU_LAYERS", 0)))
-    llamacpp_flash_attention: bool = field(
-        default_factory=lambda: (
-            os.getenv("LLAMACPP_FLASH_ATTENTION", "false").strip().lower() in {"1", "true", "yes"}
-        )
-    )
-    # --jinja enables the model's own chat template (tool calling, correct
-    # system/assistant roles, reasoning blocks). Without it llama-server uses
-    # a generic template that silently degrades agent prompts.
-    llamacpp_jinja: bool = field(
-        default_factory=lambda: (
-            os.getenv("LLAMACPP_JINJA", "true").strip().lower() in {"1", "true", "yes"}
-        )
-    )
-    # --metrics exposes llama-server's own Prometheus endpoint so operators can
-    # inspect prompt-cache hits, slot utilisation and tokens/s independently.
-    llamacpp_metrics: bool = field(
-        default_factory=lambda: (
-            os.getenv("LLAMACPP_METRICS", "true").strip().lower() in {"1", "true", "yes"}
-        )
-    )
-    # --mlock keeps model weights resident on CPU workstations; it is opt-in
-    # because constrained hosts can be pushed into OOM by locked pages.
-    llamacpp_mlock: bool = field(
-        default_factory=lambda: (
-            os.getenv("LLAMACPP_MLOCK", "false").strip().lower() in {"1", "true", "yes"}
-        )
-    )
-    # "auto" lets recent builds lift reasoning_content out of the message body.
-    llamacpp_reasoning_format: str = field(
-        default_factory=lambda: os.getenv("LLAMACPP_REASONING_FORMAT", "").strip().lower()
-    )
-    # `--reasoning` mode: `off` (default; strict JSON, no reasoning-only
-    # responses), `on`, or `auto`. `--reasoning-format` controls separation.
-    llamacpp_reasoning: str = field(
-        default_factory=lambda: os.getenv("LLAMACPP_REASONING", "off").strip().lower() or "off"
-    )
-    # Optional RoPE extension for GGUFs whose trained window is shorter than the
-    # configured context. `yarn` with a scale factor extends a model past its
-    # native window; the default Qwen3.5-9B profile needs none because it is
-    # natively trained to 262144 tokens.
-    llamacpp_rope_scaling: str = field(
-        default_factory=lambda: os.getenv("LLAMACPP_ROPE_SCALING", "").strip().lower()
-    )
-    llamacpp_rope_scale: float = field(default_factory=lambda: _float("LLAMACPP_ROPE_SCALE", 0.0))
-    # Embedding pooling mode. llama.cpp requires an OpenAI-compatible pooling
-    # type (for example `mean`) when --embedding is enabled.
-    llamacpp_pooling: str = field(
-        default_factory=lambda: os.getenv("LLAMACPP_POOLING", "").strip().lower()
-    )
-    # Optional multimodal projector GGUF (`--mmproj`); enables vision inputs on
-    # multimodal GGUFs (e.g. Qwen3.5 with a mmproj-*.gguf). Requires a
-    # llama-server build with mmproj support; empty disables vision.
-    llamacpp_mmproj: str = field(default_factory=lambda: os.getenv("LLAMACPP_MMPROJ", "").strip())
-    # Optional speculative-decoding draft model GGUF path. When set and the
-    # installed llama-server supports --draft-model, the engine runs a
-    # draft-then-verify loop, the largest CPU-only throughput lever available.
-    llamacpp_draft_model: str = field(
-        default_factory=lambda: os.getenv("LLAMACPP_DRAFT_MODEL", "").strip()
-    )
-    # Speculative-decoding sampling bounds; emitted only when a draft model is
-    # configured. Lower bounds start drafting earlier; both must be positive.
-    llamacpp_draft_max_len: int = field(
-        default_factory=lambda: max(1, _int("LLAMACPP_DRAFT_MAX_LEN", 5))
-    )
-    llamacpp_draft_min_len: int = field(
-        default_factory=lambda: max(1, _int("LLAMACPP_DRAFT_MIN_LEN", 5))
-    )
-    # Optional context size for the speculative-decoding draft model; 0 keeps
-    # the engine default and only emits --draft-ctx-size when explicitly set.
-    llamacpp_draft_ctx_size: int = field(
-        default_factory=lambda: max(0, _int("LLAMACPP_DRAFT_CTX_SIZE", 0))
-    )
-    # Optional speculative-decoding mode (llama.cpp `--spec-type`): `none` or
-    # empty disables drafting; `draft-mtp` selects the Qwen3.5 multi-token
-    # prediction drafter, `draft-dspark`/`draft-dflash`/`draft-eagle3` select the
-    # equivalent draft families for other targets.
-    llamacpp_spec_type: str = field(
-        default_factory=lambda: os.getenv("LLAMACPP_SPEC_TYPE", "").strip().lower()
-    )
-    # Minimum chunk size (tokens) for prefix reuse between related prompts;
-    # 0 disables the extra reuse pass.
-    llamacpp_cache_reuse: int = field(
-        default_factory=lambda: max(0, _int("LLAMACPP_CACHE_REUSE", 0))
-    )
-    llamacpp_embeddings: bool = field(
-        default_factory=lambda: (
-            os.getenv("LLAMACPP_EMBEDDINGS", "false").strip().lower() in {"1", "true", "yes"}
-        )
-    )
-    llamacpp_cache_prompt: bool = field(
-        default_factory=lambda: (
-            os.getenv("LLAMACPP_CACHE_PROMPT", "true").strip().lower() in {"1", "true", "yes"}
-        )
-    )
-    llamacpp_cache_ram_mib: int = field(
-        default_factory=lambda: max(0, _int("LLAMACPP_CACHE_RAM_MIB", 0))
-    )
-    llamacpp_cache_type_k: str = field(
-        default_factory=lambda: os.getenv("LLAMACPP_CACHE_TYPE_K", "")
-    )
-    llamacpp_cache_type_v: str = field(
-        default_factory=lambda: os.getenv("LLAMACPP_CACHE_TYPE_V", "")
-    )
-    llamacpp_log_file: str = field(
-        default_factory=lambda: os.getenv("LLAMACPP_LOG_FILE", "logs/llama-server.log")
-    )
-    llamacpp_log_max_mib: int = field(
-        default_factory=lambda: max(1, _int("LLAMACPP_LOG_MAX_MIB", 50))
-    )
-    llamacpp_restart_enabled: bool = field(
-        default_factory=lambda: (
-            os.getenv("LLAMACPP_RESTART_ENABLED", "true").strip().lower() in {"1", "true", "yes"}
-        )
-    )
-    llamacpp_max_restarts: int = field(
-        default_factory=lambda: max(0, _int("LLAMACPP_MAX_RESTARTS", 5))
-    )
-    llamacpp_restart_delay_seconds: float = field(
-        default_factory=lambda: max(0.1, _float("LLAMACPP_RESTART_DELAY_SECONDS", 3.0))
-    )
-    llamacpp_startup_timeout_seconds: float = field(
-        default_factory=lambda: max(1.0, _float("LLAMACPP_STARTUP_TIMEOUT_SECONDS", 300.0))
-    )
-    ollama_keep_alive: str = field(default_factory=lambda: os.getenv("OLLAMA_KEEP_ALIVE", "30m"))
-    # Qwen3-family models think by default, which silently consumes the token
-    # budget with reasoning. Default to explicit non-thinking unless a request
-    # (or this env var) opts in.
-    ollama_think_default: bool = field(
-        default_factory=lambda: (
-            os.getenv("OLLAMA_DEFAULT_THINK", "false").strip().lower() in {"1", "true", "yes"}
-        )
-    )
-    max_context_length: int = field(
-        default_factory=lambda: max(512, _int("MAX_CONTEXT_LENGTH", 262144))
-    )
-    max_output_tokens: int = field(default_factory=lambda: max(1, _int("MAX_OUTPUT_TOKENS", 2048)))
-    max_embedding_batch_size: int = field(
-        default_factory=lambda: max(1, _int("MAX_EMBEDDING_BATCH_SIZE", 64))
-    )
+    llamacpp_url: str = LLAMACPP_URL
+    llamacpp_managed: bool = LLAMACPP_MANAGED
+    llamacpp_server: str = LLAMACPP_SERVER
+    llamacpp_model: str = LLAMACPP_MODEL
+    llamacpp_model_map_raw: str = LLAMACPP_MODEL_MAP_RAW
+    model_directory: Path = MODEL_DIRECTORY
+    llamacpp_alias: str = LLAMACPP_ALIAS
+    llamacpp_host: str = LLAMACPP_HOST
+    llamacpp_port: int = LLAMACPP_PORT
+    llamacpp_threads: int = LLAMACPP_THREADS
+    llamacpp_batch_threads: int = LLAMACPP_BATCH_THREADS
+    llamacpp_batch_size: int = LLAMACPP_BATCH_SIZE
+    llamacpp_ubatch_size: int = LLAMACPP_UBATCH_SIZE
+    llamacpp_parallel: int = LLAMACPP_PARALLEL
+    llamacpp_gpu_layers: int = LLAMACPP_GPU_LAYERS
+    llamacpp_flash_attention: bool = LLAMACPP_FLASH_ATTENTION
+    llamacpp_jinja: bool = LLAMACPP_JINJA
+    llamacpp_metrics: bool = LLAMACPP_METRICS
+    llamacpp_mlock: bool = LLAMACPP_MLOCK
+    llamacpp_reasoning_format: str = LLAMACPP_REASONING_FORMAT
+    llamacpp_reasoning: str = LLAMACPP_REASONING
+    llamacpp_rope_scaling: str = LLAMACPP_ROPE_SCALING
+    llamacpp_rope_scale: float = LLAMACPP_ROPE_SCALE
+    llamacpp_pooling: str = LLAMACPP_POOLING
+    llamacpp_mmproj: str = LLAMACPP_MMPROJ
+    llamacpp_draft_model: str = LLAMACPP_DRAFT_MODEL
+    llamacpp_draft_max_len: int = LLAMACPP_DRAFT_MAX_LEN
+    llamacpp_draft_min_len: int = LLAMACPP_DRAFT_MIN_LEN
+    llamacpp_draft_ctx_size: int = LLAMACPP_DRAFT_CTX_SIZE
+    llamacpp_spec_type: str = LLAMACPP_SPEC_TYPE
+    llamacpp_cache_reuse: int = LLAMACPP_CACHE_REUSE
+    llamacpp_embeddings: bool = LLAMACPP_EMBEDDINGS
+    llamacpp_cache_prompt: bool = LLAMACPP_CACHE_PROMPT
+    llamacpp_cache_ram_mib: int = LLAMACPP_CACHE_RAM_MIB
+    llamacpp_cache_type_k: str = LLAMACPP_CACHE_TYPE_K
+    llamacpp_cache_type_v: str = LLAMACPP_CACHE_TYPE_V
+    llamacpp_log_file: str = LLAMACPP_LOG_FILE
+    llamacpp_log_max_mib: int = LLAMACPP_LOG_MAX_MIB
+    llamacpp_restart_enabled: bool = LLAMACPP_RESTART_ENABLED
+    llamacpp_max_restarts: int = LLAMACPP_MAX_RESTARTS
+    llamacpp_restart_delay_seconds: float = LLAMACPP_RESTART_DELAY_SECONDS
+    llamacpp_startup_timeout_seconds: float = LLAMACPP_STARTUP_TIMEOUT_SECONDS
+    ollama_keep_alive: str = OLLAMA_KEEP_ALIVE
+    ollama_think_default: bool = OLLAMA_DEFAULT_THINK
+    max_context_length: int = MAX_CONTEXT_LENGTH
+    max_output_tokens: int = MAX_OUTPUT_TOKENS
+    max_embedding_batch_size: int = MAX_EMBEDDING_BATCH_SIZE
 
     @property
     def request_timeout_seconds(self) -> float:
@@ -446,7 +309,7 @@ class Settings:
         if not fallback and self.llamacpp_model:
             fallback = _model_id_from_path(self.llamacpp_model)
         fallback = fallback or "qwen3.5-9b"
-        return _csv("MODEL_REGISTRY", fallback)
+        return _split_csv(MODEL_REGISTRY or fallback)
 
     @property
     def embedding_models(self) -> tuple[str, ...]:
@@ -484,7 +347,7 @@ class Settings:
     def ollama_models(self) -> tuple[str, ...]:
         if self.model_routes:
             return self.inference_models
-        return _csv("OLLAMA_MODELS", ",".join(self.inference_models))
+        return _split_csv(OLLAMA_MODELS or ",".join(self.inference_models))
 
 
 settings = Settings()

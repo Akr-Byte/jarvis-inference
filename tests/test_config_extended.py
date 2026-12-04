@@ -1,65 +1,45 @@
+from inference import config
 from inference.config import Settings, _available_cores
 
 
-def test_settings_parse_environment(monkeypatch) -> None:
+def test_settings_are_code_controlled_not_env_driven(monkeypatch) -> None:
+    """Operational tunables are code constants; the environment cannot override them."""
     monkeypatch.setenv("INFERENCE_PORT", "9090")
     monkeypatch.setenv("MAX_CONCURRENT_REQUESTS", "3")
     monkeypatch.setenv("MAX_QUEUE_SIZE", "4")
-    monkeypatch.setenv("MODEL_REGISTRY", "qwen3:1.7b, qwen3:4b")
 
     settings = Settings()
 
-    assert settings.port == 9090
-    assert settings.max_concurrent_requests == 3
-    assert settings.max_queue_size == 4
-    assert settings.models == ("qwen3:1.7b", "qwen3:4b")
-    assert settings.inference_models == ("qwen3:1.7b", "qwen3:4b", "nomic-embed-text")
-    assert settings.ollama_models == settings.inference_models
+    assert settings.port == 8080
+    assert settings.max_concurrent_requests == 4
+    assert settings.max_queue_size == 64
 
 
-def test_settings_treat_empty_numeric_values_as_defaults(monkeypatch) -> None:
-    """Templated .env files frequently leave numeric values blank."""
-    monkeypatch.setenv("MAX_CONCURRENT_REQUESTS", "")
-    monkeypatch.setenv("LLAMACPP_THREADS", "  ")
-    monkeypatch.setenv("QUEUE_TIMEOUT_SECONDS", "")
-
+def test_defaults_are_valid() -> None:
     settings = Settings()
 
-    assert settings.max_concurrent_requests == 1
-    assert settings.llamacpp_threads >= 1
-    assert settings.queue_timeout_seconds == 90.0
-
-
-def test_settings_enforce_safe_minimums(monkeypatch) -> None:
-    monkeypatch.setenv("MAX_CONCURRENT_REQUESTS", "0")
-    monkeypatch.setenv("MAX_QUEUE_SIZE", "-1")
-    monkeypatch.setenv("MAX_LOADED_MODELS", "0")
-    monkeypatch.setenv("MEMORY_BUDGET_GB", "0.1")
-    monkeypatch.setenv("MEMORY_HEADROOM_GB", "0.1")
-    monkeypatch.setenv("BACKEND_HTTP_TIMEOUT_SECONDS", "0.1")
-    monkeypatch.setenv("SHUTDOWN_TIMEOUT_SECONDS", "0.1")
-
-    settings = Settings()
-
-    assert settings.max_concurrent_requests == 1
-    # maxsize=0 means unbounded for asyncio.Queue; the safe minimum is 1.
-    assert settings.max_queue_size == 1
-    assert settings.max_loaded_models == 1
-    assert settings.memory_budget_gb == 0.5
-    assert settings.memory_headroom_gb == 1.0
-    assert settings.backend_http_timeout_seconds == 1
-    assert settings.shutdown_timeout_seconds == 1
+    assert settings.max_concurrent_requests >= 1
+    assert settings.max_queue_size >= 1
+    assert settings.max_loaded_models >= 1
+    assert settings.memory_budget_gb >= 1
+    assert settings.memory_headroom_gb >= 1
+    assert settings.backend_http_timeout_seconds >= 1
+    assert settings.shutdown_timeout_seconds >= 1
+    assert settings.max_context_length >= 512
+    assert settings.max_output_tokens < settings.max_context_length
 
 
 def test_managed_llamacpp_workstation_configuration(monkeypatch) -> None:
-    monkeypatch.setenv("LLAMACPP_MANAGED", "true")
-    monkeypatch.setenv("LLAMACPP_MODEL", "/models/model-00001-of-00004.gguf")
-    monkeypatch.setenv("LLAMACPP_ALIAS", "workstation")
-    monkeypatch.setenv("LLAMACPP_PORT", "9001")
-    monkeypatch.setenv("MAX_CONTEXT_LENGTH", "131072")
-    monkeypatch.delenv("MODEL_REGISTRY", raising=False)
+    monkeypatch.setattr(config, "MODEL_REGISTRY", "", raising=False)
 
-    settings = Settings()
+    settings = Settings(
+        llamacpp_managed=True,
+        llamacpp_url="",
+        llamacpp_model="/models/model-00001-of-00004.gguf",
+        llamacpp_alias="workstation",
+        llamacpp_port=9001,
+        max_context_length=131072,
+    )
 
     assert settings.llamacpp_managed
     assert settings.llamacpp_base_url == "http://127.0.0.1:9001"
@@ -69,34 +49,25 @@ def test_managed_llamacpp_workstation_configuration(monkeypatch) -> None:
 
 
 def test_model_map_registers_multiple_runtime_profiles(monkeypatch) -> None:
-    monkeypatch.setenv("LLAMACPP_MODEL_MAP", "coder=/models/coder.gguf;chat=/models/chat.gguf")
-    monkeypatch.delenv("MODEL_REGISTRY", raising=False)
-    monkeypatch.delenv("DEFAULT_MODEL", raising=False)
+    monkeypatch.setattr(config, "MODEL_REGISTRY", "", raising=False)
 
-    settings = Settings()
+    settings = Settings(llamacpp_model_map_raw="coder=/models/coder.gguf;chat=/models/chat.gguf")
 
     assert settings.llamacpp_model_map == {
         "coder": "/models/coder.gguf",
         "chat": "/models/chat.gguf",
     }
     assert settings.models == ("coder", "chat")
-    assert settings.default_model == "coder"
 
 
-def test_context_default_matches_documented_limit(monkeypatch) -> None:
-    monkeypatch.delenv("MAX_CONTEXT_LENGTH", raising=False)
-
+def test_context_default_matches_documented_limit() -> None:
     settings = Settings()
 
     assert settings.max_context_length == 262144
 
 
-def test_active_backend_reports_ollama_without_llamacpp(monkeypatch) -> None:
-    monkeypatch.setenv("INFERENCE_BACKEND", "ollama")
-    monkeypatch.setenv("LLAMACPP_MANAGED", "false")
-    monkeypatch.delenv("LLAMACPP_URL", raising=False)
-
-    settings = Settings()
+def test_active_backend_reports_ollama_without_llamacpp() -> None:
+    settings = Settings(backend="ollama", llamacpp_managed=False, llamacpp_url="")
 
     assert settings.active_backend == "ollama"
 
