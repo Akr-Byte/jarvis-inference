@@ -59,7 +59,7 @@ async def test_missing_model_file_is_rejected_before_unloading_current_model(mon
     monkeypatch.setattr(settings, "llamacpp_model", "/nonexistent/default.gguf")
     monkeypatch.setattr(settings, "llamacpp_model_map_raw", "missing-model=/nonexistent/model.gguf")
     monkeypatch.setattr(settings, "llamacpp_url", "http://127.0.0.1:8081")
-    monkeypatch.setenv("MODEL_REGISTRY", "missing-model")
+    monkeypatch.setattr("inference.config.MODEL_REGISTRY", "missing-model")
     started: list[object] = []
 
     async def no_start(*args, **kwargs):

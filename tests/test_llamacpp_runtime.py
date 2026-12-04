@@ -196,6 +196,8 @@ async def test_stop_terminates_only_owned_child(monkeypatch, tmp_path) -> None:
 
 @pytest.mark.asyncio
 async def test_start_creates_managed_child_and_reports_owned_pid(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr(settings, "llamacpp_embeddings", False)
+
     class Child:
         pid = 4321
         returncode = None
