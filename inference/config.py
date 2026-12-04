@@ -176,7 +176,15 @@ class Settings:
     tenant_api_keys_raw: str = field(
         default_factory=lambda: os.getenv("INFERENCE_TENANT_API_KEYS", "").strip()
     )
-    allow_insecure_no_auth: bool = INFERENCE_ALLOW_INSECURE_NO_AUTH
+    # Deployment security switch: explicit opt-in for isolated local dev.
+    # This is NOT a tunable policy default; it only relaxes key requirement
+    # when set deliberately in the environment for a non-production instance.
+    allow_insecure_no_auth: bool = field(
+        default_factory=lambda: (
+            os.getenv("INFERENCE_ALLOW_INSECURE_NO_AUTH", "false").strip().lower()
+            in {"1", "true", "yes"}
+        )
+    )
     max_concurrent_requests: int = MAX_CONCURRENT_REQUESTS
     max_queue_size: int = MAX_QUEUE_SIZE
     max_request_body_mib: float = MAX_REQUEST_BODY_MIB
