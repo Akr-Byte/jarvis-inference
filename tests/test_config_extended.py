@@ -34,6 +34,7 @@ def test_managed_llamacpp_workstation_configuration(monkeypatch) -> None:
 
     settings = Settings(
         llamacpp_managed=True,
+        llamacpp_url="",
         llamacpp_model="/models/model-00001-of-00004.gguf",
         llamacpp_alias="workstation",
         llamacpp_port=9001,
