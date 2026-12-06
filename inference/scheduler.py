@@ -1554,7 +1554,7 @@ class Scheduler:
             except TimeoutError as exc:
                 error = InferenceError(
                     "MODEL_TIMEOUT",
-                    f"Streaming request timed out after {settings.stream_timeout_seconds:.1f}s",
+                    f"No upstream streaming chunk received for {settings.stream_timeout_seconds:.1f}s",
                     True,
                     504,
                 )
