@@ -114,9 +114,7 @@ def run_one(index: int) -> dict[str, Any]:
             "stream_options": {"include_usage": True},
         }
     ).encode()
-    request = urllib.request.Request(
-        f"{BASE_URL}/chat/completions", data=payload, headers=headers
-    )
+    request = urllib.request.Request(f"{BASE_URL}/chat/completions", data=payload, headers=headers)
     started = time.perf_counter()
     first_token_at: float | None = None
     prompt_tokens: int | None = None
@@ -139,7 +137,9 @@ def run_one(index: int) -> dict[str, Any]:
                 choices = event.get("choices") or []
                 if choices:
                     delta = choices[0].get("delta") or {}
-                    if any(delta.get(key) for key in ("content", "reasoning_content", "tool_calls")):
+                    if any(
+                        delta.get(key) for key in ("content", "reasoning_content", "tool_calls")
+                    ):
                         chunks += 1
                         if first_token_at is None:
                             first_token_at = time.perf_counter()
