@@ -195,6 +195,7 @@ def main() -> int:
     after = host_snapshot()
 
     successful = [sample for sample in samples if sample["ok"]]
+
     def values(key: str) -> list[float]:
         return [float(sample[key]) for sample in successful if sample.get(key) is not None]
 
