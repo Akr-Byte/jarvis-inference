@@ -10,7 +10,7 @@ Environment variables:
   REQUESTS                 Number of measured samples (default: 3)
   WARMUP_REQUESTS         Unmeasured warm-up requests (default: 0)
   CONCURRENCY              Concurrent clients (default: 1)
-  REQUEST_TIMEOUT_SECONDS  Per-request timeout (default: 1800)
+  SOCKET_TIMEOUT_SECONDS    Socket read timeout (default: 1800)
   OUTPUT_JSON              Optional path to write the complete JSON report
 """
 
@@ -36,7 +36,7 @@ MAX_TOKENS = max(1, int(os.getenv("MAX_TOKENS", "128")))
 REQUESTS = max(1, int(os.getenv("REQUESTS", "3")))
 WARMUP_REQUESTS = max(0, int(os.getenv("WARMUP_REQUESTS", "0")))
 CONCURRENCY = max(1, int(os.getenv("CONCURRENCY", "1")))
-REQUEST_TIMEOUT = max(1, int(os.getenv("REQUEST_TIMEOUT_SECONDS", "1800")))
+SOCKET_TIMEOUT = max(1, int(os.getenv("SOCKET_TIMEOUT_SECONDS", "1800")))
 OUTPUT_JSON = os.getenv("OUTPUT_JSON", "")
 
 # Repeated neutral text makes prompt size reproducible without requiring a
@@ -124,7 +124,7 @@ def run_one(index: int) -> dict[str, Any]:
     chunks = 0
 
     try:
-        with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT) as response:
+        with urllib.request.urlopen(request, timeout=SOCKET_TIMEOUT) as response:
             for raw in response:
                 line = raw.decode("utf-8", "replace").strip()
                 if not line.startswith("data: "):
@@ -210,7 +210,7 @@ def main() -> int:
             "requests": REQUESTS,
             "warmup_requests": WARMUP_REQUESTS,
             "concurrency": CONCURRENCY,
-            "request_timeout_seconds": REQUEST_TIMEOUT,
+            "socket_timeout_seconds": SOCKET_TIMEOUT,
         },
         "summary": {
             "successful_requests": len(successful),
