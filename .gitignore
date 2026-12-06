@@ -1,12 +1,5 @@
-.idea/
-.venv/
-__pycache__/
-.pytest_cache/
-.ruff_cache/
-.coverage
-.env
+# ignore local venv files
+venv/
+*.venv
 *.pyc
-*.egg-info/
-benchmarks/*.json
-.upgrade-state
-config/providers.yaml
+__pycache__/

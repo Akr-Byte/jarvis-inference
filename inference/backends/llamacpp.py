@@ -118,7 +118,8 @@ class LlamaCppBackend:
         out = []
         for item in items:
             if isinstance(item, str):
-                out.append(item); continue
+                out.append(item)
+                continue
             mid = item.get("id") or item.get("name") or item.get("model")
             if mid:
                 out.append(str(mid))
