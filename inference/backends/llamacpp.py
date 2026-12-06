@@ -112,7 +112,17 @@ class LlamaCppBackend:
             # same contract as health()), not leak a raw httpx exception
             # through the scheduler readiness path.
             return []
-        return [str(item["id"]) for item in response.json().get("data", [])]
+        body = response.json()
+        # OpenAI-compatible llama-server may return `data`; this stack's llama-server returns `models`.
+        items = body.get("data") or body.get("models") or []
+        out = []
+        for item in items:
+            if isinstance(item, str):
+                out.append(item); continue
+            mid = item.get("id") or item.get("name") or item.get("model")
+            if mid:
+                out.append(str(mid))
+        return out
 
     async def loaded_models(self) -> list[str]:
         # llama-server serves exactly one model. Its OpenAI model catalog is
