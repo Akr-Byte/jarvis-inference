@@ -427,7 +427,7 @@ from the gateway's terminal usage event rather than estimating token counts from
 Configure a run with environment variables, for example:
 
 ```bash
-PROMPT_CHARS=16000 MAX_TOKENS=512 REQUESTS=3 CONCURRENCY=1 \
+PROMPT_CHARS=16000 MAX_TOKENS=512 REQUESTS=3 WARMUP_REQUESTS=1 CONCURRENCY=1 \
   OUTPUT_JSON=benchmark-16k.json bash scripts/benchmark.sh
 ```
 
