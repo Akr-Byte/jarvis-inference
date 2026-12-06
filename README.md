@@ -384,8 +384,8 @@ Engine tuning compared with direct `llama-server` use:
   intentionally uses `MAX_CONCURRENT_REQUESTS=4` with `LLAMACPP_PARALLEL=1`: the gateway accepts a
   short burst while the single engine slot pipelines requests. Managed mode warns about a mismatch
   because its admission path has different timeout behaviour. Raising `LLAMACPP_PARALLEL` is only
-  worthwhile after measuring p95 TTFT and aggregate tokens/s; the current 8-thread/1-slot values
-  beat 12-thread and 2-slot candidates in `docs/benchmarks/qwen3-local/results/multislot/COMPARISON.md`.
+  worthwhile after measuring p95 TTFT, aggregate tokens/s and memory use on the target host. The
+  Compose fallback is one slot; set `LLAMACPP_PARALLEL` explicitly when a measured profile justifies it.
 - Managed mode binds `llama-server` to loopback by default. The engine has no authentication of its
   own, so binding it to a public interface bypasses gateway auth, admission and queueing.
 
@@ -418,10 +418,24 @@ by `docker-compose.yml`, and the entrypoint capability-probes every optional fla
 engine port is published on loopback only; the authenticated gateway remains the sole client entry
 point. Resource limits are derived from `LLAMACPP_THREADS` and `MEMORY_BUDGET_GB`.
 
-Run `bash scripts/benchmark.sh` before and after tuning. It reports median total latency, time to
-first token and decode tokens/s for the configured default model. Set `CONCURRENCY=4 REQUESTS=8`
-to also report wall time, p95 time-to-first-token and aggregate output tokens/s; compare those
-numbers across thread/slot candidates before changing engine defaults.
+Run `bash scripts/benchmark.sh` before and after tuning. The harness sends a reproducible prompt
+and reports total latency, TTFT, prompt/prefill tokens per second, decode tokens per second,
+aggregate output throughput, per-sample results and best-effort host telemetry (CPU topology,
+frequency, RAM availability and temperatures when exposed by psutil). It uses actual token counts
+from the gateway's terminal usage event rather than estimating token counts from characters.
+
+Configure a run with environment variables, for example:
+
+```bash
+PROMPT_CHARS=16000 MAX_TOKENS=512 REQUESTS=3 CONCURRENCY=1 \
+  OUTPUT_JSON=benchmark-16k.json bash scripts/benchmark.sh
+```
+
+`PROMPT_CHARS` controls approximate input size; the report records actual `prompt_tokens`. Use
+separate runs for short prompts, realistic coding-agent prompts and long-context prompts. Keep
+concurrency at 1 while tuning single-request latency, then test 2+ only to measure queueing and
+aggregate throughput. Compare runs with the same model, prompt size, output limit, cache state and
+thermal conditions. The script exits non-zero if any sample fails.
 
 The constrained Ollama example is [.env.constrained-homelab.example](.env.constrained-homelab.example).
 It keeps 8K context, one active generation and the standalone Ollama backend. The installer creates
