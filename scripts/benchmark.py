@@ -88,13 +88,13 @@ def host_snapshot() -> dict[str, Any]:
         if temperatures:
             snapshot["temperatures_c"] = {
                 name: [
-                    {"label": item.label or item.sensor, "current": item.current}
+                    {"label": getattr(item, "label", ""), "current": item.current}
                     for item in entries
                     if item.current is not None
                 ]
                 for name, entries in temperatures.items()
             }
-    except (ImportError, AttributeError, OSError):
+    except Exception:  # Host telemetry must never prevent a benchmark run.
         pass
     return snapshot
 
