@@ -102,7 +102,7 @@ def test_benchmark_reports_concurrency_p95_and_reads_env_without_sourcing() -> N
     # environment loader non-executable and verify the harness owns the metrics.
     assert 'exec python3 "$ROOT/scripts/benchmark.py"' in script
     assert 'source "$ROOT/.env"' not in script
-    assert "CONCURRENCY = max(1, int(os.getenv(\"CONCURRENCY\", \"1\")))" in harness
+    assert 'CONCURRENCY = max(1, int(os.getenv("CONCURRENCY", "1")))' in harness
     assert "ThreadPoolExecutor" in harness
     assert '"ttft_seconds": summarize(values("ttft_seconds"))' in harness
     assert '"aggregate_output_tokens_per_second"' in harness
