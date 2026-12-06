@@ -419,7 +419,7 @@ engine port is published on loopback only; the authenticated gateway remains the
 point. Resource limits are derived from `LLAMACPP_THREADS` and `MEMORY_BUDGET_GB`.
 
 Run `bash scripts/benchmark.sh` before and after tuning. The harness sends a reproducible prompt
-and reports total latency, TTFT, prompt/prefill tokens per second, decode tokens per second,
+and reports total latency, TTFT, prompt tokens per second to first token, decode tokens per second,
 aggregate output throughput, per-sample results and best-effort host telemetry (CPU topology,
 frequency, RAM availability and temperatures when exposed by psutil). It uses actual token counts
 from the gateway's terminal usage event rather than estimating token counts from characters.
