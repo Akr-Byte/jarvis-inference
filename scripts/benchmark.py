@@ -7,7 +7,8 @@ Environment variables:
   MODEL                    Served model alias (defaults to LLAMACPP_ALIAS)
   PROMPT_CHARS             Approximate input size in characters (default: 512)
   MAX_TOKENS               Requested output tokens (default: 128)
-  REQUESTS                 Number of samples (default: 3)
+  REQUESTS                 Number of measured samples (default: 3)
+  WARMUP_REQUESTS         Unmeasured warm-up requests (default: 0)
   CONCURRENCY              Concurrent clients (default: 1)
   REQUEST_TIMEOUT_SECONDS  Per-request timeout (default: 1800)
   OUTPUT_JSON              Optional path to write the complete JSON report
@@ -33,6 +34,7 @@ MODEL = os.getenv("MODEL", os.getenv("LLAMACPP_ALIAS", "qwen3.5-9b"))
 PROMPT_CHARS = max(1, int(os.getenv("PROMPT_CHARS", "512")))
 MAX_TOKENS = max(1, int(os.getenv("MAX_TOKENS", "128")))
 REQUESTS = max(1, int(os.getenv("REQUESTS", "3")))
+WARMUP_REQUESTS = max(0, int(os.getenv("WARMUP_REQUESTS", "0")))
 CONCURRENCY = max(1, int(os.getenv("CONCURRENCY", "1")))
 REQUEST_TIMEOUT = max(1, int(os.getenv("REQUEST_TIMEOUT_SECONDS", "1800")))
 OUTPUT_JSON = os.getenv("OUTPUT_JSON", "")
@@ -159,7 +161,7 @@ def run_one(index: int) -> dict[str, Any]:
             "ttft_seconds": round(ttft, 3) if ttft is not None else None,
             "prompt_tokens": prompt_tokens,
             "completion_tokens": completion_tokens,
-            "prefill_tokens_per_second": (
+            "prompt_tokens_per_second_to_first_token": (
                 round(prompt_tokens / ttft, 3)
                 if prompt_tokens is not None and ttft and ttft > 0
                 else None
@@ -182,6 +184,7 @@ def run_one(index: int) -> dict[str, Any]:
 
 def main() -> int:
     before = host_snapshot()
+    warmup_samples = [run_one(-(i + 1)) for i in range(WARMUP_REQUESTS)]
     wall_started = time.perf_counter()
     if CONCURRENCY == 1:
         samples = [run_one(i + 1) for i in range(REQUESTS)]
@@ -204,6 +207,7 @@ def main() -> int:
             "prompt_chars": PROMPT_CHARS,
             "max_output_tokens": MAX_TOKENS,
             "requests": REQUESTS,
+            "warmup_requests": WARMUP_REQUESTS,
             "concurrency": CONCURRENCY,
             "request_timeout_seconds": REQUEST_TIMEOUT,
         },
@@ -213,12 +217,15 @@ def main() -> int:
             "wall_seconds": round(wall_seconds, 3),
             "total_latency_seconds": summarize(values("total_seconds")),
             "ttft_seconds": summarize(values("ttft_seconds")),
-            "prefill_tokens_per_second": summarize(values("prefill_tokens_per_second")),
+            "prompt_tokens_per_second_to_first_token": summarize(
+                values("prompt_tokens_per_second_to_first_token")
+            ),
             "decode_tokens_per_second": summarize(values("decode_tokens_per_second")),
             "aggregate_output_tokens_per_second": round(total_tokens / max(wall_seconds, 0.001), 3),
         },
         "host_before": before,
         "host_after": after,
+        "warmup_samples": warmup_samples,
         "samples": samples,
     }
     rendered = json.dumps(report, indent=2)
