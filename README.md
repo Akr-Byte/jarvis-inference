@@ -191,7 +191,7 @@ directory read-only at `/models`; the shipped `.env` pins
 | `QUEUE_TIMEOUT_SECONDS` | `90` | Waiting time before an unslotted request is rejected. |
 | `EMBEDDING_TIMEOUT_SECONDS` | `30` | Embedding request timeout. |
 | `CHAT_TIMEOUT_SECONDS` | `300` | Non-streaming chat timeout. |
-| `STREAM_TIMEOUT_SECONDS` | `300` | Streaming read timeout. |
+| `STREAM_TIMEOUT_SECONDS` | `300` | Maximum wait for the next upstream streaming chunk (idle timeout); total generation may run longer while chunks continue arriving. |
 | `SHUTDOWN_TIMEOUT_SECONDS` | `30` | Graceful-shutdown bound for the scheduler. |
 | `MODEL_REFRESH_SECONDS` | `15` | Model-state refresh cadence. |
 | `CIRCUIT_FAILURE_THRESHOLD` / `CIRCUIT_RECOVERY_SECONDS` | `3` / `15` | Circuit breaker thresholds. |

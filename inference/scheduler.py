@@ -1441,52 +1441,61 @@ class Scheduler:
             started = time.perf_counter()
             saw_done = False
             try:
-                async with asyncio.timeout(settings.stream_timeout_seconds):
-                    async for line in route.backend.stream(route.upstream_model, payload):
-                        now = time.perf_counter()
-                        if first_token is None:
-                            first_token = now
-                            TTFT.labels(model=model).observe(now - started)
-                        try:
-                            event = json.loads(line)
-                        except (TypeError, ValueError):
-                            event = None
-                        if not isinstance(event, dict):
-                            event = None
-                        if line.strip() == "[DONE]":
-                            # OpenAI-style providers end with the [DONE]
-                            # sentinel instead of Ollama's done event (GW-21).
-                            saw_done = True
-                        if event and event.get("done"):
-                            saw_done = True
-                            load = float(event.get("load_duration") or 0) / 1e9
-                            generation = float(event.get("eval_duration") or 0) / 1e9
-                            completion = int(event.get("eval_count") or 0)
-                            if load:
-                                MODEL_LOAD.labels(model=model).observe(load)
+                upstream = aiter(route.backend.stream(route.upstream_model, payload))
+                while True:
+                    try:
+                        # Bound the wait for the *next* upstream chunk, not the
+                        # total generation. Long CPU-bound generations may run
+                        # longer than this as long as the backend keeps producing
+                        # chunks; a stalled backend still fails promptly.
+                        async with asyncio.timeout(settings.stream_timeout_seconds):
+                            line = await anext(upstream)
+                    except StopAsyncIteration:
+                        break
+                    now = time.perf_counter()
+                    if first_token is None:
+                        first_token = now
+                        TTFT.labels(model=model).observe(now - started)
+                    try:
+                        event = json.loads(line)
+                    except (TypeError, ValueError):
+                        event = None
+                    if not isinstance(event, dict):
+                        event = None
+                    if line.strip() == "[DONE]":
+                        # OpenAI-style providers end with the [DONE]
+                        # sentinel instead of Ollama's done event (GW-21).
+                        saw_done = True
+                    if event and event.get("done"):
+                        saw_done = True
+                        load = float(event.get("load_duration") or 0) / 1e9
+                        generation = float(event.get("eval_duration") or 0) / 1e9
+                        completion = int(event.get("eval_count") or 0)
+                        if load:
+                            MODEL_LOAD.labels(model=model).observe(load)
+                        if generation:
+                            GENERATION_DURATION.labels(model=model).observe(generation)
+                        if completion:
+                            TOKENS.labels(model=model, kind="completion").inc(completion)
                             if generation:
-                                GENERATION_DURATION.labels(model=model).observe(generation)
-                            if completion:
-                                TOKENS.labels(model=model, kind="completion").inc(completion)
-                                if generation:
-                                    TOKENS_PER_SECOND.labels(model=model).observe(
-                                        completion / generation
-                                    )
-                        openai_usage = event.get("usage") if event else None
-                        if isinstance(openai_usage, dict) and openai_usage:
-                            # OpenAI-style usage chunk (with
-                            # stream_options.include_usage); it always
-                            # immediately precedes [DONE].
-                            saw_done = True
-                            prompt = int(openai_usage.get("prompt_tokens") or 0)
-                            completion = int(openai_usage.get("completion_tokens") or 0)
-                            if prompt:
-                                TOKENS.labels(model=model, kind="prompt").inc(prompt)
-                            if completion:
-                                TOKENS.labels(model=model, kind="completion").inc(completion)
-                        # Pass the already-decoded event to the API layer so a
-                        # per-token SSE line is never parsed twice.
-                        yield StreamLine(line, event)
+                                TOKENS_PER_SECOND.labels(model=model).observe(
+                                    completion / generation
+                                )
+                    openai_usage = event.get("usage") if event else None
+                    if isinstance(openai_usage, dict) and openai_usage:
+                        # OpenAI-style usage chunk (with
+                        # stream_options.include_usage); it always
+                        # immediately precedes [DONE].
+                        saw_done = True
+                        prompt = int(openai_usage.get("prompt_tokens") or 0)
+                        completion = int(openai_usage.get("completion_tokens") or 0)
+                        if prompt:
+                            TOKENS.labels(model=model, kind="prompt").inc(prompt)
+                        if completion:
+                            TOKENS.labels(model=model, kind="completion").inc(completion)
+                    # Pass the already-decoded event to the API layer so a
+                    # per-token SSE line is never parsed twice.
+                    yield StreamLine(line, event)
                 if not saw_done:
                     # A backend stream that ends without its terminal event is
                     # an incomplete generation, not a success (GW-20).
@@ -1546,7 +1555,7 @@ class Scheduler:
             except TimeoutError as exc:
                 error = InferenceError(
                     "MODEL_TIMEOUT",
-                    f"Streaming request timed out after {settings.stream_timeout_seconds:.1f}s",
+                    f"No upstream streaming chunk received for {settings.stream_timeout_seconds:.1f}s",
                     True,
                     504,
                 )
