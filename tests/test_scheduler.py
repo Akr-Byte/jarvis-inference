@@ -823,3 +823,48 @@ async def test_stale_sweep_cancels_abandoned_stream_task(scheduler: Scheduler) -
     assert lease.released
     await asyncio.gather(task, return_exceptions=True)
     assert task.cancelled()
+
+
+@pytest.mark.asyncio
+async def test_stream_timeout_is_idle_timeout_not_total_duration(
+    scheduler: Scheduler, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stream may exceed the timeout overall when chunks keep arriving."""
+    monkeypatch.setattr(settings, "stream_timeout_seconds", 0.05)
+
+    class GradualBackend(FakeBackend):
+        async def stream(self, model: str, payload: dict):
+            for _ in range(4):
+                await asyncio.sleep(0.02)
+                yield '{"message":{"role":"assistant","content":"x"},"done":false}'
+            yield '{"done":true}'
+
+    scheduler._ollama = GradualBackend()
+    stream = await scheduler.stream({"model": "qwen3:1.7b", "messages": []})
+    chunks = [chunk async for chunk in stream]
+
+    assert len(chunks) == 5
+    assert scheduler.status()["queue_depth"] == 0
+
+
+@pytest.mark.asyncio
+async def test_stream_timeout_fails_when_backend_stops_emitting_chunks(
+    scheduler: Scheduler, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stalled upstream is still bounded by the per-chunk idle timeout."""
+    monkeypatch.setattr(settings, "stream_timeout_seconds", 0.01)
+
+    class StalledBackend(FakeBackend):
+        async def stream(self, model: str, payload: dict):
+            await asyncio.sleep(0.05)
+            yield '{"done":true}'
+
+    scheduler._ollama = StalledBackend()
+    stream = await scheduler.stream({"model": "qwen3:1.7b", "messages": []})
+
+    with pytest.raises(InferenceError) as exc:
+        async for _ in stream:
+            pass
+
+    assert exc.value.code == "MODEL_TIMEOUT"
+    assert scheduler.status()["queue_depth"] == 0
