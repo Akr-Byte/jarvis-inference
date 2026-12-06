@@ -96,12 +96,16 @@ def test_provider_compose_override_mounts_read_only_config() -> None:
 
 def test_benchmark_reports_concurrency_p95_and_reads_env_without_sourcing() -> None:
     script = (ROOT / "scripts" / "benchmark.sh").read_text(encoding="utf-8")
+    harness = (ROOT / "scripts" / "benchmark.py").read_text(encoding="utf-8")
 
-    assert 'CONCURRENCY="${CONCURRENCY:-1}"' in script
-    assert 'report["ttft_s"]["p95"]' in script
-    assert 'report["aggregate_output_tokens_per_s"]' in script
-    assert "ThreadPoolExecutor" in script
+    # The shell entrypoint delegates benchmark behavior to Python; keep its
+    # environment loader non-executable and verify the harness owns the metrics.
+    assert 'exec python3 "$ROOT/scripts/benchmark.py"' in script
     assert 'source "$ROOT/.env"' not in script
+    assert "CONCURRENCY = max(1, int(os.getenv(\"CONCURRENCY\", \"1\")))" in harness
+    assert "ThreadPoolExecutor" in harness
+    assert '"ttft_seconds": summarize(values("ttft_seconds"))' in harness
+    assert '"aggregate_output_tokens_per_second"' in harness
 
 
 def test_optional_nomic_embedding_profile_is_valid_and_opt_in() -> None:
