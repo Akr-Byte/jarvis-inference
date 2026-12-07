@@ -62,9 +62,13 @@ def test_gateway_image_has_no_pip_or_known_vulnerable_zlib() -> None:
 
 def test_model_directory_can_point_at_host_home() -> None:
     env_example = (ROOT / ".env.example").read_text(encoding="utf-8")
-    assert "MODEL_DIRECTORY=~/models" in env_example
+    assert "MODEL_DIRECTORY=" not in env_example
+    compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf-8"))
+    volumes = compose["services"]["llama-server"]["volumes"]
+    assert "~/models:/models:ro" in volumes
     installer = (ROOT / "scripts" / "install.sh").read_text(encoding="utf-8")
-    assert "MODEL_DIRECTORY" in installer
+    assert 'model_dir="$HOME/models"' in installer
+    assert 'model_dir="${MODEL_DIRECTORY' not in installer
     assert "$HOME" in installer, "installer must expand ~ to the host home directory"
 
 
@@ -79,8 +83,9 @@ def test_example_provider_document_is_valid_and_opt_in() -> None:
     assert document.default_embedding_model == "text-embedding-3-small"
 
     env_example = (ROOT / ".env.example").read_text(encoding="utf-8")
-    assert "# INFERENCE_PROVIDERS_CONFIG=/etc/jarvis/providers.yaml" in env_example
-    assert "\nINFERENCE_PROVIDERS_CONFIG=" not in env_example
+    assert "INFERENCE_PROVIDERS_CONFIG=" not in env_example
+    assert "# INFERENCE_PROVIDERS_CONFIG=" not in env_example
+    # Compose-level provider routing is verified in test_provider_compose_override_mounts_read_only_config.
 
 
 def test_provider_compose_override_mounts_read_only_config() -> None:
@@ -119,8 +124,13 @@ def test_optional_nomic_embedding_profile_is_valid_and_opt_in() -> None:
     assert document.default_embedding_model == "nomic-embed-text"
 
     env_example = (ROOT / ".env.example").read_text(encoding="utf-8")
-    assert "# NOMIC_EMBEDDING_GGUF=/models/" in env_example
-    assert "EMBEDDING_MODEL=qwen3.5-9b" in env_example
+    assert "NOMIC_EMBEDDING_GGUF=" not in env_example
+    assert "EMBEDDING_MODEL=qwen3.5-9b" not in env_example
+
+    base = yaml.safe_load((ROOT / "docker-compose.yml").read_text())
+    assert (
+        base["services"]["jarvis-inference"]["environment"]["EMBEDDING_MODEL"] == "nomic-embed-text"
+    )
 
     overlay = yaml.safe_load((ROOT / "docker-compose.nomic-embeddings.yml").read_text())
     embed = overlay["services"]["llama-embed-server"]
@@ -154,16 +164,20 @@ def test_provider_config_permissions_allow_container_app_user() -> None:
 
 def test_remote_gateway_configuration_is_documented() -> None:
     env_example = (ROOT / ".env.example").read_text(encoding="utf-8")
-    compose = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
-    assert "INFERENCE_BIND_ADDRESS=0.0.0.0" in env_example
-    assert "INFERENCE_BIND_ADDRESS:-127.0.0.1" in compose
-    assert "${MODEL_DIRECTORY:-./models}:/models:ro" in compose
-    assert "LLAMACPP_URL: http://llama-server:8080" in compose
-    assert "LLAMACPP_BIND_ADDRESS:-127.0.0.1" in compose
-    assert "LLAMACPP_THREADS=${LLAMACPP_THREADS:-8}" in compose
-    assert "LLAMACPP_BATCH_THREADS=${LLAMACPP_BATCH_THREADS:-8}" in compose
-    assert "MEMORY_BUDGET_GB:-56" in compose
-    assert "LLAMA_CTX_SIZE=${MAX_CONTEXT_LENGTH:-262144}" in compose
-    assert "pids_limit: 256" in compose
-    assert "start_period: 300s" in compose
-    assert "MAX_LOADED_MODELS=1" in env_example
+    compose_text = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+    compose = yaml.safe_load(compose_text)
+    llama = compose["services"]["llama-server"]
+    gateway = compose["services"]["jarvis-inference"]
+
+    assert "INFERENCE_BIND_ADDRESS=" not in env_example
+    assert any(port.startswith("0.0.0.0:8080:8080") for port in gateway["ports"])
+    assert "~/models:/models:ro" in llama["volumes"]
+    assert "LLAMACPP_URL: http://llama-server:8080" in compose_text
+    assert any(port.startswith("127.0.0.1:8081:8080") for port in llama["ports"])
+    assert "LLAMACPP_THREADS=8" in llama["environment"]
+    assert "LLAMACPP_BATCH_THREADS=8" in llama["environment"]
+    assert llama["mem_limit"] == "56g"
+    assert "LLAMA_CTX_SIZE=262144" in llama["environment"]
+    assert llama["pids_limit"] == 256
+    assert llama["healthcheck"]["start_period"] == "300s"
+    assert gateway["environment"]["MAX_LOADED_MODELS"] == "1"
