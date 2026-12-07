@@ -1,89 +1,32 @@
+"""Gateway circuit breaker: Core implementation + gateway status shape.
+
+The algorithm (single-trial half-open probing, trial timeout, abandon)
+lives in jarvis_core.resilience.CircuitBreaker (promoted in Core 0.21.0
+from this module's original implementation). This adapter keeps the
+gateway-facing API surface used by the scheduler/registry: positional
+``(failure_threshold, recovery_seconds, trial_timeout)`` construction,
+``allow/success/failure/abandon_trial``, and the ``status()`` dict.
+"""
+
 from __future__ import annotations
 
-import time
-from dataclasses import dataclass
+from jarvis_core.resilience import CircuitBreaker as _CoreCircuitBreaker
+from jarvis_core.resilience import CircuitOpenError, CircuitState
+
+__all__ = ["CircuitBreaker", "CircuitOpenError", "CircuitState"]
 
 
-class CircuitOpenError(Exception):
-    pass
-
-
-@dataclass
-class CircuitState:
-    failures: int = 0
-    opened_at: float | None = None
-    half_open: bool = False
-    trial_started_at: float | None = None
-
-
-class CircuitBreaker:
-    def __init__(
-        self,
-        failure_threshold: int,
-        recovery_seconds: float,
-        trial_timeout: float | None = None,
-    ) -> None:
-        self.failure_threshold = failure_threshold
-        self.recovery_seconds = recovery_seconds
-        # A half-open trial request that exits without reporting success or
-        # failure (client disconnect, admission rejection, abandonment) must
-        # not wedge the circuit forever: after `trial_timeout` a fresh trial
-        # is allowed.
-        self.trial_timeout = trial_timeout
-        self._state = CircuitState()
-
-    def allow(self) -> None:
-        state = self._state
-        if state.opened_at is None:
-            return
-        elapsed = time.monotonic() - state.opened_at
-        if elapsed < self.recovery_seconds:
-            raise CircuitOpenError("backend circuit is open")
-        if state.half_open:
-            trial_expired = (
-                self.trial_timeout is not None
-                and state.trial_started_at is not None
-                and time.monotonic() - state.trial_started_at > self.trial_timeout
-            )
-            if not trial_expired:
-                # A single trial request is already probing the backend
-                # (GW-12); concurrent callers must not flood it while it is
-                # half-open.
-                raise CircuitOpenError("backend circuit is open (half-open trial in progress)")
-        state.half_open = True
-        state.trial_started_at = time.monotonic()
-
-    def abandon_trial(self) -> None:
-        """Release a half-open trial whose outcome was never reported.
-
-        Called when an admitted trial request exits without reaching the
-        backend (admission rejection, cancellation before the backend call):
-        the circuit stays open, but the next caller may start a fresh trial
-        instead of every caller being rejected forever.
-        """
-        if self._state.half_open:
-            self._state.half_open = False
-            self._state.trial_started_at = None
-
-    def success(self) -> None:
-        self._state = CircuitState()
-
-    def failure(self) -> None:
-        state = self._state
-        if state.half_open:
-            state.opened_at = time.monotonic()
-            state.half_open = False
-            state.trial_started_at = None
-            return
-        state.failures += 1
-        if state.failures >= self.failure_threshold:
-            state.opened_at = time.monotonic()
+class CircuitBreaker(_CoreCircuitBreaker):
+    """Core circuit breaker presenting the gateway's status() contract."""
 
     def status(self) -> dict[str, object]:
-        state = self._state
-        return {
-            "state": "open" if state.opened_at is not None else "closed",
-            "failures": state.failures,
-            "half_open": state.half_open,
-            "opened_at": state.opened_at,
-        }
+        # Core fields are module-private by convention; this adapter is the
+        # one sanctioned reader so the gateway status shape stays exact:
+        # state is "open" whenever a cooldown/trial is in flight.
+        with self._lock:
+            return {
+                "state": "open" if self._opened_at is not None else "closed",
+                "failures": self._failures,
+                "half_open": self._trial_in_progress,
+                "opened_at": self._opened_at,
+            }
