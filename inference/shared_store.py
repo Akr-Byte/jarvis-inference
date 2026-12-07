@@ -111,6 +111,37 @@ class SharedStore:
             self._conn.commit()
         return count <= limit
 
+    def check_and_hit(
+        self, key: str, ts: float, window_seconds: float, limit: int
+    ) -> tuple[bool, float, int]:
+        """Check-then-record within rolling `window_seconds`; rejected hits aren't recorded.
+
+        Returns `(allowed, retry_after_seconds, count_in_window)`. `retry_after`
+        is accurate (rounded-up earliest in-window expiry) when rejected.
+        """
+        import math
+
+        with _lock:
+            assert self._conn
+            self._conn.execute(
+                "DELETE FROM hits WHERE key=? AND ts < ?", (key, ts - window_seconds)
+            )
+            oldest_rows = self._conn.execute(
+                "SELECT ts FROM hits WHERE key=? ORDER BY ts ASC LIMIT 1", (key,)
+            ).fetchall()
+            count = int(
+                self._conn.execute("SELECT COUNT(*) FROM hits WHERE key=?", (key,)).fetchone()[0]
+            )
+            if count >= limit:
+                retry_after = 1.0
+                if oldest_rows:
+                    retry_after = max(0.0, float(oldest_rows[0][0]) + window_seconds - ts)
+                self._conn.commit()
+                return False, float(math.ceil(retry_after)), count
+            self._conn.execute("INSERT INTO hits(key,ts) VALUES(?,?)", (key, ts))
+            self._conn.commit()
+        return True, 0.0, count + 1
+
     def append_run(self, item: dict[str, Any]) -> None:
         with _lock:
             assert self._conn

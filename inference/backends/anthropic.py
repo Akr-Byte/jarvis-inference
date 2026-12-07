@@ -45,6 +45,10 @@ def _text_content(value: Any) -> str:
     return ""
 
 
+def _mapping(value: Any) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
 def translate_messages(payload: dict[str, Any]) -> tuple[str | None, list[dict[str, Any]]]:
     """Return ``(system_prompt, anthropic_messages)`` from an OpenAI payload."""
     system_parts: list[str] = []
@@ -77,7 +81,7 @@ def translate_messages(payload: dict[str, Any]) -> tuple[str | None, list[dict[s
         for call in message.get("tool_calls") or []:
             if not isinstance(call, dict):
                 continue
-            function = call.get("function") if isinstance(call.get("function"), dict) else {}
+            function = _mapping(call.get("function"))
             content.append(
                 {
                     "type": "tool_use",
@@ -112,7 +116,7 @@ def translate_tools(payload: dict[str, Any]) -> list[dict[str, Any]]:
     for tool in payload.get("tools") or []:
         if not isinstance(tool, dict):
             continue
-        function = tool.get("function") if isinstance(tool.get("function"), dict) else tool
+        function = _mapping(tool.get("function")) or _mapping(tool)
         name = function.get("name")
         if not isinstance(name, str) or not name:
             continue
@@ -152,7 +156,7 @@ def translate_response(model: str, payload: dict[str, Any]) -> dict[str, Any]:
                     },
                 }
             )
-    usage = payload.get("usage") if isinstance(payload.get("usage"), dict) else {}
+    usage = _mapping(payload.get("usage"))
     return {
         "id": str(payload.get("id") or f"chatcmpl-{model}"),
         "object": "chat.completion",
@@ -270,17 +274,13 @@ class AnthropicBackend(NativeRemoteBackend):
                 continue
             kind = str(event.get("type") or "")
             if kind == "message_start":
-                message = event.get("message") if isinstance(event.get("message"), dict) else {}
-                usage = message.get("usage") if isinstance(message.get("usage"), dict) else {}
+                message = _mapping(event.get("message"))
+                usage = _mapping(message.get("usage"))
                 prompt_tokens = int(usage.get("input_tokens") or 0)
                 completion_tokens = int(usage.get("output_tokens") or 0)
                 yield emit(openai_chunk(model, {"role": "assistant", "content": ""}))
             elif kind == "content_block_start":
-                block = (
-                    event.get("content_block")
-                    if isinstance(event.get("content_block"), dict)
-                    else {}
-                )
+                block = _mapping(event.get("content_block"))
                 if block.get("type") == "tool_use":
                     yield emit(
                         openai_chunk(
@@ -302,7 +302,7 @@ class AnthropicBackend(NativeRemoteBackend):
                     )
                     tool_index += 1
             elif kind == "content_block_delta":
-                delta = event.get("delta") if isinstance(event.get("delta"), dict) else {}
+                delta = _mapping(event.get("delta"))
                 delta_type = str(delta.get("type") or "")
                 if delta_type == "text_delta":
                     yield emit(openai_chunk(model, {"content": str(delta.get("text") or "")}))
@@ -323,10 +323,10 @@ class AnthropicBackend(NativeRemoteBackend):
                         )
                     )
             elif kind == "message_delta":
-                delta = event.get("delta") if isinstance(event.get("delta"), dict) else {}
+                delta = _mapping(event.get("delta"))
                 stop = _STOP_REASONS.get(str(delta.get("stop_reason") or ""), "stop")
                 yield emit(openai_chunk(model, {}, finish_reason=stop))
-                usage = event.get("usage") if isinstance(event.get("usage"), dict) else {}
+                usage = _mapping(event.get("usage"))
                 completion_tokens = int(usage.get("output_tokens") or completion_tokens)
             elif kind == "message_stop":
                 if not usage_emitted:

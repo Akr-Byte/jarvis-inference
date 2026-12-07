@@ -6,7 +6,7 @@ import struct
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
-from typing import BinaryIO
+from typing import Any, BinaryIO, cast
 
 GGUF_TYPES = {
     0: ("B", 1),
@@ -188,6 +188,10 @@ HYBRID_ARCHITECTURE_MARKERS = ("mamba", "hybrid", "rwkv", "jamba", "falcon_h1")
 HYBRID_ARCHITECTURES_REQUIRING_SSM = {"qwen3next"}
 
 
+def _int(value: object) -> int:
+    return int(cast(Any, value))
+
+
 def _kv_layout(
     metadata: dict[str, object], architecture: str, layers: int
 ) -> tuple[list[int], int] | None:
@@ -210,7 +214,7 @@ def _kv_layout(
         heads = [int(value) for value in raw_heads]
     else:
         try:
-            scalar = int(raw_heads)  # type: ignore[arg-type]
+            scalar = _int(raw_heads)
         except (TypeError, ValueError):
             return None
         if scalar <= 0:
@@ -263,7 +267,7 @@ def estimate_kv_memory(
         return KvEstimate(None, None, None, None, False, "context and parallelism must be positive")
     architecture = str(metadata.get("general.architecture") or "llama")
     try:
-        layers = int(metadata.get(f"{architecture}.block_count", 0))
+        layers = _int(metadata.get(f"{architecture}.block_count", 0))
     except (TypeError, ValueError):
         return KvEstimate(None, None, None, None, False, "invalid block count metadata")
     if layers <= 0:
@@ -286,8 +290,8 @@ def estimate_kv_memory(
         )
     recurrent_per_sequence = 0
     if recurrent_layers:
-        recurrent_per_sequence = _hybrid_recurrent_bytes(metadata, architecture, recurrent_layers)
-        if recurrent_per_sequence is None:
+        hybrid_recurrent = _hybrid_recurrent_bytes(metadata, architecture, recurrent_layers)
+        if hybrid_recurrent is None:
             return KvEstimate(
                 None,
                 attention_layers,
@@ -296,6 +300,7 @@ def estimate_kv_memory(
                 False,
                 "invalid recurrent state metadata",
             )
+        recurrent_per_sequence = hybrid_recurrent
     total = (
         per_token * context_tokens * parallel_sequences
         + recurrent_per_sequence * parallel_sequences
@@ -313,11 +318,11 @@ def _hybrid_recurrent_bytes(
     term is deliberately doubled, which over- rather than under-estimates.
     """
     try:
-        conv_kernel = int(metadata[f"{architecture}.ssm.conv_kernel"])
-        inner_size = int(metadata[f"{architecture}.ssm.inner_size"])
-        state_size = int(metadata[f"{architecture}.ssm.state_size"])
-        group_count = int(metadata[f"{architecture}.ssm.group_count"])
-        time_step_rank = int(metadata.get(f"{architecture}.ssm.time_step_rank", 1))
+        conv_kernel = _int(metadata[f"{architecture}.ssm.conv_kernel"])
+        inner_size = _int(metadata[f"{architecture}.ssm.inner_size"])
+        state_size = _int(metadata[f"{architecture}.ssm.state_size"])
+        group_count = _int(metadata[f"{architecture}.ssm.group_count"])
+        time_step_rank = _int(metadata.get(f"{architecture}.ssm.time_step_rank", 1))
         if not all(v > 0 for v in (conv_kernel, inner_size, state_size, group_count)):
             return None
         if time_step_rank > 0 and group_count > 0 and time_step_rank % group_count:
@@ -334,7 +339,7 @@ def _hybrid_recurrent_bytes(
         return None
 
 
-def _cache_bytes_per_element(value: str) -> float:
+def _cache_bytes_per_element(value: str) -> float | None:
     return {
         "f16": 2.0,
         "f32": 4.0,
@@ -352,7 +357,7 @@ def kv_bytes_per_token(
 ) -> int | None:
     architecture = str(metadata.get("general.architecture") or "llama")
     try:
-        layers = int(metadata.get(f"{architecture}.block_count", 0))
+        layers = _int(metadata.get(f"{architecture}.block_count", 0))
     except (TypeError, ValueError):
         return None
     if layers <= 0:
@@ -375,11 +380,11 @@ def _kv_bytes_per_token_for_layout(
         return metadata.get(f"{architecture}.{key}", default)
 
     try:
-        key_dim = int(get("attention.key_length", 0))
-        value_dim = int(get("attention.value_length", 0))
+        key_dim = _int(get("attention.key_length", 0))
+        value_dim = _int(get("attention.value_length", 0))
         if not key_dim or not value_dim:
-            embedding = int(get("embedding_length"))
-            query_heads = int(get("attention.head_count"))
+            embedding = _int(get("embedding_length"))
+            query_heads = _int(get("attention.head_count"))
             key_dim = value_dim = embedding // query_heads
         if not all(value > 0 for value in (key_dim, value_dim)):
             return None

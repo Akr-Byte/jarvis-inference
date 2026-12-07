@@ -13,6 +13,16 @@ def _optional_path(name: str) -> Path | None:
     return Path(value).expanduser() if value else None
 
 
+def _optional_float(name: str, default: float = 0.0) -> float:
+    value = os.getenv(name, "").strip()
+    if not value:
+        return default
+    try:
+        return max(0.0, float(value))
+    except ValueError:
+        return default
+
+
 def _physical_cores() -> int:
     """Best-effort physical core count; CPU-heavy defaults should not use SMT siblings."""
     try:
@@ -74,8 +84,12 @@ INFERENCE_ALLOW_INSECURE_NO_AUTH = False
 RATE_LIMIT_REQUESTS = 0
 RATE_LIMIT_WINDOW_SECONDS = 60.0
 CORS_ALLOW_ORIGINS_RAW = ""
-TENANT_REQUEST_QUOTAS_RAW = ""
-TENANT_TOKEN_QUOTAS_RAW = ""
+TENANT_REQUEST_QUOTAS_RAW = os.getenv(
+    "INFERENCE_TENANT_REQUEST_QUOTAS", os.getenv("TENANT_REQUEST_QUOTAS", "")
+).strip()
+TENANT_TOKEN_QUOTAS_RAW = os.getenv(
+    "INFERENCE_TENANT_TOKEN_QUOTAS", os.getenv("TENANT_TOKEN_QUOTAS", "")
+).strip()
 MAX_CONCURRENT_REQUESTS = 4
 MAX_QUEUE_SIZE = 64
 MAX_REQUEST_BODY_MIB = 8.0
@@ -170,6 +184,14 @@ class Settings:
     cors_allow_origins_raw: str = CORS_ALLOW_ORIGINS_RAW
     tenant_request_quotas_raw: str = TENANT_REQUEST_QUOTAS_RAW
     tenant_token_quotas_raw: str = TENANT_TOKEN_QUOTAS_RAW
+    # Quota period / reset semantic. 0.0 = lifetime quota (backward compatible).
+    # >0.0 = rolling per-tenant window in seconds for both request + token
+    # quotas; accurate `Retry-After`. Suggested periods: 60, 3600, 86400,
+    # 2592000. Calendar resets not used; rolling expiry. Env:
+    # INFERENCE_TENANT_QUOTA_PERIOD_SECONDS when provided by launcher.
+    tenant_quota_period_seconds: float = field(
+        default_factory=lambda: _optional_float("INFERENCE_TENANT_QUOTA_PERIOD_SECONDS", 0.0)
+    )
     admin_api_key: str = field(
         default_factory=lambda: os.getenv("INFERENCE_ADMIN_API_KEY", "").strip()
     )

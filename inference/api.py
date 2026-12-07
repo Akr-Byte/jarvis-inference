@@ -10,6 +10,7 @@ import struct
 import time
 import uuid
 from collections.abc import AsyncIterator
+from datetime import UTC
 from pathlib import Path
 
 from fastapi import APIRouter, Header, HTTPException, Request
@@ -362,6 +363,98 @@ def _auth(value: str | None, request: Request | None = None) -> str | None:
 
 
 _TENANT_REQUEST_COUNTS: dict[str, int] = {}
+_TENANT_REQUEST_WINDOWS: dict[str, list[float]] = {}
+
+
+def _tenant_quota_period_seconds() -> float:
+    try:
+        return max(0.0, float(getattr(settings, "tenant_quota_period_seconds", 0.0) or 0.0))
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _retry_after_header(seconds: float) -> str:
+    import math
+
+    return str(max(1, int(math.ceil(max(0.0, seconds)))))
+
+
+def _run_created_at_epoch(run: dict) -> float:
+    """Best-effort UTC epoch seconds for a run's `created_at`. 0.0 when unknown."""
+    from datetime import datetime
+
+    raw = (
+        run.get("created_at")
+        or run.get("timestamp")
+        or run.get("started_at")
+        or run.get("discovered_at")
+    )
+    if raw is None:
+        return 0.0
+    if isinstance(raw, (int, float)):
+        return float(raw)
+    if isinstance(raw, str):
+        try:
+            s = raw.strip()
+            if s.endswith("Z"):
+                s = s[:-1] + "+00:00"
+            dt = datetime.fromisoformat(s)
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=UTC)
+            return dt.timestamp()
+        except ValueError:
+            return 0.0
+    return 0.0
+
+
+def _tenant_token_usage(
+    tenant: str, period_seconds: float = 0.0, *, _now: float | None = None
+) -> list[tuple[float, int]]:
+    """`(created_at_epoch, total_tokens)` for runs in-window, oldest first."""
+    import time
+
+    now = time.time() if _now is None else _now
+    cutoff = now - period_seconds if period_seconds > 0 else None
+    usage: list[tuple[float, int]] = []
+    for run in list_runs(limit=1_000_000, tenant=tenant):
+        created = _run_created_at_epoch(run)
+        if cutoff is not None:
+            if created <= 0 or created < cutoff:
+                continue
+        try:
+            total = int(run.get("total_tokens") or 0)
+        except (TypeError, ValueError):
+            total = 0
+        if total <= 0:
+            continue
+        usage.append((created if created > 0 else now, total))
+    usage.sort(key=lambda item: item[0])
+    return usage
+
+
+def _token_quota_retry_after(
+    tenant: str, quota: int, period_seconds: float, *, _now: float | None = None
+) -> float:
+    """Earliest accurate reset moment for a rolling-window token quota rejection."""
+    import math
+    import time
+
+    if quota <= 0:
+        return float(max(1, int(math.ceil(period_seconds or 1))))
+    now = time.time() if _now is None else _now
+    usage = _tenant_token_usage(tenant, period_seconds, _now=now)
+    total = sum(tokens for _created, tokens in usage)
+    if total < quota:
+        return 1.0
+    need_to_expire = total - quota + 1
+    expired = 0
+    for created, tokens in usage:
+        expired += tokens
+        if expired >= need_to_expire:
+            return max(1.0, float(math.ceil(created + period_seconds - now)))
+    if usage:
+        return max(1.0, float(math.ceil(usage[0][0] + period_seconds - now)))
+    return float(max(1, int(math.ceil(period_seconds or 1))))
 
 
 def _tenant_request_quota(tenant: str | None) -> int | None:
@@ -381,32 +474,139 @@ def _tenant_token_quota(tenant: str | None) -> int | None:
     return _parse_tenant_quotas(settings.tenant_token_quotas_raw).get(tenant)
 
 
+def _enforce_tenant_quota_rolling(tenant: str, period_seconds: float) -> None:
+    """Rolling per-tenant request + token quota with accurate `Retry-After`."""
+    import time
+
+    req_quota = _tenant_request_quota(tenant)
+    tok_quota = _tenant_token_quota(tenant)
+    shared = _shared_store() if req_quota is not None or tok_quota is not None else None
+    now = time.time()
+
+    # Check token capacity BEFORE consuming a request slot; rejected checks
+    # don't inflate any counter. Rolling token reset computed from expiries.
+    if tok_quota is not None:
+        used_tokens = _tenant_used_tokens(tenant, period_seconds)
+        if used_tokens >= tok_quota:
+            retry_after = _token_quota_retry_after(tenant, tok_quota, period_seconds, _now=now)
+            raise HTTPException(
+                429,
+                f"per-tenant token quota exceeded ({tok_quota})",
+                headers={"Retry-After": _retry_after_header(retry_after)},
+            )
+
+    if req_quota is not None:
+        key = f"tenant_requests_window:{tenant}"
+        if shared is not None:
+            try:
+                allowed, retry_after, _count = shared.check_and_hit(
+                    key, now, period_seconds, req_quota
+                )
+            except Exception:
+                # Shared-store failure falls back to in-memory per process; no
+                # rejected-request inflation.
+                allowed, retry_after = _memory_rolling_request(
+                    tenant, period_seconds, req_quota, now
+                )
+        else:
+            allowed, retry_after = _memory_rolling_request(tenant, period_seconds, req_quota, now)
+        if not allowed:
+            raise HTTPException(
+                429,
+                f"per-tenant request quota exceeded ({req_quota})",
+                headers={"Retry-After": _retry_after_header(retry_after)},
+            )
+
+
+def _memory_rolling_request(
+    tenant: str, period_seconds: float, req_quota: int, now: float
+) -> tuple[bool, float]:
+    """In-process check-then-record; rejected requests are not appended."""
+    import math
+
+    cutoff = now - period_seconds
+    arr = [t for t in _TENANT_REQUEST_WINDOWS.get(tenant, []) if t >= cutoff]
+    if req_quota <= 0:
+        _TENANT_REQUEST_WINDOWS[tenant] = arr
+        return False, float(max(1, int(math.ceil(period_seconds or 1))))
+    if len(arr) >= req_quota:
+        retry_after = max(0.0, arr[0] + period_seconds - now)
+        _TENANT_REQUEST_WINDOWS[tenant] = arr
+        return False, float(math.ceil(retry_after))
+    arr.append(now)
+    _TENANT_REQUEST_WINDOWS[tenant] = arr
+    return True, 0.0
+
+
 def _enforce_tenant_quota(request: Request | None) -> None:
-    """Per-tenant request + total-token quota; 429 when exceeded (GW quota)."""
+    """Per-tenant request + total-token quota; 429 when exceeded (GW quota).
+
+    Quota semantic (`tenant_quota_period_seconds`):
+    - `0` (default): **lifetime** per-tenant quotas (backward compatible);
+    - `>0`: **rolling window** per-tenant request + token quotas, accurate
+      `Retry-After`, rejected requests don't inflate. `Retry-After` rounded up
+      to integer seconds. Period reset = oldest in-window entries aging out;
+      no calendar reset. Env `INFERENCE_TENANT_QUOTA_PERIOD_SECONDS`.
+    """
     if request is None:
         return
     tenant = _safe_attribution(getattr(request.state, "tenant", None))
     if not tenant:
         return
+    period_seconds = _tenant_quota_period_seconds()
+    if period_seconds > 0:
+        _enforce_tenant_quota_rolling(tenant, period_seconds)
+        return
+    shared = (
+        _shared_store()
+        if _tenant_request_quota(tenant) is not None or _tenant_token_quota(tenant) is not None
+        else None
+    )
+    request_counted = False
+
+    def _request_key() -> str:
+        return f"tenant_requests:{tenant}"
+
+    def _revert_request_count() -> None:
+        """Rejected requests must not inflate any request quota."""
+        if not request_counted:
+            return
+        if shared is not None:
+            try:
+                shared.incr(_request_key(), -1)
+            except Exception:
+                pass
+        else:
+            current = _TENANT_REQUEST_COUNTS.get(tenant, 0)
+            _TENANT_REQUEST_COUNTS[tenant] = max(0, current - 1)
+
     req_quota = _tenant_request_quota(tenant)
     if req_quota is not None:
-        shared = _shared_store()
         if shared is not None:
-            # Cross-process shared counter (multi-worker).
-            used = shared.incr(f"tenant_requests:{tenant}", 1) - 1
+            # Cross-process shared counter (multi-worker). `incr` is atomic;
+            # revert our contribution when quota checks reject.
+            used = shared.incr(_request_key(), 1) - 1
         else:
             used = _TENANT_REQUEST_COUNTS.get(tenant, 0)
-            _TENANT_REQUEST_COUNTS[tenant] = used + 1
         if used >= req_quota:
+            if shared is not None:
+                try:
+                    shared.incr(_request_key(), -1)
+                except Exception:
+                    pass
             raise HTTPException(
                 429,
                 f"per-tenant request quota exceeded ({req_quota})",
                 headers={"Retry-After": "1"},
             )
+        if shared is None:
+            _TENANT_REQUEST_COUNTS[tenant] = used + 1
+        request_counted = True
     tok_quota = _tenant_token_quota(tenant)
     if tok_quota is not None:
         used_tokens = _tenant_used_tokens(tenant)
         if used_tokens >= tok_quota:
+            _revert_request_count()
             raise HTTPException(
                 429, f"per-tenant token quota exceeded ({tok_quota})", headers={"Retry-After": "1"}
             )
@@ -421,7 +621,10 @@ def _shared_store():
         return None
 
 
-def _tenant_used_tokens(tenant: str) -> int:
+def _tenant_used_tokens(tenant: str, period_seconds: float = 0.0) -> int:
+    """Tokens consumed. `period_seconds=0` = lifetime; `>0` = rolling window."""
+    if period_seconds and period_seconds > 0:
+        return sum(tokens for _created, tokens in _tenant_token_usage(tenant, period_seconds))
     total = 0
     for run in list_runs(limit=1_000_000, tenant=tenant):
         try:
@@ -503,15 +706,33 @@ async def health() -> dict[str, str]:
 
 
 @router.get("/ready")
-async def ready() -> dict[str, object]:
+async def ready() -> JSONResponse:
     readiness = await scheduler.readiness()
     if isinstance(readiness, bool):
         readiness = {"ready": readiness}
+    providers = scheduler.providers_status()
+    if not providers:
+        # Legacy single-backend mode (no provider registry): synthesize one
+        # honest provider health entry. `health` is a real backend check.
+        provider_name = scheduler.backend.name
+        try:
+            provider_health = bool(await scheduler.backend.health())
+        except Exception:
+            provider_health = False
+        providers = {
+            provider_name: {
+                "provider": provider_name,
+                "health": provider_health,
+                "required": True,
+                "circuit": scheduler.circuit.status(),
+            }
+        }
     body = {
         "status": "ready" if readiness["ready"] else "not_ready",
         "backend": "multi-provider" if scheduler.registry is not None else scheduler.backend.name,
         "models": list(settings.models),
         **readiness,
+        "providers": providers,
     }
     return JSONResponse(content=body, status_code=200 if readiness["ready"] else 503)
 
@@ -951,32 +1172,53 @@ def _sanitize_structured_output(body: dict[str, object], result: dict[str, objec
     """Remove reasoning markup / markdown fences from structured-output content."""
     if not _has_structured_output(body):
         return
-    for choice in result.get("choices", []):  # type: ignore[union-attr]
+    choices_obj = result.get("choices") or []
+    choices = choices_obj if isinstance(choices_obj, list) else []
+    for choice in choices:
         message = choice.get("message") if isinstance(choice, dict) else None
         if isinstance(message, dict) and isinstance(message.get("content"), str):
-            content = _strip_think_blocks(message["content"])
+            content_raw = message.get("content")
+            content = _strip_think_blocks(content_raw if isinstance(content_raw, str) else "")
             message["content"] = _unfence_json(content)
 
 
 def _apply_think_strip(result: dict[str, object]) -> None:
-    for choice in result.get("choices", []):  # type: ignore[union-attr]
+    choices_obj = result.get("choices") or []
+    choices = choices_obj if isinstance(choices_obj, list) else []
+    for choice in choices:
         message = choice.get("message") if isinstance(choice, dict) else None
         if isinstance(message, dict) and isinstance(message.get("content"), str):
-            message["content"] = _strip_empty_think(message["content"])
+            content = message.get("content")
+            message["content"] = _strip_empty_think(content if isinstance(content, str) else "")
+
+
+def _accepts_kwarg(fn: object, name: str) -> bool:
+    """True when `fn` can accept keyword arg `name` (incl. **kwargs); never raises."""
+    try:
+        import inspect
+
+        params = inspect.signature(fn).parameters  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return False
+    if name in params:
+        return True
+    return any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
 
 
 async def _chat_frontier(
     body: dict[str, object], *, request_id: str, tenant: str | None = None, actor: str | None = None
 ) -> dict[str, object]:
     """Scheduler chat + frontier structured-output/tool-call validation + one repair retry."""
-    try:
-        result = await scheduler.chat(  # type: ignore[arg-type]
-            body, request_id=request_id, tenant=tenant, actor=actor
-        )
-    except TypeError:
-        # Backward-compatible with schedulers/stubs that don't accept
-        # tenant/actor kwargs; usage attribution is simply omitted.
-        result = await scheduler.chat(body, request_id=request_id)  # type: ignore[arg-type]
+    chat_fn = scheduler.chat
+    kwargs: dict[str, object] = {"request_id": request_id}
+    if _accepts_kwarg(chat_fn, "tenant"):
+        kwargs["tenant"] = tenant
+    if _accepts_kwarg(chat_fn, "actor"):
+        kwargs["actor"] = actor
+    # Never `except TypeError` + replay: a TypeError raised *inside* inference
+    # must not trigger a second full generation. Signature-compatible
+    # schedulers/stubs get tenant/actor only when they accept them.
+    result = await chat_fn(body, **kwargs)  # type: ignore[arg-type]
     _apply_think_strip(result)
     _sanitize_structured_output(body, result)
     problems = _frontier_output_problems(body, result)
@@ -984,7 +1226,8 @@ async def _chat_frontier(
         return result
     # Single self-repair retry for structured output (non-streaming only).
     repair_body = dict(body)
-    msgs = list(repair_body.get("messages") or [])  # type: ignore[arg-type]
+    msgs_obj = repair_body.get("messages") or []
+    msgs = list(msgs_obj) if isinstance(msgs_obj, (list, tuple)) else []
     instruction = None
     if _has_structured_output(body):
         instruction = frontier.structured_output_repair_instruction(body, problems)  # type: ignore[arg-type]
@@ -1197,10 +1440,15 @@ async def chat(
     except InferenceError as exc:
         return _error_response(exc, request_id, correlation_id, request)
     result.pop("_inference", None)
-    for choice in result.get("choices", []):
+    choices_obj = result.get("choices") or []
+    choices = choices_obj if isinstance(choices_obj, list) else []
+    for choice in choices:
+        if not isinstance(choice, dict):
+            continue
         message = choice.get("message")
         if isinstance(message, dict) and isinstance(message.get("content"), str):
-            message["content"] = _strip_empty_think(message["content"])
+            content = message.get("content")
+            message["content"] = _strip_empty_think(content if isinstance(content, str) else "")
     result.setdefault("id", request_id)
     result.setdefault("created", int(time.time()))
     result.setdefault("object", "chat.completion")
@@ -1239,7 +1487,10 @@ async def _stream_structured_buffered(
                 data = getattr(line, "event", None)
                 if not isinstance(data, dict):
                     try:
-                        data = backend.sse_data(line)
+                        sse_decoder = getattr(backend, "sse_data", None)
+                        if not callable(sse_decoder):
+                            continue
+                        data = sse_decoder(line)
                     except (json.JSONDecodeError, TypeError, ValueError):
                         continue
                 message = data.get("message") or {}
@@ -1309,15 +1560,17 @@ async def _stream_structured_buffered(
         content_parts.append(tail)
     full_content = "".join(content_parts)
     # Build a synthetic non-streaming result for validation/repair.
-    message: dict[str, object] = {"role": "assistant", "content": full_content}
+    result_message: dict[str, object] = {"role": "assistant", "content": full_content}
     if tool_calls:
-        message["tool_calls"] = tool_calls
+        result_message["tool_calls"] = tool_calls
     result: dict[str, object] = {
         "id": request_id,
         "object": "chat.completion",
         "created": int(time.time()),
         "model": model,
-        "choices": [{"index": 0, "message": message, "finish_reason": finish_reason or "stop"}],
+        "choices": [
+            {"index": 0, "message": result_message, "finish_reason": finish_reason or "stop"}
+        ],
     }
     if usage is not None:
         result["usage"] = usage
@@ -1330,7 +1583,8 @@ async def _stream_structured_buffered(
     if problems and not include_usage:
         # Single self-retry for structured output (buffered streaming).
         repair_body = dict(body)
-        msgs = list(repair_body.get("messages") or [])
+        msgs_obj = repair_body.get("messages") or []
+        msgs = list(msgs_obj) if isinstance(msgs_obj, (list, tuple)) else []
         instruction = frontier.structured_output_repair_instruction(body, problems)  # type: ignore[arg-type]
         if instruction:
             msgs.append({"role": "user", "content": instruction})
@@ -1409,7 +1663,10 @@ async def _stream(
                 data = getattr(line, "event", None)
                 if not isinstance(data, dict):
                     try:
-                        data = backend.sse_data(line)
+                        sse_decoder = getattr(backend, "sse_data", None)
+                        if not callable(sse_decoder):
+                            continue
+                        data = sse_decoder(line)
                     except (json.JSONDecodeError, TypeError, ValueError) as exc:
                         # A malformed backend line must not abort an otherwise
                         # healthy stream; skip it and keep reading (GW-4a).
@@ -1514,35 +1771,39 @@ async def _stream(
                         _flushed_before_finish = True
                     yield f"data: {line}\n\n"
                     continue
-                event = getattr(line, "event", None)
-                if not isinstance(event, dict):
+                event_raw = getattr(line, "event", None)
+                if not isinstance(event_raw, dict):
                     try:
-                        event = json.loads(stripped)
+                        event_raw = json.loads(stripped)
                     except (TypeError, ValueError):
-                        event = None
-                if isinstance(event, dict):
-                    event = dict(event)
+                        event_raw = None
+                if isinstance(event_raw, dict):
+                    event = dict(event_raw)
                     changed = False
-                    for choice in event.get("choices") or []:
+                    choices_obj = event.get("choices") or []
+                    choices = choices_obj if isinstance(choices_obj, list) else []
+                    for choice in choices:
                         if not isinstance(choice, dict):
                             continue
-                        delta = choice.get("delta")
-                        if isinstance(delta, dict) and isinstance(delta.get("content"), str):
-                            filtered = think_filter.feed(delta["content"])
-                            if filtered != delta["content"]:
-                                delta = dict(delta)
-                                delta["content"] = filtered
-                                choice["delta"] = delta
-                                changed = True
+                        delta_value = choice.get("delta")
+                        if isinstance(delta_value, dict):
+                            original_content = delta_value.get("content")
+                            if isinstance(original_content, str):
+                                filtered = think_filter.feed(original_content)
+                                if filtered != original_content:
+                                    delta_out = dict(delta_value)
+                                    delta_out["content"] = filtered
+                                    choice["delta"] = delta_out
+                                    changed = True
                     # Accumulate content for structured output validation
-                    if structured_requested and isinstance(event, dict):
-                        for choice in event.get("choices") or []:
+                    if structured_requested:
+                        for choice in choices:
                             if isinstance(choice, dict):
-                                delta = choice.get("delta")
-                                if isinstance(delta, dict) and isinstance(
-                                    delta.get("content"), str
-                                ):
-                                    accumulated_content.append(delta["content"])
+                                delta_value = choice.get("delta")
+                                if isinstance(delta_value, dict):
+                                    original_content = delta_value.get("content")
+                                    if isinstance(original_content, str):
+                                        accumulated_content.append(original_content)
                     if event.get("model") not in {None, model}:
                         # Never leak an upstream provider alias back to clients.
                         event["model"] = model
@@ -1599,7 +1860,8 @@ async def _stream(
         if problems and not include_usage:
             # Single self-retry for structured output (streaming).
             repair_body = dict(body)
-            msgs = list(repair_body.get("messages") or [])
+            msgs_obj = repair_body.get("messages") or []
+            msgs = list(msgs_obj) if isinstance(msgs_obj, (list, tuple)) else []
             instruction = frontier.structured_output_repair_instruction(body, problems)  # type: ignore[arg-type]
             if instruction:
                 msgs.append({"role": "user", "content": instruction})

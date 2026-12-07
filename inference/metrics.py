@@ -141,11 +141,11 @@ _reported_runtime_restarts = 0
 def render() -> bytes:
     global _reported_runtime_restarts
     resources = resource_status()
-    HOST_MEMORY_AVAILABLE.set(float(resources["host_memory_available_gb"]))
-    CONTAINER_MEMORY_AVAILABLE.set(float(resources["container_memory_available_gb"]))
-    ADMISSION_MEMORY_AVAILABLE.set(float(resources["admission_memory_available_gb"]))
-    MEMORY_BUDGET.set(float(resources["memory_budget_gb"]))
-    CPU_PERCENT.set(float(resources["cpu_percent"]))
+    HOST_MEMORY_AVAILABLE.set(_float(resources.get("host_memory_available_gb")))
+    CONTAINER_MEMORY_AVAILABLE.set(_float(resources.get("container_memory_available_gb")))
+    ADMISSION_MEMORY_AVAILABLE.set(_float(resources.get("admission_memory_available_gb")))
+    MEMORY_BUDGET.set(_float(resources.get("memory_budget_gb")))
+    CPU_PERCENT.set(_float(resources.get("cpu_percent")))
     from inference.llamacpp_runtime import RuntimeState, runtime
 
     runtime_status = runtime.status()
@@ -153,14 +153,33 @@ def render() -> bytes:
         RUNTIME_STATE.labels(state=state.value).set(
             1 if runtime_status["state"] == state.value else 0
         )
-    restart_delta = int(runtime_status["restart_count"]) - _reported_runtime_restarts
+    restart_count_raw = runtime_status.get("restart_count") or 0
+    try:
+        restart_count = int(str(restart_count_raw))
+    except (TypeError, ValueError):
+        restart_count = 0
+    restart_delta = restart_count - _reported_runtime_restarts
     if restart_delta > 0:
         RUNTIME_RESTARTS.inc(restart_delta)
         _reported_runtime_restarts += restart_delta
-    if runtime_status["estimated_memory_gib"] is not None:
-        RUNTIME_MEMORY_ESTIMATE.set(float(runtime_status["estimated_memory_gib"]))
-    state = model_manager.status()
-    warm = set(state["warm_models"])
-    for model in state["configured_models"]:
+    if runtime_status.get("estimated_memory_gib") is not None:
+        RUNTIME_MEMORY_ESTIMATE.set(_float(runtime_status.get("estimated_memory_gib")))
+    model_state = model_manager.status()
+    warm_raw = model_state.get("warm_models") or []
+    configured_raw = model_state.get("configured_models") or []
+    warm = {str(m) for m in warm_raw} if isinstance(warm_raw, list) else set()
+    configured = [str(m) for m in configured_raw] if isinstance(configured_raw, list) else []
+    for model in configured:
         MODEL_WARM.labels(model=model).set(1 if model in warm else 0)
     return generate_latest()
+
+
+def _float(value: object) -> float:
+    if value is None:
+        return 0.0
+    if isinstance(value, (int, float, str, bytes, bytearray)):
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            return 0.0
+    return 0.0

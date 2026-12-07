@@ -448,7 +448,7 @@ _LEGACY_CAPABILITIES = (
 class Scheduler:
     def __init__(self, registry: ProviderRegistry | None = None) -> None:
         self._semaphore = asyncio.Semaphore(settings.max_concurrent_requests)
-        self._queue = asyncio.Queue(maxsize=settings.max_queue_size)
+        self._queue: asyncio.Queue = asyncio.Queue(maxsize=settings.max_queue_size)
         self._ollama = OllamaBackend()
         self._llama = LlamaCppBackend()
         self._registry = (
@@ -1437,6 +1437,8 @@ class Scheduler:
         # The stale sweeper cancels this task if the client abandons the
         # stream and normal cleanup never runs.
         lease.task = asyncio.current_task()
+        prompt = 0
+        completion = 0
         try:
             started = time.perf_counter()
             saw_done = False
@@ -1470,11 +1472,14 @@ class Scheduler:
                         saw_done = True
                         load = float(event.get("load_duration") or 0) / 1e9
                         generation = float(event.get("eval_duration") or 0) / 1e9
+                        prompt = int(event.get("prompt_eval_count") or 0)
                         completion = int(event.get("eval_count") or 0)
                         if load:
                             MODEL_LOAD.labels(model=model).observe(load)
                         if generation:
                             GENERATION_DURATION.labels(model=model).observe(generation)
+                        if prompt:
+                            TOKENS.labels(model=model, kind="prompt").inc(prompt)
                         if completion:
                             TOKENS.labels(model=model, kind="completion").inc(completion)
                             if generation:
@@ -1630,8 +1635,9 @@ class Scheduler:
         capability-compatible fallback is available, so a single remote
         failure does not take down a gateway that can still serve the route.
         """
-        assert self._registry is not None
-        runtimes = list(self._registry.providers.values())
+        registry = self._registry
+        assert registry is not None
+        runtimes = list(registry.providers.values())
         health_results = await asyncio.gather(
             *(runtime.check_health() for runtime in runtimes),
             return_exceptions=True,
@@ -1684,8 +1690,8 @@ class Scheduler:
             )
 
         def route_usable(route: ModelRoute, seen: frozenset[str]) -> bool:
-            runtime = self._registry.provider(route.provider)
-            if runtime is None:
+            route_runtime = registry.provider(route.provider)
+            if route_runtime is None:
                 return False
             if primary_usable(route.provider) and (
                 route.upstream_model in available_by_provider.get(route.provider, set())
@@ -1694,7 +1700,7 @@ class Scheduler:
             for candidate in route.fallback:
                 if candidate in seen:
                     continue
-                target = self._registry.route(candidate)
+                target = registry.route(candidate)
                 if target is None or not target.supports_capabilities(route.capabilities):
                     continue
                 if route_usable(target, seen | {candidate}):
@@ -1702,11 +1708,11 @@ class Scheduler:
             return False
 
         unusable: list[dict[str, str]] = []
-        for route in self._registry.routes.values():
+        for route in registry.routes.values():
             if route_usable(route, frozenset({route.id})):
                 continue
-            runtime = self._registry.provider(route.provider)
-            if runtime is None or not runtime.required:
+            route_runtime = registry.provider(route.provider)
+            if route_runtime is None or not route_runtime.required:
                 continue
             if not health_by_name.get(route.provider, False):
                 reason = "provider_unhealthy"
@@ -1730,7 +1736,7 @@ class Scheduler:
         degraded_models = sorted(
             {
                 route.id
-                for route in self._registry.routes.values()
+                for route in registry.routes.values()
                 if not route_usable(route, frozenset({route.id}))
             }
         )
@@ -1784,7 +1790,8 @@ class Scheduler:
         configured = set(settings.models)
         if self.backend.name == "ollama" or settings.llamacpp_embeddings:
             configured.add(settings.embedding_model)
-        available = set(state["available_models"])
+        available_raw = state.get("available_models") or []
+        available = {str(m) for m in available_raw} if isinstance(available_raw, list) else set()
         missing = sorted(configured - available)
         if missing:
             return {

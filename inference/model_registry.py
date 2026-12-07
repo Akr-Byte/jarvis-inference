@@ -86,6 +86,28 @@ def _entry(first: Path, shards: tuple[Path, ...], model_id: str | None = None) -
     )
 
 
+def _recommended_context(context_capability: object, max_context_length: int) -> int:
+    if context_capability in (None, ""):
+        return max_context_length
+    try:
+        requested = int(str(context_capability))
+    except (TypeError, ValueError):
+        return max_context_length
+    if requested <= 0:
+        return max_context_length
+    return min(requested, max_context_length)
+
+
+def _estimated_memory_bytes(runtime_state: dict[str, object], model_id: str) -> int | None:
+    estimated = runtime_state.get("estimated_memory_gib")
+    if runtime_state.get("model_id") != model_id or estimated in (None, ""):
+        return None
+    try:
+        return int(float(str(estimated)) * 1024**3)
+    except (TypeError, ValueError):
+        return None
+
+
 def model_details(model_id: str) -> dict[str, object] | None:
     from inference.llamacpp_runtime import runtime
 
@@ -115,8 +137,16 @@ def model_details(model_id: str) -> dict[str, object] | None:
     if not registered and disk_model is None:
         return None
     model_state = model_manager.status()
-    loaded = model_id in model_state["loaded_models"]
-    available = model_id in model_state["available_models"]
+    loaded_models_raw = model_state.get("loaded_models") or []
+    available_models_raw = model_state.get("available_models") or []
+    loaded_models = (
+        [str(m) for m in loaded_models_raw] if isinstance(loaded_models_raw, list) else []
+    )
+    available_models = (
+        [str(m) for m in available_models_raw] if isinstance(available_models_raw, list) else []
+    )
+    loaded = model_id in loaded_models
+    available = model_id in available_models
     metadata = disk_model.metadata if disk_model else {}
     quant_match = QUANT.search(disk_model.path if disk_model else model_id)
     architecture = str(metadata.get("general.architecture") or "llama")
@@ -132,9 +162,9 @@ def model_details(model_id: str) -> dict[str, object] | None:
         "split_shards": list(disk_model.shards) if disk_model else [],
         "context_capability": context_capability,
         "effective_context_limit": settings.max_context_length,
-        "recommended_context": min(int(context_capability), settings.max_context_length)
-        if context_capability
-        else settings.max_context_length,
+        "recommended_context": _recommended_context(
+            context_capability, settings.max_context_length
+        ),
         "backend": "llama.cpp" if settings.llamacpp_base_url else "ollama",
         "runtime_profile": "workstation" if settings.llamacpp_managed else "default",
         "runtime_cache": {
@@ -147,10 +177,7 @@ def model_details(model_id: str) -> dict[str, object] | None:
             if settings.llamacpp_managed
             else None,
         },
-        "estimated_memory_bytes": int(float(runtime_state["estimated_memory_gib"]) * 1024**3)
-        if runtime_state["model_id"] == model_id
-        and runtime_state["estimated_memory_gib"] is not None
-        else None,
+        "estimated_memory_bytes": _estimated_memory_bytes(runtime_state, model_id),
         "default_max_output_tokens": settings.max_output_tokens,
         "enabled": registered,
         "discovered_on_disk": disk_model is not None,
@@ -166,8 +193,10 @@ def registry_status() -> dict[str, object]:
     discovered = discover_gguf()
     registered = set(settings.inference_models)
     state = model_manager.status()
-    loaded = set(state["loaded_models"])
-    available = set(state["available_models"])
+    loaded_raw = state.get("loaded_models") or []
+    available_raw = state.get("available_models") or []
+    loaded = {str(m) for m in loaded_raw} if isinstance(loaded_raw, list) else set()
+    available = {str(m) for m in available_raw} if isinstance(available_raw, list) else set()
     return {
         "discovered_models": [asdict(item) for item in discovered],
         "registered_models": sorted(registered),

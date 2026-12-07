@@ -109,6 +109,7 @@ class ProviderRegistry:
             api_key = _read_secret(config)
             timeout = config.timeout_seconds or settings.backend_http_timeout_seconds
             connections = config.max_concurrency or settings.max_concurrent_requests
+            backend: Any
             if config.type == "ollama":
                 backend = OllamaBackend(
                     config.base_url or None,
