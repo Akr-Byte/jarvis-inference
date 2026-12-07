@@ -55,8 +55,8 @@ class ModelManager:
         self._cold_requests = 0
         self._provider_states: dict[str, _ProviderState] = {}
 
-    def validate(self, model: str) -> ModelSpec:
-        if model not in settings.inference_models:
+    def _spec(self, model: str, allowed: tuple[str, ...]) -> ModelSpec:
+        if model not in allowed:
             raise InferenceError(
                 "UNKNOWN_MODEL",
                 f"Unknown model '{model}'. Use one of: {', '.join(settings.models)}",
@@ -65,15 +65,11 @@ class ModelManager:
             )
         return ModelSpec(model, thinking=supports_thinking(model))
 
+    def validate(self, model: str) -> ModelSpec:
+        return self._spec(model, settings.inference_models)
+
     def validate_chat(self, model: str) -> ModelSpec:
-        if model not in settings.models:
-            raise InferenceError(
-                "UNKNOWN_MODEL",
-                f"Unknown model '{model}'. Use one of: {', '.join(settings.models)}",
-                False,
-                400,
-            )
-        return ModelSpec(model, thinking=supports_thinking(model))
+        return self._spec(model, settings.models)
 
     async def _fetch_models(self, backend: Any) -> tuple[set[str], set[str]]:
         available = set(await backend.available_models())

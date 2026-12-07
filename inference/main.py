@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import uuid
 from contextlib import asynccontextmanager
 from importlib.metadata import PackageNotFoundError
@@ -10,7 +11,13 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
-from jarvis_core import SlidingWindowRateLimiter, error_payload, safe_request_id
+from jarvis_core import (
+    RedactingFilter,
+    SecurityHeadersMiddleware,
+    SlidingWindowRateLimiter,
+    error_payload,
+    safe_request_id,
+)
 from starlette.datastructures import Headers
 
 from inference.api import _setup_log_file_permissions, router
@@ -131,32 +138,6 @@ def _app_version() -> str:
         return "0.0.0.dev0"
 
 
-class SecurityHeadersMiddleware:
-    """Attach defense-in-depth response headers on every response."""
-
-    def __init__(self, app) -> None:
-        self.app = app
-
-    async def __call__(self, scope, receive, send) -> None:
-        if scope.get("type") != "http":
-            await self.app(scope, receive, send)
-            return
-
-        async def send_with_headers(message):
-            if message.get("type") == "http.response.start":
-                headers = message.setdefault("headers", [])
-                headers.extend(
-                    [
-                        (b"X-Content-Type-Options", b"nosniff"),
-                        (b"X-Frame-Options", b"DENY"),
-                        (b"Referrer-Policy", b"no-referrer"),
-                    ]
-                )
-            await send(message)
-
-        await self.app(scope, receive, send_with_headers)
-
-
 class RateLimitMiddleware:
     """In-memory sliding-window per-key rate limiting (per-process; GW rate cap).
 
@@ -216,6 +197,12 @@ class RateLimitMiddleware:
 
 
 app = FastAPI(title="Jarvis Inference", version=_app_version(), lifespan=lifespan)
+# Scrub credential shapes from gateway log records at emit time (Core
+# filter). Attached to the gateway loggers explicitly: uvicorn/root handler
+# filters alone would not cover exc_info-heavy module loggers reliably.
+for _logger_name in ("jarvis.api", "inference.llamacpp_runtime"):
+    logging.getLogger(_logger_name).addFilter(RedactingFilter())
+
 app.add_middleware(BodyLimitMiddleware)
 app.add_middleware(SecurityHeadersMiddleware)
 app.add_middleware(RateLimitMiddleware)

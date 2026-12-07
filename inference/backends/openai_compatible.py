@@ -13,14 +13,13 @@ from collections.abc import AsyncIterator
 from typing import Any
 
 import httpx
-from jarvis_core import redact_text
 
-from inference.errors import InferenceError
+from inference.errors import InferenceError, safe_text
 
 
 def redact_secrets(text: str, secrets: list[str] | tuple[str, ...]) -> str:
     """Remove known credentials from text that may be surfaced to clients."""
-    return redact_text(text, secrets=secrets, replacement="[redacted]")
+    return safe_text(text, secrets, limit=None)
 
 
 class OpenAICompatibleBackend:
@@ -65,7 +64,7 @@ class OpenAICompatibleBackend:
         return f"{self._base_url}/{path.lstrip('/')}"
 
     def _safe_text(self, text: str) -> str:
-        return redact_secrets(text, [self._api_key])[:500]  # redact before truncating
+        return safe_text(text, [self._api_key])  # redact before truncating
 
     async def close(self) -> None:
         await self._client.aclose()

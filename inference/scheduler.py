@@ -8,6 +8,8 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from typing import Any
 
+from jarvis_core import normalize_usage
+
 from inference.backends.llamacpp import LlamaCppBackend
 from inference.backends.ollama import OllamaBackend
 from inference.circuit import CircuitBreaker, CircuitOpenError
@@ -21,7 +23,6 @@ from inference.metrics import (
     BACKEND_ERRORS,
     CANCELLED_REQUESTS,
     CIRCUIT_STATE,
-    CONTEXT_USAGE,
     FALLBACKS,
     GENERATION_DURATION,
     LATENCY,
@@ -48,6 +49,23 @@ from inference.provider_config import ModelRoute
 from inference.provider_registry import ProviderRegistry, ProviderRuntime
 from inference.resources import admit_request
 from inference.runs import record_run
+from inference.scheduler_context import (  # noqa: F401  (re-exported for callers/tests)
+    TOKENIZER_ADMISSION_RATIO,
+    _admit_context_window,
+    _check_context_window,
+    _compact_payload,
+    _context_limits,
+    _prompt_payload,
+    _with_output_budget,
+    estimate_prompt_tokens,
+)
+from inference.scheduler_routing import (  # noqa: F401  (re-exported for callers/tests)
+    _LEGACY_CAPABILITIES,
+    ResolvedRoute,
+    _enforce_request_capabilities,
+    _has_image_content,
+    _require_capability,
+)
 
 
 class StreamLine(str):
@@ -82,358 +100,6 @@ class StreamLease:
         """Cancel the task driving this stream, if it is still running."""
         if self.task is not None and not self.task.done():
             self.task.cancel()
-
-
-@dataclass
-class ResolvedRoute:
-    """A public model id resolved to one provider and upstream model."""
-
-    model: str
-    upstream_model: str
-    provider: str
-    backend: Any
-    circuit: CircuitBreaker
-    semaphore: asyncio.Semaphore | None = None
-    cache_key: str | None = None
-    protocol: str = "ollama"
-    fallback: tuple[str, ...] = ()
-    route: ModelRoute | None = None
-    capabilities: tuple[str, ...] = ()
-
-    def supports_capability(self, capability: str) -> bool:
-        """Whether this resolved route advertises `capability`.
-
-        Provider routes use the configured capability set; legacy
-        single-provider routes are full-capability by construction.
-        """
-        if self.route is not None:
-            return self.route.supports(capability)
-        caps = self.capabilities
-        return capability in caps
-
-
-# Keys that do not belong to the rendered prompt. Kept in one place so the
-# heuristic estimate and the exact tokenizer count agree on the payload.
-_NON_PROMPT_KEYS = frozenset(
-    {
-        "max_tokens",
-        "max_completion_tokens",
-        "num_ctx",
-        "stream",
-        "stream_options",
-        "temperature",
-        "top_p",
-        "top_k",
-        "seed",
-        "stop",
-        "presence_penalty",
-        "frequency_penalty",
-        "logit_bias",
-        "logprobs",
-        "top_logprobs",
-        "n",
-        "num_keep",
-        "parallel_tool_calls",
-        "reasoning_effort",
-        "enable_thinking",
-        "think",
-        "keep_alive",
-        "response_format",
-        "grammar",
-        "tool_choice",
-        "max_completion_tokens",
-        "min_p",
-        "repeat_penalty",
-    }
-)
-# Below this fraction of the context window an exact tokenizer count cannot
-# change admission, so the extra engine round-trip is skipped.
-TOKENIZER_ADMISSION_RATIO = 0.8
-
-
-def _enforce_request_capabilities(route: ResolvedRoute, payload: dict[str, Any]) -> None:
-    """Reject requests using capabilities the resolved route doesn't support."""
-    if payload.get("tools"):
-        _require_capability(route, "tools", "tools")
-    rf = payload.get("response_format")
-    if isinstance(rf, dict) and rf.get("type") in {"json_object", "json_schema"}:
-        _require_capability(route, "structured_output", "response_format")
-    if _has_image_content(payload.get("messages")):
-        _require_capability(route, "vision", "image inputs")
-    if any(
-        payload.get(k) is not None
-        for k in ("think", "enable_thinking", "reasoning_effort", "reasoning")
-    ):
-        _require_capability(route, "reasoning", "reasoning controls")
-
-
-def _has_image_content(messages: Any) -> bool:
-    if not isinstance(messages, list):
-        return False
-    for msg in messages:
-        if not isinstance(msg, dict):
-            continue
-        content = msg.get("content")
-        if isinstance(content, list):
-            for part in content:
-                if isinstance(part, dict) and (
-                    part.get("type") in {"image", "image_url", "input_image"} or "image_url" in part
-                ):
-                    return True
-                if isinstance(part, dict) and str(part.get("type", "")).lower().startswith("image"):
-                    return True
-    return False
-
-
-def _require_capability(route: ResolvedRoute, capability: str, what: str) -> None:
-    if not route.supports_capability(capability):
-        raise InferenceError(
-            "CAPABILITY_UNSUPPORTED",
-            f"Model '{route.model}' does not support {capability} ({what})",
-            False,
-            400,
-        )
-
-
-def _as_int_limit(value: Any, name: str) -> int:
-    """Coerce a caller limit to a positive int, or raise a clean 400.
-
-    Never leak a raw ValueError/TypeError; reject non-integer, non-finite and
-    non-positive values instead of forwarding nonsense to admission.
-    """
-    if isinstance(value, bool) or value is None:
-        raise InferenceError("CONTEXT_LIMIT_EXCEEDED", f"{name} must be an integer", False, 400)
-    try:
-        if isinstance(value, float):
-            if value != int(value):
-                raise ValueError
-            number = int(value)
-        elif isinstance(value, int):
-            number = value
-        else:
-            number = int(str(value).strip())
-    except (ValueError, TypeError, OverflowError) as exc:
-        raise InferenceError(
-            "CONTEXT_LIMIT_EXCEEDED", f"{name} must be an integer, got {value!r}", False, 400
-        ) from exc
-    return number
-
-
-def _context_limits(payload: dict[str, Any]) -> tuple[int, int]:
-    """Return the effective context window and the reserved output budget."""
-    requested_context = payload.get("num_ctx")
-    if requested_context is not None:
-        num_ctx = _as_int_limit(requested_context, "num_ctx")
-        if num_ctx < 1:
-            raise InferenceError("CONTEXT_LIMIT_EXCEEDED", "num_ctx must be >= 1", False, 400)
-        if num_ctx > settings.max_context_length:
-            raise InferenceError(
-                "CONTEXT_LIMIT_EXCEEDED",
-                f"num_ctx cannot exceed the configured limit of {settings.max_context_length}",
-                False,
-                400,
-            )
-        effective = num_ctx
-    else:
-        effective = settings.max_context_length
-    requested_output = payload.get("max_tokens")
-    if requested_output is None:
-        requested_output = payload.get("max_completion_tokens")
-    if requested_output is None:
-        output_budget = settings.max_output_tokens
-    else:
-        output_budget = _as_int_limit(requested_output, "max_tokens")
-        if output_budget < 1:
-            raise InferenceError("OUTPUT_LIMIT_EXCEEDED", "max_tokens must be >= 1", False, 400)
-    if output_budget > settings.max_output_tokens:
-        raise InferenceError(
-            "OUTPUT_LIMIT_EXCEEDED",
-            f"max_tokens cannot exceed the configured limit of {settings.max_output_tokens}",
-            False,
-            400,
-        )
-    return effective, output_budget
-
-
-def _prompt_payload(payload: dict[str, Any]) -> dict[str, Any]:
-    return {key: value for key, value in payload.items() if key not in _NON_PROMPT_KEYS}
-
-
-def _compact_payload(
-    payload: dict[str, Any], effective: int, output_budget: int
-) -> dict[str, Any] | None:
-    """Return a suffix-only candidate that fits the heuristic budget, if one exists.
-
-    The newest (last) non-system message is ALWAYS preserved; compaction may
-    only drop the oldest turns. If the newest message alone cannot fit (with
-    system messages + output budget), no compaction is possible and ``None`` is
-    returned so the caller can reject rather than silently drop the user's ask.
-    """
-    messages = payload.get("messages", [])
-    if len(messages) <= 1:
-        return None
-    system = [msg for msg in messages if msg.get("role") == "system"]
-    conversation = [msg for msg in messages if msg.get("role") != "system"]
-    if not conversation:
-        return None
-    base = sum(estimate_prompt_tokens([msg]) for msg in system) + output_budget
-    # Newest message must always survive; compact only the oldest turns.
-    newest = conversation[-1]
-    newest_tokens = estimate_prompt_tokens([newest])
-    if base + newest_tokens > effective:
-        return None
-    running = newest_tokens
-    kept_newest_first: list[dict[str, Any]] = [newest]
-    for msg in reversed(conversation[:-1]):
-        msg_tokens = estimate_prompt_tokens([msg])
-        if base + running + msg_tokens > effective:
-            break
-        kept_newest_first.append(msg)
-        running += msg_tokens
-    compacted_messages = system + list(reversed(kept_newest_first))
-    if len(compacted_messages) >= len(messages):
-        return None
-    compacted = dict(payload)
-    compacted["messages"] = compacted_messages
-    compacted_tokens = estimate_prompt_tokens(_prompt_payload(compacted) or compacted_messages)
-    if compacted_tokens + output_budget > effective:
-        return None
-    return compacted
-
-
-def _with_output_budget(payload: dict[str, Any], output_budget: int) -> dict[str, Any]:
-    """Sync max_tokens for the engine; accept `max_completion_tokens` alias."""
-    out = dict(payload)
-    out["max_tokens"] = output_budget
-    out.pop("max_completion_tokens", None)
-    return out
-
-
-def _check_context_window(
-    payload: dict[str, Any],
-    actual_prompt_tokens: int | None = None,
-    *,
-    estimated_prompt_tokens: int | None = None,
-    allow_compaction: bool = True,
-    metric_model: str | None = None,
-) -> dict[str, Any]:
-    """Return a payload that fits the effective context window (GW-6).
-
-    Oversized multi-message chats are compacted by dropping the oldest
-    non-system messages; the returned payload is the one callers must forward
-    to the backend. A single oversized message cannot be compacted and is
-    rejected. Set ``allow_compaction=False`` when an exact tokenizer already
-    rejected the original prompt so a heuristic cannot re-admit it.
-    """
-    effective, output_budget = _context_limits(payload)
-    estimated = (
-        estimated_prompt_tokens
-        if estimated_prompt_tokens is not None
-        else estimate_prompt_tokens(_prompt_payload(payload) or payload.get("messages", []))
-    )
-    prompt_tokens = actual_prompt_tokens if actual_prompt_tokens is not None else estimated
-    model_label = metric_model or str(payload.get("model") or settings.default_model)
-    CONTEXT_USAGE.labels(model=model_label).observe((prompt_tokens + output_budget) / effective)
-    if prompt_tokens + output_budget <= effective:
-        return _with_output_budget(payload, output_budget)
-
-    if allow_compaction:
-        compacted = _compact_payload(payload, effective, output_budget)
-        if compacted is not None:
-            compacted_tokens = estimate_prompt_tokens(
-                _prompt_payload(compacted) or compacted.get("messages", [])
-            )
-            CONTEXT_USAGE.labels(model=model_label).observe(
-                (compacted_tokens + output_budget) / effective
-            )
-            return _with_output_budget(compacted, output_budget)
-
-    count_label = (
-        "tokenizer-counted prompt" if actual_prompt_tokens is not None else "estimated prompt"
-    )
-    raise InferenceError(
-        "CONTEXT_LIMIT_EXCEEDED",
-        f"{count_label} ({prompt_tokens} tokens) plus output budget ({output_budget} tokens) "
-        f"exceeds the {effective} token context window; shorten the conversation or "
-        "adjust MAX_CONTEXT_LENGTH/MAX_OUTPUT_TOKENS",
-        False,
-        400,
-    )
-
-
-def estimate_prompt_tokens(messages: Any) -> int:
-    """Estimate serialized prompt/tool bytes; this is not tokenizer output."""
-    escaped = json.dumps(messages, ensure_ascii=True)
-    prompt = json.dumps(messages, ensure_ascii=False)
-    byte_estimate = (len(escaped.encode("utf-8")) + 2) // 3
-    # Count every punctuation run character separately to reduce undercounting
-    # code, JSON schemas and operator-heavy prompts. This remains a heuristic.
-    groups = 0
-    in_word = False
-    for char in prompt:
-        if char.isalnum() or ord(char) > 127:
-            if not in_word:
-                groups += 1
-            in_word = True
-        elif char.isspace():
-            in_word = False
-        else:
-            groups += 1
-            in_word = False
-    return max(byte_estimate, groups)
-
-
-async def _admit_context_window(
-    payload: dict[str, Any],
-    backend: Any,
-    *,
-    model: str | None = None,
-    metric_model: str | None = None,
-) -> dict[str, Any]:
-    model = model or str(payload.get("model") or settings.default_model)
-    effective, output_budget = _context_limits(payload)
-    estimated = estimate_prompt_tokens(_prompt_payload(payload) or payload.get("messages", []))
-    if estimated + output_budget <= effective * TOKENIZER_ADMISSION_RATIO:
-        # Comfortably inside the window: an exact count cannot change the
-        # verdict, and the extra request would serialize on the engine's
-        # tokenizer before every generation (a measurable TTFT cost for long
-        # prompts). Keep the cheap heuristic for admission and metrics.
-        return _check_context_window(
-            payload,
-            estimated_prompt_tokens=estimated,
-            metric_model=metric_model,
-        )
-    tokenizer = getattr(backend, "count_chat_tokens", None)
-    actual = await tokenizer(model, payload) if tokenizer else None
-    if tokenizer and actual is not None and actual + output_budget > effective:
-        candidate = _compact_payload(payload, effective, output_budget)
-        if candidate is not None:
-            verified = await tokenizer(model, candidate)
-            if verified is not None and verified + output_budget <= effective:
-                CONTEXT_USAGE.labels(model=metric_model or model).observe(
-                    (verified + output_budget) / effective
-                )
-                return _with_output_budget(candidate, output_budget)
-    # A heuristic must not re-admit a prompt the engine's tokenizer rejected;
-    # when no exact count is available, the heuristic is still the best signal.
-    return _check_context_window(
-        payload,
-        actual_prompt_tokens=actual,
-        estimated_prompt_tokens=estimated,
-        allow_compaction=actual is None,
-        metric_model=metric_model,
-    )
-
-
-_LEGACY_CAPABILITIES = (
-    "chat",
-    "streaming",
-    "structured_output",
-    "tools",
-    "reasoning",
-    "vision",
-    "embeddings",
-)
 
 
 class Scheduler:
@@ -871,16 +537,15 @@ class Scheduler:
             MODEL_LOAD.labels(model=model).observe(load)
         if generation:
             GENERATION_DURATION.labels(model=model).observe(generation)
-        usage = data.get("usage") or {}
-        prompt = int(usage.get("prompt_tokens") or usage.get("input_tokens") or 0)
-        completion = int(usage.get("completion_tokens") or usage.get("output_tokens") or 0)
-        total = int(usage.get("total_tokens") or (prompt + completion))
-        cached = int(usage.get("cached_tokens") or usage.get("cached_input_tokens") or 0)
-        reasoning = int(
-            (usage.get("completion_tokens_details") or {}).get("reasoning_tokens")
-            or usage.get("reasoning_tokens")
-            or 0
-        )
+        # Tolerant parsing (nested cached/reasoning detail counters,
+        # non-numeric coercion) lives in jarvis_core.normalize_usage.
+        usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
+        _normalized = normalize_usage(usage)
+        prompt = _normalized.input_tokens
+        completion = _normalized.output_tokens
+        total = _normalized.total_tokens
+        cached = _normalized.cached_tokens
+        reasoning = _normalized.reasoning_tokens
         if completion and generation:
             TOKENS_PER_SECOND.labels(model=model).observe(completion / generation)
         # Prefer real wall-clock latency when available; fall back to a
@@ -1232,8 +897,9 @@ class Scheduler:
                     self._record_circuit(route.circuit, route.provider)
                     self._record_loaded(route)
                     usage = result.get("usage", {}) if isinstance(result.get("usage"), dict) else {}
-                    prompt_n = usage.get("prompt_tokens") or usage.get("input_tokens") or 0
-                    completion_n = usage.get("completion_tokens") or usage.get("output_tokens") or 0
+                    _n = normalize_usage(usage)
+                    prompt_n = _n.input_tokens
+                    completion_n = _n.output_tokens
                     try:
                         TOKENS.labels(model=model, kind="prompt").inc(int(prompt_n) or 0)
                         TOKENS.labels(model=model, kind="completion").inc(int(completion_n) or 0)
@@ -1483,8 +1149,9 @@ class Scheduler:
                         # stream_options.include_usage); it always
                         # immediately precedes [DONE].
                         saw_done = True
-                        prompt = int(openai_usage.get("prompt_tokens") or 0)
-                        completion = int(openai_usage.get("completion_tokens") or 0)
+                        _stream_usage = normalize_usage(openai_usage)
+                        prompt = _stream_usage.input_tokens
+                        completion = _stream_usage.output_tokens
                         if prompt:
                             TOKENS.labels(model=model, kind="prompt").inc(prompt)
                         if completion:

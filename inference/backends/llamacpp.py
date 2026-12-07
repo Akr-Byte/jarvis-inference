@@ -5,9 +5,8 @@ from typing import Any
 
 import httpx
 
-from inference.backends.openai_compatible import redact_secrets
 from inference.config import settings
-from inference.errors import InferenceError
+from inference.errors import InferenceError, safe_text
 
 
 async def _response_text(response: httpx.Response) -> str:
@@ -69,7 +68,7 @@ class LlamaCppBackend:
         )
 
     def _safe_text(self, text: str) -> str:
-        return redact_secrets(text, [self._api_key])[:500]  # redact before truncating
+        return safe_text(text, [self._api_key])  # redact before truncating
 
     @staticmethod
     def _engine_chat_body(payload: dict[str, Any]) -> dict[str, Any]:

@@ -1,9 +1,7 @@
 from __future__ import annotations
 
-import json
 from collections import deque
 from datetime import UTC, datetime
-from pathlib import Path
 from threading import Lock
 from typing import Any
 
@@ -11,13 +9,6 @@ MAX_RUNS = 1000
 
 _runs: deque[dict[str, Any]] = deque(maxlen=MAX_RUNS)
 _lock = Lock()
-
-
-def _persist_path():
-    import os
-
-    raw = os.getenv("INFERENCE_RUNS_PERSIST", "").strip()
-    return Path(raw).expanduser() if raw else None
 
 
 def record_run(run: dict[str, Any]) -> dict[str, Any]:
@@ -57,15 +48,6 @@ def record_run(run: dict[str, Any]) -> dict[str, Any]:
             store.append_run(item)
         except Exception:
             pass
-    path = _persist_path()
-    if path is not None:
-        # Durable append-only JSONL; survives restarts; never break a request.
-        try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with open(path, "a", encoding="utf-8") as fh:
-                fh.write(json.dumps(item, ensure_ascii=False) + "\n")
-        except OSError:
-            pass
     return item
 
 
@@ -90,22 +72,17 @@ def list_runs(
             rows = shared_rows + rows
         except Exception:
             pass
-    path = _persist_path()
-    if path is not None and path.is_file():
-        persisted: list[dict[str, Any]] = []
-        try:
-            with open(path, encoding="utf-8") as fh:
-                for line in fh:
-                    line = line.strip()
-                    if not line:
-                        continue
-                    try:
-                        persisted.append(json.loads(line))
-                    except ValueError:
-                        continue
-        except OSError:
-            persisted = []
-        rows = persisted + rows
+    # Shared-store rows and in-memory rows overlap (record_run writes both);
+    # dedupe by run identity keeping the first (shared-store) occurrence.
+    seen: set[tuple[Any, Any, Any]] = set()
+    deduped: list[dict[str, Any]] = []
+    for row in rows:
+        identity = (row.get("run_id"), row.get("created_at"), row.get("model"))
+        if identity in seen:
+            continue
+        seen.add(identity)
+        deduped.append(row)
+    rows = deduped
     if model:
         rows = [r for r in rows if r.get("model") == model]
     if tenant:
@@ -118,6 +95,14 @@ def get_run(run_id: str) -> dict[str, Any] | None:
         for r in _runs:
             if r.get("run_id") == run_id or r.get("request_id") == run_id:
                 return r
+    store = _shared_run_store()
+    if store is not None:
+        try:
+            for r in store.list_runs(limit=MAX_RUNS):
+                if r.get("run_id") == run_id or r.get("request_id") == run_id:
+                    return r
+        except Exception:
+            pass
     return None
 
 

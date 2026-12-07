@@ -6,9 +6,8 @@ from typing import Any
 
 import httpx
 
-from inference.backends.openai_compatible import redact_secrets
 from inference.config import settings
-from inference.errors import InferenceError
+from inference.errors import InferenceError, safe_text
 from inference.models import supports_thinking
 
 
@@ -50,7 +49,7 @@ class OllamaBackend:
         )
 
     def _safe_text(self, text: str) -> str:
-        return redact_secrets(text, [self._api_key])[:500]  # redact before truncating
+        return safe_text(text, [self._api_key])  # redact before truncating
 
     @property
     def base_url(self) -> str:
