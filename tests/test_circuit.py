@@ -1,5 +1,3 @@
-import time
-
 import pytest
 
 from inference.circuit import CircuitBreaker, CircuitOpenError
@@ -7,7 +5,7 @@ from inference.circuit import CircuitBreaker, CircuitOpenError
 
 def test_circuit_opens_and_recovers(monkeypatch) -> None:
     now = [100.0]
-    monkeypatch.setattr(time, "monotonic", lambda: now[0])
+    monkeypatch.setattr("jarvis_core.resilience.monotonic", lambda: now[0])
     circuit = CircuitBreaker(2, 10)
 
     circuit.allow()
@@ -28,7 +26,7 @@ def test_circuit_opens_and_recovers(monkeypatch) -> None:
 def test_half_open_admits_only_one_probe(monkeypatch) -> None:
     """GW-12: concurrent callers must not flood the backend while it recovers."""
     now = [100.0]
-    monkeypatch.setattr(time, "monotonic", lambda: now[0])
+    monkeypatch.setattr("jarvis_core.resilience.monotonic", lambda: now[0])
     circuit = CircuitBreaker(1, 10)
 
     circuit.failure()  # opens the circuit
@@ -49,7 +47,7 @@ def test_half_open_admits_only_one_probe(monkeypatch) -> None:
 def test_half_open_failure_reopens_and_rearms(monkeypatch) -> None:
     """GW-12: a failed trial reopens the circuit and admits a new probe later."""
     now = [100.0]
-    monkeypatch.setattr(time, "monotonic", lambda: now[0])
+    monkeypatch.setattr("jarvis_core.resilience.monotonic", lambda: now[0])
     circuit = CircuitBreaker(1, 10)
 
     circuit.failure()  # opens the circuit
@@ -68,7 +66,7 @@ def test_half_open_failure_reopens_and_rearms(monkeypatch) -> None:
 def test_trial_timeout_allows_a_fresh_trial(monkeypatch) -> None:
     """GW-15: a half-open trial that never reports a verdict must not wedge."""
     now = [100.0]
-    monkeypatch.setattr(time, "monotonic", lambda: now[0])
+    monkeypatch.setattr("jarvis_core.resilience.monotonic", lambda: now[0])
     circuit = CircuitBreaker(1, 10, trial_timeout=5)
 
     circuit.failure()  # opens the circuit
@@ -82,7 +80,7 @@ def test_trial_timeout_allows_a_fresh_trial(monkeypatch) -> None:
 
 def test_abandon_trial_releases_the_half_open_probe(monkeypatch) -> None:
     now = [100.0]
-    monkeypatch.setattr(time, "monotonic", lambda: now[0])
+    monkeypatch.setattr("jarvis_core.resilience.monotonic", lambda: now[0])
     circuit = CircuitBreaker(1, 10, trial_timeout=5)
     circuit.failure()
     now[0] += 11
