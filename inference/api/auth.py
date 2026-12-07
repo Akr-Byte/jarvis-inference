@@ -1,0 +1,127 @@
+from __future__ import annotations
+
+import os
+
+from fastapi import HTTPException, Request
+from jarvis_core import (
+    bearer_token,
+    keys_equal,
+)
+
+# Protocol v1 is required by the pinned Core release; these aliases keep the
+from inference.api._common import (
+    INFERENCE_PROTOCOL_HEADER,
+    INFERENCE_PROTOCOL_VERSION,
+    parse_protocol_header,
+)
+from inference.api.quota import _enforce_tenant_quota
+from inference.config import settings
+
+
+def _auth(value: str | None, request: Request | None = None) -> str | None:
+    """Authenticate the caller; return the authenticated tenant id, if any.
+
+    Accepts the shared global `INFERENCE_API_KEY` or a per-tenant key from
+    `INFERENCE_TENANT_API_KEYS`. Per-tenant authentication makes tenant
+    attribution *verified*, not caller-asserted. Returns `None` for the shared
+    key / insecure mode (no tenant binding).
+    """
+    tenant_keys = _tenant_keys()
+    if request is not None:
+        request.state.tenant = None
+        _check_protocol_header(request)
+    if not settings.api_key and not tenant_keys:
+        if settings.allow_insecure_no_auth:
+            return None
+        raise HTTPException(503, "Inference API authentication is not configured")
+    # Reject non-ASCII tokens before constant-time compare: hmac.compare_digest
+    # raises TypeError on non-ASCII strings, which would surface as HTTP 500.
+    if value is not None and not value.isascii():
+        raise HTTPException(
+            401, "Invalid inference API key", headers={"WWW-Authenticate": "Bearer"}
+        )
+    try:
+        shared = bool(settings.api_key) and keys_equal(value, settings.api_key)
+    except TypeError:
+        shared = False
+    if shared:
+        if request is not None:
+            request.state.tenant = None
+        return None
+    # per-tenant key match (constant-time over the map)
+    for key, tenant in tenant_keys.items():
+        try:
+            if keys_equal(value, key):
+                if request is not None:
+                    request.state.tenant = tenant
+                _enforce_tenant_quota(request)
+                return tenant
+        except TypeError:
+            continue
+    raise HTTPException(401, "Invalid inference API key", headers={"WWW-Authenticate": "Bearer"})
+
+
+def _setup_log_file_permissions() -> None:
+    """Ensure gateway log files have 0600 permissions (owner-only read/write)."""
+    # The gateway's primary log is jarvis_api.log; set permissions if it exists.
+    for candidate in ("/tmp/jarvis_api.log", "jarvis_api.log", "/var/log/jarvis/api.log"):
+        if os.path.exists(candidate):
+            try:
+                os.chmod(candidate, 0o600)
+            except OSError:
+                pass
+            break
+
+
+def _require_admin(request: Request | None) -> None:
+    """Require the admin credential for privileged routes (RBAC).
+
+    Admin access = shared global `INFERENCE_API_KEY`, a separate
+    `INFERENCE_ADMIN_API_KEY`, or insecure mode. Non-admin tenant keys are
+    rejected. The admin capability is separate from inference capability.
+    """
+    if not settings.admin_api_key and not settings.api_key and settings.allow_insecure_no_auth:
+        return  # fully insecure mode has no key separation
+    # Determine which key authenticated (caller re-presents it).
+    # `_auth` has already validated it; check admin match explicitly.
+    authorization = None
+    if request is not None:
+        authorization = request.headers.get("authorization")
+    token = _bearer(authorization)
+    try:
+        if settings.api_key and keys_equal(token, settings.api_key):
+            return
+    except TypeError:
+        pass
+    if settings.admin_api_key:
+        try:
+            if keys_equal(token, settings.admin_api_key):
+                return
+        except TypeError:
+            pass
+    raise HTTPException(403, "admin privileges required", headers={"WWW-Authenticate": "Bearer"})
+
+
+def _tenant_keys() -> dict[str, str]:
+    from inference.config import _parse_tenant_keys
+
+    return _parse_tenant_keys(settings.tenant_api_keys_raw)
+
+
+def _bearer(value: str | None) -> str | None:
+    return bearer_token(value)
+
+
+def _check_protocol_header(request: Request) -> None:
+    raw = request.headers.get(INFERENCE_PROTOCOL_HEADER)
+    if not raw or parse_protocol_header is None:
+        return
+    try:
+        requested = parse_protocol_header(raw, header=INFERENCE_PROTOCOL_HEADER)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if requested is not None and requested != INFERENCE_PROTOCOL_VERSION:
+        raise HTTPException(
+            status_code=426,
+            detail=f"Incompatible inference protocol {requested}; server supports {INFERENCE_PROTOCOL_VERSION}",
+        )

@@ -111,13 +111,16 @@ def test_token_quota_retry_after_finds_earliest_sufficient_expiry(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import inference.api as api
+    import inference.api.quota as quota
 
     runs = [
         {"tenant": "acme", "total_tokens": 50, "created_at": 100.0},
         {"tenant": "acme", "total_tokens": 50, "created_at": 110.0},
         {"tenant": "acme", "total_tokens": 0, "created_at": 105.0},
     ]
-    monkeypatch.setattr(api, "list_runs", lambda **_kwargs: runs)
+    monkeypatch.setattr(
+        quota, "list_runs", lambda **_kwargs: runs
+    )  # quota code resolves list_runs in its own module
     retry_after = api._token_quota_retry_after("acme", 50, 60.0, _now=120.0)
     assert retry_after == 50  # need 51 tokens to expire; second run at 110 expires then
     assert (
@@ -131,16 +134,17 @@ def test_rolling_periodic_request_quota_429_with_accurate_retry(
     from fastapi import HTTPException
 
     import inference.api as api
+    import inference.api.quota as quota
 
     class Req:
         def __init__(self):
             self.state = type("S", (), {"tenant": "acme"})()
 
     api._TENANT_REQUEST_WINDOWS.clear()
-    monkeypatch.setattr(api, "_tenant_quota_period_seconds", lambda: 60.0)
-    monkeypatch.setattr(api, "_tenant_request_quota", lambda _t: 1)
-    monkeypatch.setattr(api, "_tenant_token_quota", lambda _t: None)
-    monkeypatch.setattr(api, "_shared_store", lambda: None)
+    monkeypatch.setattr(quota, "_tenant_quota_period_seconds", lambda: 60.0)
+    monkeypatch.setattr(quota, "_tenant_request_quota", lambda _t: 1)
+    monkeypatch.setattr(quota, "_tenant_token_quota", lambda _t: None)
+    monkeypatch.setattr(quota, "_shared_store", lambda: None)
 
     request = Req()
     api._enforce_tenant_quota(request)  # type: ignore[arg-type]
