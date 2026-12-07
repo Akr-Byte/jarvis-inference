@@ -14,5 +14,5 @@ services:
     devices:
       - nvidia.com/gpu=all
     environment:
-      - LLAMACPP_GPU_LAYERS=${LLAMACPP_GPU_LAYERS:-99}
-      - LLAMACPP_FLASH_ATTENTION=${LLAMACPP_FLASH_ATTENTION:-true}
+      - LLAMACPP_GPU_LAYERS=99
+      - LLAMACPP_FLASH_ATTENTION=true

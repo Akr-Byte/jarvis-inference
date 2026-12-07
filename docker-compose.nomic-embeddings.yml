@@ -20,18 +20,18 @@ services:
     stop_grace_period: 30s
     ports:
       # Unauthenticated engine: loopback only, clients use the gateway.
-      - "${NOMIC_EMBEDDING_BIND_ADDRESS:-127.0.0.1}:8082:8080"
+      - "127.0.0.1:8082:8080"
     volumes:
       - ${MODEL_DIRECTORY:-./models}:/models:ro
-    cpus: ${NOMIC_EMBEDDING_THREADS:-4}
-    mem_limit: ${NOMIC_EMBEDDING_MEMORY_GB:-4}g
+    cpus: 4
+    mem_limit: 4g
     pids_limit: 128
     security_opt:
       - no-new-privileges:true
     environment:
       LLAMA_MODEL: ${NOMIC_EMBEDDING_GGUF:?set NOMIC_EMBEDDING_GGUF to a GGUF path inside /models}
       LLAMA_ALIAS: nomic-embed-text
-      LLAMA_CTX_SIZE: ${NOMIC_EMBEDDING_CTX:-2048}
+      LLAMA_CTX_SIZE: "2048"
       LLAMA_EXTRA_ARGS: --embedding --pooling mean --batch-size 512 --ubatch-size 128
     healthcheck:
       test: ["CMD-SHELL", "curl -f http://127.0.0.1:8080/health || exit 1"]
