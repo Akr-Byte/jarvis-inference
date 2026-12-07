@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections.abc import Iterable
+
 
 class InferenceError(Exception):
     def __init__(
@@ -34,3 +36,23 @@ def safe_exc_text(exc: BaseException) -> str:
         return redact_text(str(exc))[:500]
     except Exception:
         return exc.__class__.__name__
+
+
+def safe_text(
+    text: str,
+    secrets: Iterable[str] = (),
+    *,
+    limit: int | None = 500,
+    replacement: str = "[redacted]",
+) -> str:
+    """Redact known secrets / credential shapes from backend-supplied text.
+
+    Single implementation replacing the per-backend ``redact_secrets`` /
+    ``_safe_text`` copies (which all truncated to 500 chars after redaction).
+    The ``[redacted]`` replacement preserves the exact string backends
+    previously emitted; ``limit=None`` disables truncation.
+    """
+    from jarvis_core import redact_text
+
+    redacted = redact_text(text, secrets=secrets, replacement=replacement)
+    return redacted[:limit] if limit is not None else redacted

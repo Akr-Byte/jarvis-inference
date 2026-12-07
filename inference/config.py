@@ -5,6 +5,8 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from jarvis_core import env_text
+
 from inference.provider_config import ModelRoute, ProviderDocument, load_provider_document
 
 
@@ -155,17 +157,8 @@ OLLAMA_DEFAULT_THINK = False
 MAX_CONTEXT_LENGTH = 262144
 MAX_OUTPUT_TOKENS = 8192
 MAX_EMBEDDING_BATCH_SIZE = 64
-MODEL_REGISTRY = ""
-OLLAMA_MODELS = ""
-
-
-def _default_model() -> str:
-    return DEFAULT_MODEL
-
-
-def _embedding_model() -> str:
-    """Public embedding model ID; defaults to the served chat model when shared."""
-    return EMBEDDING_MODEL
+MODEL_REGISTRY = env_text("MODEL_REGISTRY")
+OLLAMA_MODELS = env_text("OLLAMA_MODELS")
 
 
 @dataclass
@@ -324,6 +317,9 @@ class Settings:
 
     @property
     def models(self) -> tuple[str, ...]:
+        document = self.provider_document
+        if document is not None and document.models:
+            return document.chat_models
         routes = self.model_routes
         if routes:
             return tuple(model_id for model_id, route in routes.items() if route.supports("chat"))
@@ -335,6 +331,9 @@ class Settings:
 
     @property
     def embedding_models(self) -> tuple[str, ...]:
+        document = self.provider_document
+        if document is not None and document.models:
+            return document.embedding_models
         routes = self.model_routes
         if routes:
             return tuple(

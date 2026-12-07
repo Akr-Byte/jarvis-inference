@@ -8,6 +8,8 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from typing import Any
 
+from jarvis_core import normalize_usage
+
 from inference.backends.llamacpp import LlamaCppBackend
 from inference.backends.ollama import OllamaBackend
 from inference.circuit import CircuitBreaker, CircuitOpenError
@@ -871,16 +873,15 @@ class Scheduler:
             MODEL_LOAD.labels(model=model).observe(load)
         if generation:
             GENERATION_DURATION.labels(model=model).observe(generation)
-        usage = data.get("usage") or {}
-        prompt = int(usage.get("prompt_tokens") or usage.get("input_tokens") or 0)
-        completion = int(usage.get("completion_tokens") or usage.get("output_tokens") or 0)
-        total = int(usage.get("total_tokens") or (prompt + completion))
-        cached = int(usage.get("cached_tokens") or usage.get("cached_input_tokens") or 0)
-        reasoning = int(
-            (usage.get("completion_tokens_details") or {}).get("reasoning_tokens")
-            or usage.get("reasoning_tokens")
-            or 0
-        )
+        # Tolerant parsing (nested cached/reasoning detail counters,
+        # non-numeric coercion) lives in jarvis_core.normalize_usage.
+        usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
+        _normalized = normalize_usage(usage)
+        prompt = _normalized.input_tokens
+        completion = _normalized.output_tokens
+        total = _normalized.total_tokens
+        cached = _normalized.cached_tokens
+        reasoning = _normalized.reasoning_tokens
         if completion and generation:
             TOKENS_PER_SECOND.labels(model=model).observe(completion / generation)
         # Prefer real wall-clock latency when available; fall back to a
@@ -1232,8 +1233,9 @@ class Scheduler:
                     self._record_circuit(route.circuit, route.provider)
                     self._record_loaded(route)
                     usage = result.get("usage", {}) if isinstance(result.get("usage"), dict) else {}
-                    prompt_n = usage.get("prompt_tokens") or usage.get("input_tokens") or 0
-                    completion_n = usage.get("completion_tokens") or usage.get("output_tokens") or 0
+                    _n = normalize_usage(usage)
+                    prompt_n = _n.input_tokens
+                    completion_n = _n.output_tokens
                     try:
                         TOKENS.labels(model=model, kind="prompt").inc(int(prompt_n) or 0)
                         TOKENS.labels(model=model, kind="completion").inc(int(completion_n) or 0)
@@ -1483,8 +1485,9 @@ class Scheduler:
                         # stream_options.include_usage); it always
                         # immediately precedes [DONE].
                         saw_done = True
-                        prompt = int(openai_usage.get("prompt_tokens") or 0)
-                        completion = int(openai_usage.get("completion_tokens") or 0)
+                        _stream_usage = normalize_usage(openai_usage)
+                        prompt = _stream_usage.input_tokens
+                        completion = _stream_usage.output_tokens
                         if prompt:
                             TOKENS.labels(model=model, kind="prompt").inc(prompt)
                         if completion:

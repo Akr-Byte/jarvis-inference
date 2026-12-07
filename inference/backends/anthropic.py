@@ -13,6 +13,7 @@ from collections.abc import AsyncIterator
 from typing import Any
 
 import httpx
+from jarvis_core import normalize_usage
 
 from .native_remote import (
     NativeRemoteBackend,
@@ -172,12 +173,17 @@ def translate_response(model: str, payload: dict[str, Any]) -> dict[str, Any]:
                 "finish_reason": _STOP_REASONS.get(str(payload.get("stop_reason") or ""), "stop"),
             }
         ],
-        "usage": {
-            "prompt_tokens": int(usage.get("input_tokens") or 0),
-            "completion_tokens": int(usage.get("output_tokens") or 0),
-            "total_tokens": int(usage.get("input_tokens") or 0)
-            + int(usage.get("output_tokens") or 0),
-        },
+        "usage": _anthropic_usage(usage),
+    }
+
+
+def _anthropic_usage(usage: Any) -> dict[str, int]:
+    """Normalize Anthropic ``input_tokens``/``output_tokens`` usage via Core."""
+    normalized = normalize_usage(usage if isinstance(usage, dict) else {})
+    return {
+        "prompt_tokens": normalized.input_tokens,
+        "completion_tokens": normalized.output_tokens,
+        "total_tokens": normalized.total_tokens,
     }
 
 

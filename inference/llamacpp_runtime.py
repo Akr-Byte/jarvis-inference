@@ -15,6 +15,7 @@ from typing import BinaryIO
 
 import httpx
 import psutil
+from jarvis_core import scrub_secret_env
 
 from inference.config import settings
 from inference.gguf import estimate_kv_memory, read_metadata
@@ -161,22 +162,13 @@ _SECRET_ENV_TOKENS = (
 
 
 def _scrubbed_child_env() -> dict[str, str]:
-    """Copy environment without gateway/provider secrets for the engine child."""
-    scrubbed = {k: v for k, v in os.environ.items() if not _is_secret_env_key(k)}
-    # engine has no inbound auth here; ensure it doesn't inherit gateway keys
-    for key in (
-        "INFERENCE_API_KEY",
-        "INFERENCE_ADMIN_API_KEY",
-        "INFERENCE_TENANT_API_KEYS",
-        "OPENAI_API_KEY",
-    ):
-        scrubbed.pop(key, None)
-    return scrubbed
+    """Copy environment without gateway/provider secrets for the engine child.
 
-
-def _is_secret_env_key(name: str) -> bool:
-    upper = name.upper()
-    return any(tok in upper for tok in _SECRET_ENV_TOKENS)
+    Delegates to jarvis_core.scrub_secret_env with this module's broader
+    marker set (bare KEY/AUTH/PASSWD/COOKIE tokens) on top of Core's
+    markers/exact names; URL-embedded credentials are also dropped.
+    """
+    return scrub_secret_env(os.environ, extra_markers=_SECRET_ENV_TOKENS)
 
 
 class LlamaCppRuntime:
