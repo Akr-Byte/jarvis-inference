@@ -12,7 +12,7 @@ WORKDIR /app
 COPY requirements.txt ./
 RUN apt-get update \
     && apt-get install -y --no-install-recommends curl zlib1g ca-certificates \
-    && pip install --no-cache-dir -r requirements.txt \
+    && for attempt in 1 2 3 4 5 6; do pip install --no-cache-dir -r requirements.txt && break; if [ "$attempt" -eq 6 ]; then exit 1; fi; echo "pip install failed (attempt $attempt/6); retrying in 20s..."; sleep 20; done \
     && rm -rf /var/lib/apt/lists/* \
              /usr/local/lib/python3.15/site-packages/pip \
              /usr/local/lib/python3.15/site-packages/pip-*.dist-info \
