@@ -16,6 +16,7 @@ from fastapi import APIRouter, Header, HTTPException, Request
 from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 from jarvis_core import (
     bearer_token,
+    format_sse_frame,
     keys_equal,
     retry_after_seconds,
     safe_request_id,
@@ -1515,8 +1516,8 @@ async def _stream_structured_buffered(
                 "request_id": request_id,
             }
         }
-        yield f"data: {json.dumps(error_event)}\n\n"
-        yield "data: [DONE]\n\n"
+        yield format_sse_frame(json.dumps(error_event))
+        yield format_sse_frame("[DONE]")
         return
     # flush think filter tail
     tail = think_filter.flush()
@@ -1577,17 +1578,60 @@ async def _stream_structured_buffered(
             except InferenceError:
                 pass
     # Emit: role chunk, content chunk(s), finish chunk, optional usage, [DONE].
-    yield f"data: {json.dumps({'id': request_id, 'object': 'chat.completion.chunk', 'created': int(time.time()), 'model': model, 'choices': [{'index': 0, 'delta': {'role': 'assistant'}, 'finish_reason': None}]})}\n\n"
+    yield format_sse_frame(
+        json.dumps(
+            {
+                "id": request_id,
+                "object": "chat.completion.chunk",
+                "created": int(time.time()),
+                "model": model,
+                "choices": [{"index": 0, "delta": {"role": "assistant"}, "finish_reason": None}],
+            }
+        )
+    )
     if out_content:
-        yield f"data: {json.dumps(_stream_content_chunk(request_id, model, out_content))}\n\n"
+        yield format_sse_frame(json.dumps(_stream_content_chunk(request_id, model, out_content)))
     if out_tool_calls:
-        yield f"data: {json.dumps({'id': request_id, 'object': 'chat.completion.chunk', 'created': int(time.time()), 'model': model, 'choices': [{'index': 0, 'delta': {'tool_calls': out_tool_calls}, 'finish_reason': None}]})}\n\n"
-    yield f"data: {json.dumps({'id': request_id, 'object': 'chat.completion.chunk', 'created': int(time.time()), 'model': model, 'choices': [{'index': 0, 'delta': {}, 'finish_reason': out_finish}]})}\n\n"
+        yield format_sse_frame(
+            json.dumps(
+                {
+                    "id": request_id,
+                    "object": "chat.completion.chunk",
+                    "created": int(time.time()),
+                    "model": model,
+                    "choices": [
+                        {"index": 0, "delta": {"tool_calls": out_tool_calls}, "finish_reason": None}
+                    ],
+                }
+            )
+        )
+    yield format_sse_frame(
+        json.dumps(
+            {
+                "id": request_id,
+                "object": "chat.completion.chunk",
+                "created": int(time.time()),
+                "model": model,
+                "choices": [{"index": 0, "delta": {}, "finish_reason": out_finish}],
+            }
+        )
+    )
     if usage is not None and include_usage:
-        yield f"data: {json.dumps({'id': request_id, 'object': 'chat.completion.chunk', 'created': int(time.time()), 'model': model, 'choices': [], 'usage': usage})}\n\n"
+        yield format_sse_frame(
+            json.dumps(
+                {
+                    "id": request_id,
+                    "object": "chat.completion.chunk",
+                    "created": int(time.time()),
+                    "model": model,
+                    "choices": [],
+                    "usage": usage,
+                }
+            )
+        )
     elif usage is not None and not include_usage:
         pass
-    yield "data: [DONE]\n\n"
+    yield format_sse_frame("[DONE]")
 
 
 async def _stream(
@@ -1706,7 +1750,7 @@ async def _stream(
                 }
                 if usage is not None and not include_usage:
                     chunk["usage"] = usage
-                yield f"data: {json.dumps(chunk)}\n\n"
+                yield format_sse_frame(json.dumps(chunk))
                 if usage is not None and include_usage:
                     usage_chunk = {
                         "id": request_id,
@@ -1716,7 +1760,7 @@ async def _stream(
                         "choices": [],
                         "usage": usage,
                     }
-                    yield f"data: {json.dumps(usage_chunk)}\n\n"
+                    yield format_sse_frame(json.dumps(usage_chunk))
             else:
                 # OpenAI-format providers stream chunks, including their own
                 # terminal `data: [DONE]` sentinel; only append the gateway
@@ -1731,7 +1775,7 @@ async def _stream(
                         tail = think_filter.flush()
                         if tail:
                             chunk = _stream_content_chunk(request_id, model, tail)
-                            yield f"data: {json.dumps(chunk)}\n\n"
+                            yield format_sse_frame(json.dumps(chunk))
                         _flushed_before_finish = True
                     yield f"data: {line}\n\n"
                     continue
@@ -1797,7 +1841,7 @@ async def _stream(
                     tail = think_filter.flush()
                     if tail:
                         chunk = _stream_content_chunk(request_id, model, tail)
-                        yield f"data: {json.dumps(chunk)}\n\n"
+                        yield format_sse_frame(json.dumps(chunk))
                     _flushed_before_finish = True
                 yield f"data: {line}\n\n"
     except InferenceError as exc:
@@ -1811,8 +1855,8 @@ async def _stream(
                 "request_id": request_id,
             }
         }
-        yield f"data: {json.dumps(error_event)}\n\n"
-        yield "data: [DONE]\n\n"
+        yield format_sse_frame(json.dumps(error_event))
+        yield format_sse_frame("[DONE]")
         return
     # --- Structured output repair on SSE (streaming) ---
     if structured_requested and not repair_initiated:
@@ -1844,12 +1888,12 @@ async def _stream(
                         async for rline in retried_stream:
                             yield rline
                     else:
-                        yield "data: [DONE]\n\n"
+                        yield format_sse_frame("[DONE]")
                 except InferenceError:
-                    yield "data: [DONE]\n\n"
+                    yield format_sse_frame("[DONE]")
             else:
-                yield "data: [DONE]\n\n"
+                yield format_sse_frame("[DONE]")
         else:
-            yield "data: [DONE]\n\n"
+            yield format_sse_frame("[DONE]")
     elif not structured_requested and not _done_seen:
-        yield "data: [DONE]\n\n"
+        yield format_sse_frame("[DONE]")
