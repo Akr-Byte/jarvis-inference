@@ -19,3 +19,18 @@ class InferenceError(Exception):
         # True only when the backend definitely did not start generation.
         # Fallback routing must never replay an ambiguous generation request.
         self.safe_to_retry = safe_to_retry
+
+
+def safe_exc_text(exc: BaseException) -> str:
+    """Redacted, length-capped exception text safe to surface to clients.
+
+    Single implementation shared by api.py and scheduler.py (previously
+    copy-pasted in both). Falls back to the exception class name if
+    redaction itself fails.
+    """
+    try:
+        from jarvis_core import redact_text
+
+        return redact_text(str(exc))[:500]
+    except Exception:
+        return exc.__class__.__name__

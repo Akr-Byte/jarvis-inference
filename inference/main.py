@@ -10,6 +10,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
+from jarvis_core import error_payload, safe_request_id
 from starlette.datastructures import Headers
 
 from inference.api import _setup_log_file_permissions, router
@@ -51,17 +52,11 @@ class BodyLimitMiddleware:
         if "chunked" in transfer_encoding or (transfer_encoding and headers.get("content-length")):
             await JSONResponse(
                 status_code=411,
-                content={
-                    "error": {
-                        "code": "LENGTH_REQUIRED",
-                        "message": (
-                            "chunked requests are not accepted; send "
-                            "content-length so the request size can be "
-                            "enforced"
-                        ),
-                        "retryable": False,
-                    }
-                },
+                content=error_payload(
+                    "LENGTH_REQUIRED",
+                    "chunked requests are not accepted; send "
+                    "content-length so the request size can be enforced",
+                ),
             )(scope, receive, send)
             return
         try:
@@ -75,15 +70,10 @@ class BodyLimitMiddleware:
         if too_long:
             await JSONResponse(
                 status_code=413,
-                content={
-                    "error": {
-                        "code": "REQUEST_TOO_LARGE",
-                        "message": (
-                            f"request body exceeds the {settings.max_request_body_mib:g} MiB limit"
-                        ),
-                        "retryable": False,
-                    }
-                },
+                content=error_payload(
+                    "REQUEST_TOO_LARGE",
+                    f"request body exceeds the {settings.max_request_body_mib:g} MiB limit",
+                ),
             )(scope, receive, send)
             return
         await self.app(scope, receive, send)
@@ -208,13 +198,7 @@ class RateLimitMiddleware:
         if blocked:
             await JSONResponse(
                 status_code=429,
-                content={
-                    "error": {
-                        "code": "RATE_LIMITED",
-                        "message": "rate limit exceeded",
-                        "retryable": True,
-                    }
-                },
+                content=error_payload("RATE_LIMITED", "rate limit exceeded", retryable=True),
                 headers={
                     "X-RateLimit-Limit": str(settings.rate_limit_requests),
                     "X-RateLimit-Remaining": "0",
@@ -264,20 +248,21 @@ app.include_router(router)
 @app.exception_handler(HTTPException)
 async def _http_exception_handler(request: Request, exc: HTTPException):
     """Uniform OpenAI-compatible error envelope for auth/protocol/404 errors."""
-    request_id = getattr(request.state, "request_id", None) or f"req-{uuid.uuid4().hex}"
+    request_id = (
+        safe_request_id(getattr(request.state, "request_id", None)) or f"req-{uuid.uuid4().hex}"
+    )
     headers = getattr(exc, "headers", None)
+    content = error_payload(
+        _http_code(exc.status_code),
+        str(exc.detail),
+        retryable=exc.status_code in (429, 503, 504),
+        request_id=request_id,
+    )
+    # Preserve FastAPI-style `detail` for backward compatibility.
+    content["detail"] = exc.detail
     return JSONResponse(
         status_code=exc.status_code,
-        content={
-            "error": {
-                "code": _http_code(exc.status_code),
-                "message": str(exc.detail),
-                "retryable": exc.status_code in (429, 503, 504),
-                "request_id": request_id,
-            },
-            # Preserve FastAPI-style `detail` for backward compatibility.
-            "detail": exc.detail,
-        },
+        content=content,
         headers=headers,
     )
 
@@ -285,18 +270,17 @@ async def _http_exception_handler(request: Request, exc: HTTPException):
 @app.exception_handler(RequestValidationError)
 async def _validation_exception_handler(request: Request, exc: RequestValidationError):
     """Uniform `UNSUPPORTED_PARAMETER`/`VALIDATION_ERROR` envelope instead of `{"detail"}`."""
-    request_id = getattr(request.state, "request_id", None) or f"req-{uuid.uuid4().hex}"
+    request_id = (
+        safe_request_id(getattr(request.state, "request_id", None)) or f"req-{uuid.uuid4().hex}"
+    )
     return JSONResponse(
         status_code=422,
-        content={
-            "error": {
-                "code": "VALIDATION_ERROR",
-                "message": "request validation failed",
-                "retryable": False,
-                "request_id": request_id,
-                "details": exc.errors() if exc else [],
-            }
-        },
+        content=error_payload(
+            "VALIDATION_ERROR",
+            "request validation failed",
+            request_id=request_id,
+            details=exc.errors() if exc else [],
+        ),
     )
 
 
@@ -308,17 +292,17 @@ async def _inference_error_handler(request: Request, exc: InferenceError):
     leaks a 500 when an `InferenceError` is raised outside a route's own
     try/except (e.g. a `frontier` validation error or `_context_limits`).
     """
-    request_id = getattr(request.state, "request_id", None) or f"req-{uuid.uuid4().hex}"
+    request_id = (
+        safe_request_id(getattr(request.state, "request_id", None)) or f"req-{uuid.uuid4().hex}"
+    )
     return JSONResponse(
         status_code=exc.status_code,
-        content={
-            "error": {
-                "code": exc.code,
-                "message": exc.message,
-                "retryable": exc.retryable,
-                "request_id": request_id,
-            }
-        },
+        content=error_payload(
+            exc.code,
+            exc.message,
+            retryable=exc.retryable,
+            request_id=request_id,
+        ),
     )
 
 

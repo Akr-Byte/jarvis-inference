@@ -13,6 +13,7 @@ from inference.backends.ollama import OllamaBackend
 from inference.circuit import CircuitBreaker, CircuitOpenError
 from inference.config import settings
 from inference.errors import InferenceError
+from inference.errors import safe_exc_text as _safe_exc_text
 from inference.metrics import (
     ACTIVE_MODEL,
     ACTIVE_REQUEST_AGE,
@@ -148,16 +149,6 @@ _NON_PROMPT_KEYS = frozenset(
 # Below this fraction of the context window an exact tokenizer count cannot
 # change admission, so the extra engine round-trip is skipped.
 TOKENIZER_ADMISSION_RATIO = 0.8
-
-
-def _safe_exc_text(exc: BaseException) -> str:
-    """Never surface raw exception text to clients; redact secrets, keep short."""
-    try:
-        from jarvis_core import redact_text
-
-        return redact_text(str(exc))[:500]
-    except Exception:
-        return exc.__class__.__name__
 
 
 def _enforce_request_capabilities(route: ResolvedRoute, payload: dict[str, Any]) -> None:
