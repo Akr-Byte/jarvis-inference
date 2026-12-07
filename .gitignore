@@ -1,5 +1,12 @@
-# ignore local venv files
-venv/
-*.venv
-*.pyc
+.idea/
+.venv/
 __pycache__/
+.pytest_cache/
+.ruff_cache/
+.coverage
+.env
+*.pyc
+*.egg-info/
+benchmarks/*.json
+.upgrade-state
+config/providers.yaml
