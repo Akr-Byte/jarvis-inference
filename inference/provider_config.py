@@ -429,13 +429,13 @@ def parse_provider_document(raw: Any, *, source: str | None = None) -> ProviderD
     embedding_model = data.get("embedding_model")
     if embedding_model is not None:
         embedding_model = _string(embedding_model, "embedding_model", source)
-        route = models.get(embedding_model)
-        if route is None:
+        embedding_route = models.get(embedding_model)
+        if embedding_route is None:
             raise _error(
                 source,
                 f"embedding_model '{embedding_model}' is not defined in models",
             )
-        if not route.supports("embeddings"):
+        if not embedding_route.supports("embeddings"):
             raise _error(
                 source,
                 f"embedding_model '{embedding_model}' does not declare the embeddings capability",

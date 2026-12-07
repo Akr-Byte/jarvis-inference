@@ -30,6 +30,10 @@ _FINISH_REASONS = {
 }
 
 
+def _mapping(value: Any) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
 def _parts(value: Any) -> list[dict[str, Any]]:
     if isinstance(value, str):
         return [{"text": value}] if value else []
@@ -67,7 +71,7 @@ def translate_messages(payload: dict[str, Any]) -> tuple[str | None, list[dict[s
         for call in message.get("tool_calls") or []:
             if not isinstance(call, dict):
                 continue
-            function = call.get("function") if isinstance(call.get("function"), dict) else {}
+            function = _mapping(call.get("function"))
             parts.append(
                 {
                     "functionCall": {
@@ -102,7 +106,7 @@ def translate_tools(payload: dict[str, Any]) -> list[dict[str, Any]]:
     for tool in payload.get("tools") or []:
         if not isinstance(tool, dict):
             continue
-        function = tool.get("function") if isinstance(tool.get("function"), dict) else tool
+        function = _mapping(tool.get("function")) or _mapping(tool)
         name = function.get("name")
         if not isinstance(name, str) or not name:
             continue
@@ -119,7 +123,7 @@ def translate_tools(payload: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def _suggested_parts(candidate: dict[str, Any]) -> list[dict[str, Any]]:
-    content = candidate.get("content") if isinstance(candidate.get("content"), dict) else {}
+    content = _mapping(candidate.get("content"))
     parts = content.get("parts")
     return [item for item in parts if isinstance(item, dict)] if isinstance(parts, list) else []
 
@@ -136,7 +140,7 @@ def translate_response(model: str, payload: dict[str, Any]) -> dict[str, Any]:
         if isinstance(part.get("text"), str):
             text_parts.append(part["text"])
         if isinstance(part.get("functionCall"), dict):
-            function = part["functionCall"]
+            function = _mapping(part.get("functionCall"))
             tool_calls.append(
                 {
                     "index": index,
@@ -148,9 +152,9 @@ def translate_response(model: str, payload: dict[str, Any]) -> dict[str, Any]:
                     },
                 }
             )
-    usage = payload.get("usageMetadata") if isinstance(payload.get("usageMetadata"), dict) else {}
-    prompt = int(usage.get("promptTokenCount") or 0)
-    completion = int(usage.get("candidatesTokenCount") or 0)
+    usage = _mapping(payload.get("usageMetadata"))
+    prompt = int(str(usage.get("promptTokenCount") or 0))
+    completion = int(str(usage.get("candidatesTokenCount") or 0))
     return {
         "id": str(payload.get("responseId") or f"chatcmpl-{model}"),
         "object": "chat.completion",
@@ -171,7 +175,7 @@ def translate_response(model: str, payload: dict[str, Any]) -> dict[str, Any]:
         "usage": {
             "prompt_tokens": prompt,
             "completion_tokens": completion,
-            "total_tokens": int(usage.get("totalTokenCount") or prompt + completion),
+            "total_tokens": int(str(usage.get("totalTokenCount") or prompt + completion)),
         },
     }
 
@@ -204,9 +208,9 @@ class GeminiBackend(NativeRemoteBackend):
         system, contents = translate_messages(payload)
         config: dict[str, Any] = {}
         if payload.get("max_tokens") or payload.get("max_completion_tokens"):
-            config["maxOutputTokens"] = int(
-                payload.get("max_tokens") or payload.get("max_completion_tokens")
-            )
+            max_output_tokens = payload.get("max_tokens") or payload.get("max_completion_tokens")
+            if max_output_tokens is not None:
+                config["maxOutputTokens"] = int(str(max_output_tokens))
         if "temperature" in payload:
             config["temperature"] = payload["temperature"]
         if "top_p" in payload:

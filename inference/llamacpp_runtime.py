@@ -11,6 +11,7 @@ import signal
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from pathlib import Path
+from typing import BinaryIO
 
 import httpx
 import psutil
@@ -183,7 +184,7 @@ class LlamaCppRuntime:
 
     def __init__(self) -> None:
         self.process: asyncio.subprocess.Process | None = None
-        self._log = None
+        self._log: BinaryIO | None = None
         self._log_path: Path | None = None
         self._log_size = 0
         self._log_task: asyncio.Task[None] | None = None
