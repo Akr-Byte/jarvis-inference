@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import base64
-import hashlib
 import json
 import logging
 import os
@@ -28,6 +27,7 @@ from starlette.background import BackgroundTask
 from inference import frontier
 from inference.config import settings
 from inference.errors import InferenceError
+from inference.errors import safe_exc_text as _safe_exc_text
 from inference.llamacpp_runtime import runtime
 from inference.metrics import ATTRIBUTED_REQUESTS, render
 from inference.model_registry import model_details, registry_status
@@ -142,15 +142,6 @@ def _stream_content_chunk(request_id: str, model: str, content: str) -> dict:
     }
 
 
-def _safe_exc_text(exc: BaseException) -> str:
-    try:
-        from jarvis_core import redact_text
-
-        return redact_text(str(exc))[:500]
-    except Exception:
-        return exc.__class__.__name__
-
-
 def _safe_attribution(value: str | None, *, limit: int = 128) -> str | None:
     """Sanitize an attribution header for safe echo and logging.
 
@@ -253,11 +244,6 @@ def _trace_headers(
     # server/load-balancer level when behind a proxy.
     headers["Cache-Control"] = "no-store"
     return headers
-
-
-def hash_api_key(key: str) -> str:
-    """Return a truncated SHA-256 hash of an API key for logging/storage."""
-    return hashlib.sha256(key.encode("utf-8")).hexdigest()[:32]
 
 
 def _setup_log_file_permissions() -> None:
