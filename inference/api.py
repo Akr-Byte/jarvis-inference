@@ -19,6 +19,7 @@ from jarvis_core import (
     keys_equal,
     retry_after_seconds,
     safe_request_id,
+    safe_traceparent,
 )
 from jarvis_core import protocol as core_protocol
 from jarvis_core.error_envelope import ErrorEnvelope
@@ -195,29 +196,6 @@ def _record_attribution(request: Request, model: str) -> None:
         safe_model,
         scope,
     )
-
-
-def safe_traceparent(value: str | None) -> str | None:
-    """Validate a W3C ``traceparent`` before reflecting it to the caller.
-
-    Caller-controlled headers must not be echoed verbatim. Only the canonical
-    55-character form with non-zero ids is accepted; anything else is dropped.
-    """
-    if not value or len(value) != 55:
-        return None
-    parts = value.split("-")
-    if len(parts) != 4:
-        return None
-    version, trace_id, span_id, flags = parts
-    if version == "ff" or not re.fullmatch(r"[0-9a-fA-F]{2}", version):
-        return None
-    if not re.fullmatch(r"[0-9a-fA-F]{32}", trace_id) or not int(trace_id, 16):
-        return None
-    if not re.fullmatch(r"[0-9a-fA-F]{16}", span_id) or not int(span_id, 16):
-        return None
-    if not re.fullmatch(r"[0-9a-fA-F]{2}", flags):
-        return None
-    return f"{version.lower()}-{trace_id.lower()}-{span_id.lower()}-{flags.lower()}"
 
 
 def _traceparent(request: Request | None) -> str | None:

@@ -10,7 +10,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
-from jarvis_core import error_payload, safe_request_id
+from jarvis_core import SlidingWindowRateLimiter, error_payload, safe_request_id
 from starlette.datastructures import Headers
 
 from inference.api import _setup_log_file_permissions, router
@@ -168,7 +168,9 @@ class RateLimitMiddleware:
 
     def __init__(self, app) -> None:
         self.app = app
-        self._hits: dict[str, list[float]] = {}
+        # In-memory fallback algorithm is Core's sliding-window limiter;
+        # the shared-store path above it remains gateway-owned.
+        self._limiter = SlidingWindowRateLimiter()
 
     async def __call__(self, scope, receive, send) -> None:
         if (
@@ -191,10 +193,14 @@ class RateLimitMiddleware:
             blocked = not shared.hit(key, _time.time(), window, settings.rate_limit_requests)
             retry_after = max(1, int(window) + 1)
         else:
-            bucket = self._hits.setdefault(key, [])
-            bucket[:] = [t for t in bucket if now - t < window]
-            blocked = len(bucket) >= settings.rate_limit_requests
-            retry_after = max(1, int(window - (now - bucket[0])) + 1) if bucket else 1
+            decision = self._limiter.check_and_hit(
+                key,
+                limit=settings.rate_limit_requests,
+                window_seconds=window,
+                now=now,
+            )
+            blocked = not decision.allowed
+            retry_after = max(1, int(decision.retry_after_seconds))
         if blocked:
             await JSONResponse(
                 status_code=429,
@@ -206,8 +212,6 @@ class RateLimitMiddleware:
                 },
             )(scope, receive, send)
             return
-        if shared is None:
-            self._hits[key].append(now)
         await self.app(scope, receive, send)
 
 
