@@ -306,7 +306,18 @@ def test_ready_endpoint_keeps_200_for_degraded_optional_routes(tmp_path, monkeyp
     scheduler, _, beta = _build(tmp_path, monkeypatch, OPTIONAL_CONFIG)
     beta.healthy = False
     beta.models = []
-    monkeypatch.setattr("inference.api.scheduler", scheduler)
+    for _api_mod in (
+        "chat",
+        "models",
+        "health",
+        "embeddings",
+        "streaming",
+        "metrics",
+        "quota",
+        "auth",
+        "_common",
+    ):
+        monkeypatch.setattr(f"inference.api.{_api_mod}.scheduler", scheduler, raising=False)
     client = TestClient(app)
 
     response = client.get("/ready")
@@ -325,7 +336,18 @@ def test_ready_endpoint_keeps_200_for_degraded_optional_routes(tmp_path, monkeyp
 def test_ready_endpoint_fails_for_required_missing_model(tmp_path, monkeypatch) -> None:
     scheduler, alpha, _ = _build(tmp_path, monkeypatch)
     alpha.models = []
-    monkeypatch.setattr("inference.api.scheduler", scheduler)
+    for _api_mod in (
+        "chat",
+        "models",
+        "health",
+        "embeddings",
+        "streaming",
+        "metrics",
+        "quota",
+        "auth",
+        "_common",
+    ):
+        monkeypatch.setattr(f"inference.api.{_api_mod}.scheduler", scheduler, raising=False)
     client = TestClient(app)
 
     response = client.get("/ready")
@@ -340,7 +362,18 @@ def test_ready_endpoint_fails_for_required_missing_model(tmp_path, monkeypatch) 
 
 def test_capabilities_reflect_configured_routes(tmp_path, monkeypatch) -> None:
     scheduler, _, _ = _build(tmp_path, monkeypatch)
-    monkeypatch.setattr("inference.api.scheduler", scheduler)
+    for _api_mod in (
+        "chat",
+        "models",
+        "health",
+        "embeddings",
+        "streaming",
+        "metrics",
+        "quota",
+        "auth",
+        "_common",
+    ):
+        monkeypatch.setattr(f"inference.api.{_api_mod}.scheduler", scheduler, raising=False)
     client = TestClient(app)
 
     capabilities = client.get("/v1/capabilities")
@@ -379,7 +412,18 @@ def test_capabilities_reflect_configured_routes(tmp_path, monkeypatch) -> None:
 
 def test_chat_rejects_embedding_only_model(tmp_path, monkeypatch) -> None:
     scheduler, _, beta = _build(tmp_path, monkeypatch)
-    monkeypatch.setattr("inference.api.scheduler", scheduler)
+    for _api_mod in (
+        "chat",
+        "models",
+        "health",
+        "embeddings",
+        "streaming",
+        "metrics",
+        "quota",
+        "auth",
+        "_common",
+    ):
+        monkeypatch.setattr(f"inference.api.{_api_mod}.scheduler", scheduler, raising=False)
     client = TestClient(app)
 
     response = client.post(

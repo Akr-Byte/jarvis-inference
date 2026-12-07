@@ -116,7 +116,18 @@ def _build(tmp_path: Path, monkeypatch, requests: list[dict]) -> TestClient:
     model_manager._loaded.clear()
     model_manager._last_refresh = 0
     model_manager._provider_states.clear()
-    monkeypatch.setattr("inference.api.scheduler", scheduler)
+    for _api_mod in (
+        "chat",
+        "models",
+        "health",
+        "embeddings",
+        "streaming",
+        "metrics",
+        "quota",
+        "auth",
+        "_common",
+    ):
+        monkeypatch.setattr(f"inference.api.{_api_mod}.scheduler", scheduler, raising=False)
     return TestClient(app)
 
 

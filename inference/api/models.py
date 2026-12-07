@@ -1,0 +1,364 @@
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+from fastapi import Header, Request
+from fastapi.responses import JSONResponse
+
+# Protocol v1 is required by the pinned Core release; these aliases keep the
+from inference.api._common import (
+    INFERENCE_PROTOCOL_VERSION,
+    _attribution_headers,
+    _correlation_id,
+    _request_id,
+    _trace_headers,
+    router,
+)
+from inference.api.auth import _auth, _bearer, _require_admin
+from inference.config import settings
+from inference.errors import safe_exc_text as _safe_exc_text
+from inference.llamacpp_runtime import runtime
+from inference.model_registry import model_details, registry_status
+from inference.models import model_manager
+from inference.resources import status as resource_status
+from inference.scheduler import scheduler
+
+
+@router.get("/v1/models", response_model=dict)
+async def models(
+    request: Request, authorization: str | None = Header(default=None)
+) -> JSONResponse:
+    _auth(_bearer(authorization), request)
+    request_id = _request_id(request)
+    correlation_id = _correlation_id(request)
+    routes = settings.model_routes
+    data: list[dict[str, object]] = []
+    if routes:
+        for model_id, route in routes.items():
+            data.append(
+                {
+                    "id": model_id,
+                    "object": "model",
+                    "owned_by": "jarvis-inference",
+                    "capabilities": list(route.capabilities),
+                    "provider": route.provider,
+                }
+            )
+    else:
+        for model in settings.models:
+            data.append(
+                {
+                    "id": model,
+                    "object": "model",
+                    "owned_by": "jarvis-inference",
+                    "capabilities": [
+                        "chat",
+                        "streaming",
+                        "structured_output",
+                        "tools",
+                        "reasoning",
+                    ],
+                }
+            )
+    headers = {
+        **_trace_headers(request_id, correlation_id, request),
+        **_attribution_headers(request),
+    }
+    return JSONResponse(content={"object": "list", "data": data}, headers=headers)
+
+
+@router.get("/v1/capabilities", response_model=dict)
+async def capabilities(
+    request: Request,
+    authorization: str | None = Header(default=None),
+) -> JSONResponse:
+    """Advertise the inference protocol and model capabilities."""
+    _auth(_bearer(authorization), request)
+    request_id = _request_id(request)
+    correlation_id = _correlation_id(request)
+    routes = settings.model_routes
+    models: list[dict[str, object]] = []
+    if routes:
+        for model_id, route in routes.items():
+            models.append(
+                {
+                    "id": model_id,
+                    "capabilities": list(route.capabilities),
+                    "provider": route.provider,
+                }
+            )
+        embeddings_enabled = bool(settings.embedding_models)
+    else:
+        for model in settings.models:
+            models.append(
+                {
+                    "id": model,
+                    "capabilities": [
+                        "chat",
+                        "streaming",
+                        "structured_output",
+                        "tools",
+                        "reasoning",
+                    ],
+                }
+            )
+        embeddings_enabled = scheduler.backend.name == "ollama" or (
+            settings.llamacpp_embeddings
+            and (not settings.llamacpp_managed or runtime.capabilities()["embeddings"] is True)
+        )
+        if embeddings_enabled:
+            models.append(
+                {
+                    "id": settings.default_embedding_model,
+                    "capabilities": ["embeddings"],
+                }
+            )
+    features = [
+        "chat",
+        "streaming",
+        "model_catalog",
+        "request_ids",
+        "structured_output",
+        "tools",
+        "reasoning",
+        "tool_choice",
+        "json_schema",
+        "grammar",
+    ]
+    if embeddings_enabled:
+        features.append("embeddings")
+    if routes:
+        features.append("provider_routing")
+    payload = {
+        "protocol": {
+            "kind": "inference",
+            "current": INFERENCE_PROTOCOL_VERSION,
+            "min_client": 1,
+            "max_client": 1,
+        },
+        "service": "jarvis-inference",
+        "features": features + ["correlation_id", "protocol_header"],
+        "limitations": [
+            "frontier params (n/logprobs/logit_bias/presence/frequency) are implemented "
+            "and forwarded; honoring depends on the backend build",
+            "structured output validation + one self-repair retry is applied "
+            "for non-streaming response_format json_object/json_schema",
+        ],
+        "models": models,
+        "providers": sorted(scheduler.providers_status()),
+        "limits": {
+            "max_concurrent_requests": settings.max_concurrent_requests,
+            "max_queue_size": settings.max_queue_size,
+            "queue_timeout_seconds": settings.queue_timeout_seconds,
+            "chat_timeout_seconds": settings.chat_timeout_seconds,
+            "stream_timeout_seconds": settings.stream_timeout_seconds,
+            "embedding_timeout_seconds": settings.embedding_timeout_seconds,
+        },
+    }
+    headers = {
+        **_trace_headers(request_id, correlation_id, request),
+        **_attribution_headers(request),
+    }
+    return JSONResponse(content=payload, headers=headers)
+
+
+@router.get("/v1/providers")
+async def providers(
+    authorization: str | None = Header(default=None),
+) -> dict[str, object]:
+    """Authenticated provider health, circuit and routing status."""
+    _auth(_bearer(authorization))
+    return {
+        "providers": scheduler.providers_status(),
+        "models": {
+            model_id: {
+                "provider": route.provider,
+                "upstream_model": route.upstream_model,
+                "capabilities": list(route.capabilities),
+                "fallback": list(route.fallback),
+            }
+            for model_id, route in settings.model_routes.items()
+        },
+    }
+
+
+@router.get("/v1/inference/status")
+async def inference_status(
+    authorization: str | None = Header(default=None),
+) -> dict[str, object]:
+    _auth(_bearer(authorization))
+    return {
+        "runtime": scheduler.status(),
+        "engine_runtime": runtime.status(),
+        "model_registry": registry_status(),
+        "resources": resource_status(),
+        "providers": scheduler.providers_status(),
+    }
+
+
+@router.get("/v1/runtime/status")
+async def runtime_status(authorization: str | None = Header(default=None)) -> dict[str, object]:
+    _auth(_bearer(authorization))
+    return {
+        "runtime": runtime.status(),
+        "scheduler": scheduler.status(),
+        "providers": scheduler.providers_status(),
+    }
+
+
+@router.get("/v1/runtime/capabilities")
+async def runtime_capabilities(
+    authorization: str | None = Header(default=None),
+) -> dict[str, object]:
+    _auth(_bearer(authorization))
+    return runtime.capabilities()
+
+
+@router.get("/v1/model-registry")
+async def model_registry_status(
+    authorization: str | None = Header(default=None),
+) -> dict[str, object]:
+    _auth(_bearer(authorization))
+    return registry_status()
+
+
+@router.get("/v1/models/{model_id}")
+async def model_metadata(model_id: str, authorization: str | None = Header(default=None)) -> object:
+    _auth(_bearer(authorization))
+    details = model_details(model_id)
+    if details is None:
+        return JSONResponse(
+            status_code=404,
+            content={"error": {"code": "UNKNOWN_MODEL", "message": f"Unknown model '{model_id}'"}},
+        )
+    return details
+
+
+@router.get("/v1/models/{model_id}/status")
+async def model_runtime_status(
+    model_id: str, authorization: str | None = Header(default=None)
+) -> object:
+    _auth(_bearer(authorization))
+    details = model_details(model_id)
+    if details is None:
+        return JSONResponse(status_code=404, content={"error": {"code": "UNKNOWN_MODEL"}})
+    return {
+        key: details[key]
+        for key in ("id", "registered", "available", "loaded", "accepting_requests", "enabled")
+    }
+
+
+async def _model_lifecycle(model_id: str, load: bool, request: Request | None = None) -> object:
+    _require_admin(request)  # model lifecycle is an admin operation
+    details = model_details(model_id)
+    if details is None or not details["registered"]:
+        return JSONResponse(
+            status_code=404,
+            content={
+                "error": {
+                    "code": "UNKNOWN_MODEL",
+                    "message": f"Model '{model_id}' is not registered",
+                }
+            },
+        )
+    if not settings.llamacpp_managed:
+        return JSONResponse(
+            status_code=409,
+            content={
+                "error": {
+                    "code": "LIFECYCLE_UNSUPPORTED",
+                    "message": "Model lifecycle control requires managed llama.cpp mode",
+                }
+            },
+        )
+    configured_ids = set(settings.llamacpp_model_map)
+    default_id = settings.llamacpp_alias or Path(settings.llamacpp_model).expanduser().stem
+    default_id = re.sub(r"-\d{5}-of-\d{5}$", "", default_id)
+    if model_id != default_id and model_id not in configured_ids:
+        return JSONResponse(
+            status_code=409,
+            content={
+                "error": {
+                    "code": "MODEL_PROFILE_UNAVAILABLE",
+                    "message": "This model has no configured managed runtime profile",
+                }
+            },
+        )
+    if not scheduler.begin_runtime_maintenance():
+        return JSONResponse(
+            status_code=409,
+            content={
+                "error": {
+                    "code": "MODEL_BUSY",
+                    "message": "Wait for active and queued requests to finish before changing runtime state",
+                }
+            },
+        )
+    if load:
+        # Pre-flight the target profile before unloading the working model: a
+        # missing or unreadable GGUF must not cause avoidable downtime.
+        target = settings.llamacpp_model_map.get(model_id)
+        if target is None and model_id == default_id:
+            target = settings.llamacpp_model
+        target_path = Path(target).expanduser() if target else None
+        if target_path is None or not target_path.is_file():
+            scheduler.end_runtime_maintenance()
+            return JSONResponse(
+                status_code=409,
+                content={
+                    "error": {
+                        "code": "MODEL_FILE_MISSING",
+                        "message": (
+                            f"The configured GGUF for '{model_id}' is missing or not a file; "
+                            "the current model was left loaded"
+                        ),
+                    }
+                },
+            )
+    try:
+        if load:
+            current_id = runtime.active_model_id
+            if runtime.process and runtime.process.returncode is None and current_id != model_id:
+                await runtime.stop()
+                if current_id:
+                    model_manager.record_unloaded(current_id)
+            await runtime.start(model_id)
+            await model_manager.refresh(scheduler.backend, force=True)
+            return {"id": model_id, "loaded": True, "runtime": runtime.status()}
+        if runtime.active_model_id != model_id:
+            return JSONResponse(
+                status_code=409,
+                content={
+                    "error": {
+                        "code": "MODEL_NOT_LOADED",
+                        "message": "The requested model is not the active runtime model",
+                    }
+                },
+            )
+        await runtime.stop()
+        model_manager.record_unloaded(model_id)
+        return {"id": model_id, "loaded": False, "runtime": runtime.status()}
+    except (RuntimeError, OSError) as exc:
+        return JSONResponse(
+            status_code=503,
+            content={"error": {"code": "RUNTIME_LIFECYCLE_FAILED", "message": _safe_exc_text(exc)}},
+        )
+    finally:
+        scheduler.end_runtime_maintenance()
+
+
+@router.post("/v1/models/{model_id}/load")
+async def load_model(
+    model_id: str, request: Request, authorization: str | None = Header(default=None)
+) -> object:
+    _auth(_bearer(authorization))
+    return await _model_lifecycle(model_id, load=True, request=request)
+
+
+@router.post("/v1/models/{model_id}/unload")
+async def unload_model(
+    model_id: str, request: Request, authorization: str | None = Header(default=None)
+) -> object:
+    _auth(_bearer(authorization))
+    return await _model_lifecycle(model_id, load=False, request=request)
