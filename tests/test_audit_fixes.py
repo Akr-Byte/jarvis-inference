@@ -102,3 +102,15 @@ def test_sd_status_and_passthrough_record_image_run(monkeypatch) -> None:
         if (r.get("timing") or {}).get("width") == 1024
     ]
     assert imgs and imgs[0]["status"] == "succeeded"
+
+
+def test_sd_headers_present_allowlisted_origin_and_host(monkeypatch) -> None:
+    import inference.api.images as images_mod
+    from inference.config import settings
+
+    monkeypatch.setattr(settings, "sd_cors_origin", "http://host.docker.internal:8095")
+    monkeypatch.setattr(settings, "sd_server_api_key", "secret-key")
+    headers = images_mod._sd_headers()
+    assert headers["Origin"] == "http://host.docker.internal:8095"
+    assert headers["Host"] == "host.docker.internal:8095"
+    assert headers["Authorization"] == "Bearer secret-key"

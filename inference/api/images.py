@@ -28,7 +28,16 @@ from inference.runs import record_run
 
 
 def _sd_headers() -> dict[str, str]:
-    headers = {"Origin": settings.sd_cors_origin}
+    # sd.cpp's origin check is Host-based: direct service-name calls
+    # (Host: sd-server:8080) are outside --cors-origins and get 403.
+    # Present the allowlisted authority (from SD_CORS_ORIGIN) as both
+    # Origin and Host so in-network calls pass.
+    from urllib.parse import urlsplit
+
+    headers = {
+        "Origin": settings.sd_cors_origin,
+        "Host": urlsplit(settings.sd_cors_origin).netloc,
+    }
     if settings.sd_server_api_key:
         headers["Authorization"] = f"Bearer {settings.sd_server_api_key}"
     return headers
