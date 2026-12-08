@@ -42,7 +42,7 @@ from inference.api.streaming import (
 from inference.config import settings
 from inference.errors import InferenceError
 from inference.models import model_manager
-from inference.scheduler import StreamLease, scheduler
+from inference.scheduler import StreamLease, _aclose_quietly, scheduler
 from inference.schemas import ChatCompletionRequest
 
 
@@ -165,11 +165,17 @@ async def chat(
         return _error_response(exc, request_id, correlation_id, request)
     if payload.stream:
         try:
-            lease = await scheduler.prepare_stream(body, request_id=request_id)
+            lease = await scheduler.prepare_stream(
+                body,
+                request_id=request_id,
+                tenant=_safe_attribution(getattr(request.state, "tenant", None))
+                or _attribution(request)[0],
+                actor=_attribution(request)[1],
+            )
         except InferenceError as exc:
             return _error_response(exc, request_id, correlation_id, request)
         return StreamingResponse(
-            _stream(body, request_id, lease),
+            _stream(body, request_id, lease, correlation_id),
             media_type="text/event-stream",
             headers={
                 **trace_headers,
@@ -207,7 +213,10 @@ async def chat(
 
 
 async def _stream_structured_buffered(
-    body: dict[str, object], request_id: str, lease: StreamLease
+    body: dict[str, object],
+    request_id: str,
+    lease: StreamLease,
+    correlation_id: str | None = None,
 ) -> AsyncIterator[str]:
     """Buffered streaming for structured output.
 
@@ -229,6 +238,8 @@ async def _stream_structured_buffered(
     tool_calls: list[object] = []
     finish_reason: str | None = None
     usage: dict[str, object] | None = None
+    stream = None
+    stream = None
     try:
         stream = await scheduler.stream(body, request_id=request_id, lease=lease)
         async for line in stream:
@@ -298,11 +309,14 @@ async def _stream_structured_buffered(
                 "message": exc.message,
                 "retryable": exc.retryable,
                 "request_id": request_id,
+                **({"correlation_id": correlation_id} if correlation_id else {}),
             }
         }
         yield format_sse_frame(json.dumps(error_event))
         yield format_sse_frame("[DONE]")
         return
+    finally:
+        await _aclose_quietly(stream)
     # flush think filter tail
     tail = think_filter.flush()
     if tail:
@@ -419,12 +433,15 @@ async def _stream_structured_buffered(
 
 
 async def _stream(
-    body: dict[str, object], request_id: str, lease: StreamLease
+    body: dict[str, object],
+    request_id: str,
+    lease: StreamLease,
+    correlation_id: str | None = None,
 ) -> AsyncIterator[str]:
     # Structured output: use buffered streaming so invalid chunks are never
     # sent; validate + one self-repair before emitting. See `_stream_structured_buffered`.
     if _has_structured_output(body):
-        async for _s in _stream_structured_buffered(body, request_id, lease):
+        async for _s in _stream_structured_buffered(body, request_id, lease, correlation_id):
             yield _s
         return
     model = str(body["model"])
@@ -637,11 +654,14 @@ async def _stream(
                 "message": exc.message,
                 "retryable": exc.retryable,
                 "request_id": request_id,
+                **({"correlation_id": correlation_id} if correlation_id else {}),
             }
         }
         yield format_sse_frame(json.dumps(error_event))
         yield format_sse_frame("[DONE]")
         return
+    finally:
+        await _aclose_quietly(stream)
     # --- Structured output repair on SSE (streaming) ---
     if structured_requested and not repair_initiated:
         # Only attempt repair when structured output was requested.
@@ -667,10 +687,16 @@ async def _stream(
                     if not retried_problems or len(retried_problems) < len(problems):
                         # Stream the repaired response
                         retried_stream = await scheduler.stream(
-                            repair_body, request_id=f"{request_id}-repair"
+                            repair_body,
+                            request_id=f"{request_id}-repair",
+                            tenant=lease.tenant,
+                            actor=lease.actor,
                         )
-                        async for rline in retried_stream:
-                            yield rline
+                        try:
+                            async for rline in retried_stream:
+                                yield rline
+                        finally:
+                            await _aclose_quietly(retried_stream)
                     else:
                         yield format_sse_frame("[DONE]")
                 except InferenceError:

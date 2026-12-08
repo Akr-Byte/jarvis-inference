@@ -12,7 +12,7 @@ from jarvis_core import normalize_usage
 
 from inference.backends.llamacpp import LlamaCppBackend
 from inference.backends.ollama import OllamaBackend
-from inference.circuit import CircuitBreaker, CircuitOpenError
+from inference.circuit import CircuitBreaker, CircuitOpenError, CircuitState
 from inference.config import settings
 from inference.errors import InferenceError
 from inference.errors import safe_exc_text as _safe_exc_text
@@ -95,11 +95,31 @@ class StreamLease:
     circuit: CircuitBreaker | None = None
     cache_key: str | None = None
     lease_key: str = ""
+    tenant: str | None = None
+    actor: str | None = None
+    circuit_trial_started: bool = False
 
     def cancel(self) -> None:
         """Cancel the task driving this stream, if it is still running."""
         if self.task is not None and not self.task.done():
             self.task.cancel()
+
+
+async def _aclose_quietly(iterator: Any) -> None:
+    """Close an async iterator, shielded so cleanup survives cancellation.
+
+    Used for upstream backend streams: on client disconnect the consuming
+    generators are cancelled/closed, and without an explicit aclose the
+    backend's httpx stream (and the generation behind it) lingers until
+    the event-loop asyncgen finalizer runs — or forever at shutdown.
+    """
+    aclose = getattr(iterator, "aclose", None)
+    if aclose is None:
+        return
+    try:
+        await asyncio.wait_for(asyncio.shield(aclose()), timeout=5)
+    except Exception:
+        pass
 
 
 class Scheduler:
@@ -280,13 +300,19 @@ class Scheduler:
         request_id: str,
         route: ResolvedRoute | None = None,
     ) -> None:
+        # One deadline governs both waits: previously each wait got a fresh
+        # queue_timeout budget, so worst-case queueing was 2x the configured
+        # limit despite the error message.
+        deadline = asyncio.get_running_loop().time() + settings.queue_timeout_seconds
         try:
             await asyncio.wait_for(
-                self._semaphore.acquire(), timeout=settings.queue_timeout_seconds
+                self._semaphore.acquire(),
+                timeout=max(0.0, deadline - asyncio.get_running_loop().time()),
             )
         except TimeoutError as exc:
             QUEUE_WAIT.labels(model=model).observe(time.perf_counter() - enqueued)
             QUEUE_TIMEOUTS.inc()
+            REQUESTS.labels(model=model, status="error").inc()
             raise InferenceError(
                 "QUEUE_TIMEOUT",
                 f"Inference queue wait exceeded {settings.queue_timeout_seconds:.1f}s",
@@ -298,12 +324,13 @@ class Scheduler:
             try:
                 await asyncio.wait_for(
                     provider_semaphore.acquire(),
-                    timeout=settings.queue_timeout_seconds,
+                    timeout=max(0.0, deadline - asyncio.get_running_loop().time()),
                 )
             except TimeoutError as exc:
                 self._semaphore.release()
                 QUEUE_WAIT.labels(model=model).observe(time.perf_counter() - enqueued)
                 QUEUE_TIMEOUTS.inc()
+                REQUESTS.labels(model=model, status="error").inc()
                 raise InferenceError(
                     "QUEUE_TIMEOUT",
                     f"Provider queue wait exceeded {settings.queue_timeout_seconds:.1f}s",
@@ -498,9 +525,11 @@ class Scheduler:
 
     def _check_circuit(
         self, circuit: CircuitBreaker | None = None, provider: str | None = None
-    ) -> None:
+    ) -> bool:
+        """Admit via circuit; return True iff this call consumed the half-open trial."""
         circuit = circuit or self.circuit
         provider = provider or self.backend.name
+        was_half_open = circuit.state is CircuitState.HALF_OPEN
         try:
             circuit.allow()
         except CircuitOpenError as exc:
@@ -512,6 +541,7 @@ class Scheduler:
                 503,
                 safe_to_retry=True,
             ) from exc
+        return was_half_open
 
     @staticmethod
     def _record_inference_metrics(
@@ -659,6 +689,7 @@ class Scheduler:
         enqueued = time.perf_counter()
         acquired = False
         queued = True
+        trial_started = False
         started = time.perf_counter()
         try:
             try:
@@ -666,11 +697,16 @@ class Scheduler:
                 acquired = True
                 self._dequeue()
                 queued = False
+                trial_started = True
                 try:
                     warm = await self._prepare(model, chat=False)
                 except InferenceError:
                     # `_prepare` records `_backend_failure` + releases the
                     # half-open trial; nothing more to record here (GW-15).
+                    REQUESTS.labels(model=model, status="error").inc()
+                    PROVIDER_REQUESTS.labels(
+                        provider=route.provider, model=model, status="error"
+                    ).inc()
                     raise
                 try:
                     admit_request()
@@ -687,6 +723,10 @@ class Scheduler:
                         route.backend.embeddings(route.upstream_model, inputs),
                         timeout=settings.embedding_timeout_seconds,
                     )
+                    estimated_tokens = max(
+                        1,
+                        (sum(len(str(item)) for item in inputs) + 2 * len(inputs)) // 3,
+                    )
                     try:
                         record_run(
                             {
@@ -696,7 +736,8 @@ class Scheduler:
                                 "provider": route.provider,
                                 "status": "succeeded",
                                 "stream": False,
-                                "total_tokens": 0,
+                                "prompt_tokens": estimated_tokens,
+                                "total_tokens": estimated_tokens,
                                 "latency_ms": int((time.perf_counter() - started) * 1000),
                                 "kind": "embeddings",
                             }
@@ -728,7 +769,7 @@ class Scheduler:
                                 "model": model,
                                 "provider": route.provider,
                                 "status": "failed",
-                                "kind": "chat",
+                                "kind": "embeddings",
                                 "error": exc.code,
                                 "latency_ms": int((time.perf_counter() - started) * 1000),
                             }
@@ -748,6 +789,21 @@ class Scheduler:
                     PROVIDER_REQUESTS.labels(
                         provider=route.provider, model=model, status="error"
                     ).inc()
+                    try:
+                        record_run(
+                            {
+                                "run_id": request_id,
+                                "request_id": request_id,
+                                "model": model,
+                                "provider": route.provider,
+                                "status": "failed",
+                                "kind": "embeddings",
+                                "error": error.code,
+                                "latency_ms": int((time.perf_counter() - started) * 1000),
+                            }
+                        )
+                    except Exception:
+                        pass
                     raise error from exc
                 except asyncio.CancelledError:
                     CANCELLED_REQUESTS.labels(kind="embedding").inc()
@@ -760,13 +816,30 @@ class Scheduler:
                     PROVIDER_REQUESTS.labels(
                         provider=route.provider, model=model, status="error"
                     ).inc()
+                    try:
+                        record_run(
+                            {
+                                "run_id": request_id,
+                                "request_id": request_id,
+                                "model": model,
+                                "provider": route.provider,
+                                "status": "failed",
+                                "kind": "embeddings",
+                                "error": error.code,
+                                "latency_ms": int((time.perf_counter() - started) * 1000),
+                            }
+                        )
+                    except Exception:
+                        pass
                     raise error from exc
                 finally:
+                    LATENCY.labels(model=model).observe(time.perf_counter() - started)
                     self._deactivate_model(model)
             except asyncio.CancelledError:
                 if not acquired:
                     CANCELLED_REQUESTS.labels(kind="queued").inc()
-                route.circuit.abandon_trial()
+                if trial_started:
+                    route.circuit.abandon_trial()
                 raise
         finally:
             if acquired:
@@ -865,6 +938,7 @@ class Scheduler:
         enqueued = time.perf_counter()
         acquired = False
         queued = True
+        trial_started = False
         started = time.perf_counter()
         try:
             try:
@@ -872,11 +946,16 @@ class Scheduler:
                 acquired = True
                 self._dequeue()
                 queued = False
+                trial_started = True
                 try:
                     warm = await self._prepare(model)
                 except InferenceError:
                     # `_prepare` records `_backend_failure` + releases the
                     # half-open trial; nothing more to record here (GW-15).
+                    REQUESTS.labels(model=model, status="error").inc()
+                    PROVIDER_REQUESTS.labels(
+                        provider=route.provider, model=model, status="error"
+                    ).inc()
                     raise
                 try:
                     admit_request()
@@ -958,11 +1037,13 @@ class Scheduler:
                     ).inc()
                     raise error from exc
                 finally:
+                    LATENCY.labels(model=model).observe(time.perf_counter() - started)
                     self._deactivate_model(model)
             except asyncio.CancelledError:
                 if not acquired:
                     CANCELLED_REQUESTS.labels(kind="queued").inc()
-                route.circuit.abandon_trial()
+                if trial_started:
+                    route.circuit.abandon_trial()
                 raise
         finally:
             if acquired:
@@ -971,7 +1052,12 @@ class Scheduler:
                 await self._release()
 
     async def prepare_stream(
-        self, payload: dict[str, Any], request_id: str | None = None
+        self,
+        payload: dict[str, Any],
+        request_id: str | None = None,
+        *,
+        tenant: str | None = None,
+        actor: str | None = None,
     ) -> StreamLease:
         """Admit a stream before HTTP headers are committed by StreamingResponse."""
         model = str(payload.get("model") or settings.default_model)
@@ -992,27 +1078,48 @@ class Scheduler:
         acquired = False
         queued = True
         lease_created = False
+        trial_started = False
         try:
-            await self._acquire_slot(model, enqueued, request_id, route)
+            await self._acquire_slot(route.model, enqueued, request_id, route)
             acquired = True
             self._dequeue()
             queued = False
-            try:
-                warm = await self._prepare(model)
-            except InferenceError as exc:
-                # `_prepare` records `_backend_failure` + releases the
-                # half-open trial; nothing more to record here (GW-15).
-                # Streaming fallback parity with non-streaming `chat`: replay a
-                # provably-safe failure on a capability-compatible fallback.
-                attempted = {route.model}
-                fallback = self._fallback_route(route, attempted, exc)
-                if fallback is None:
-                    raise
-                self._release_slot(request_id, model)
-                await self._acquire_slot(model, enqueued, request_id, fallback)
-                FALLBACKS.labels(model=route.model, fallback=fallback.model, reason=exc.code).inc()
-                route = fallback
-                warm = await self._prepare(fallback.model)
+            # Mirror chat()'s fallback loop: replay provably-safe preparation
+            # failures across every capability-compatible fallback, re-admitting
+            # the context window per fallback backend (its window may differ).
+            attempted = {route.model}
+            while True:
+                trial_started = True
+                try:
+                    warm = await self._prepare(route.model)
+                    break
+                except InferenceError as exc:
+                    # `_prepare` records `_backend_failure` + releases the
+                    # half-open trial; nothing more to record here (GW-15).
+                    fallback = self._fallback_route(route, attempted, exc)
+                    if fallback is None:
+                        REQUESTS.labels(model=route.model, status="error").inc()
+                        PROVIDER_REQUESTS.labels(
+                            provider=route.provider, model=route.model, status="error"
+                        ).inc()
+                        raise
+                    FALLBACKS.labels(
+                        model=route.model, fallback=fallback.model, reason=exc.code
+                    ).inc()
+                    attempted.add(fallback.model)
+                    self._release_slot(request_id, route.model)
+                    acquired = False
+                    route = fallback
+                    payload = await _admit_context_window(
+                        payload,
+                        route.backend,
+                        model=route.upstream_model,
+                        metric_model=route.model,
+                    )
+                    payload = dict(payload)
+                    payload.setdefault("max_tokens", settings.max_output_tokens)
+                    await self._acquire_slot(route.model, enqueued, request_id, route)
+                    acquired = True
             try:
                 admit_request()
             except InferenceError:
@@ -1021,10 +1128,10 @@ class Scheduler:
                 RESOURCE_REJECTIONS.inc()
                 route.circuit.abandon_trial()
                 raise
-            model_manager.activate(model, warm)
-            self._activate_model(model)
+            model_manager.activate(route.model, warm)
+            self._activate_model(route.model)
             lease = StreamLease(
-                model=model,
+                model=route.model,
                 request_id=request_id,
                 payload=payload,
                 provider=route.provider,
@@ -1033,6 +1140,9 @@ class Scheduler:
                 protocol=route.protocol,
                 circuit=route.circuit,
                 cache_key=route.cache_key,
+                tenant=tenant,
+                actor=actor,
+                circuit_trial_started=trial_started,
             )
             lease.lease_key = f"{request_id}#{uuid.uuid4().hex}"
             self._leases[lease.lease_key] = lease
@@ -1041,12 +1151,13 @@ class Scheduler:
         except asyncio.CancelledError:
             if not acquired:
                 CANCELLED_REQUESTS.labels(kind="queued").inc()
-            route.circuit.abandon_trial()
+            if trial_started:
+                route.circuit.abandon_trial()
             raise
         finally:
             # Preparation failures must not leak the semaphore or queue token.
             if acquired and not lease_created:
-                self._release_slot(request_id, model)
+                self._release_slot(request_id, route.model)
             if queued:
                 await self._release()
 
@@ -1065,9 +1176,13 @@ class Scheduler:
         request_id: str | None = None,
         *,
         lease: StreamLease | None = None,
+        tenant: str | None = None,
+        actor: str | None = None,
     ) -> AsyncIterator[str]:
         """Return a streaming iterator, admitting the request before the first body byte."""
-        prepared = lease or await self.prepare_stream(payload, request_id)
+        prepared = lease or await self.prepare_stream(
+            payload, request_id, tenant=tenant, actor=actor
+        )
         return self._stream_prepared(prepared.payload or payload, prepared)
 
     async def _stream_prepared(
@@ -1096,6 +1211,10 @@ class Scheduler:
         lease.task = asyncio.current_task()
         prompt = 0
         completion = 0
+        cached_tokens = 0
+        reasoning_tokens = 0
+        stream_total: int | None = None
+        upstream: Any = None
         try:
             started = time.perf_counter()
             saw_done = False
@@ -1152,6 +1271,9 @@ class Scheduler:
                         _stream_usage = normalize_usage(openai_usage)
                         prompt = _stream_usage.input_tokens
                         completion = _stream_usage.output_tokens
+                        cached_tokens = _stream_usage.cached_tokens
+                        reasoning_tokens = _stream_usage.reasoning_tokens
+                        stream_total = _stream_usage.total_tokens or None
                         if prompt:
                             TOKENS.labels(model=model, kind="prompt").inc(prompt)
                         if completion:
@@ -1183,7 +1305,13 @@ class Scheduler:
                             "stream": True,
                             "prompt_tokens": prompt,
                             "completion_tokens": completion,
-                            "total_tokens": (prompt or 0) + (completion or 0),
+                            "cached_tokens": cached_tokens,
+                            "reasoning_tokens": reasoning_tokens,
+                            "total_tokens": stream_total
+                            if stream_total is not None
+                            else (prompt or 0) + (completion or 0),
+                            "tenant": lease.tenant,
+                            "actor": lease.actor,
                             "latency_ms": int(
                                 (time.perf_counter() - (started or time.perf_counter())) * 1000
                             ),
@@ -1208,7 +1336,8 @@ class Scheduler:
                 )
             except asyncio.CancelledError:
                 CANCELLED_REQUESTS.labels(kind="stream").inc()
-                route.circuit.abandon_trial()
+                if lease.circuit_trial_started:
+                    route.circuit.abandon_trial()
                 raise
             except InferenceError as exc:
                 self._backend_failure(exc, route)
@@ -1233,6 +1362,7 @@ class Scheduler:
                 PROVIDER_REQUESTS.labels(provider=route.provider, model=model, status="error").inc()
                 raise error from exc
             finally:
+                await _aclose_quietly(upstream)
                 if started is not None:
                     LATENCY.labels(model=model).observe(time.perf_counter() - started)
         finally:
@@ -1313,12 +1443,16 @@ class Scheduler:
                 else:
                     optional_unhealthy.append(runtime.name)
             else:
-                # A readiness probe doubles as the half-open trial verdict: a
-                # passing probe confirms the provider backend and must close the
-                # trial instead of leaving it armed in half-open limbo.
+                # A readiness probe doubles as the half-open trial verdict ONLY
+                # when it actually consumed the trial: unconditional success()
+                # would zero the consecutive-failure counter on every healthy
+                # probe (closed state), so a flapping provider's circuit could
+                # never open under frequent readiness checks.
+                was_half_open = runtime.circuit.state is CircuitState.HALF_OPEN
                 try:
                     runtime.circuit.allow()
-                    runtime.circuit.success()
+                    if was_half_open:
+                        runtime.circuit.success()
                     self._record_circuit(runtime.circuit, runtime.name)
                 except CircuitOpenError:
                     # The trial is still in progress; keep treating the provider
@@ -1458,17 +1592,16 @@ class Scheduler:
                 "missing_models": missing,
             }
         try:
-            self._check_circuit()
+            trial_consumed = self._check_circuit()
         except InferenceError:
             return {"ready": False, "reason": "circuit_open"}
-        # A readiness probe doubles as the half-open trial verdict: once the
-        # backend health check passes, the trial is confirmed and the circuit
-        # must close. Without this success verdict a passing probe leaves the
-        # breaker wedged in half-open limbo (every later probe would re-arm a
-        # trial that never resolves) and the gateway stays unready forever.
-        circuit = self.circuit
-        circuit.success()
-        self._record_circuit(circuit, self.backend.name)
+        # A readiness probe doubles as the half-open trial verdict only when
+        # it consumed the trial; in closed state success() would erase the
+        # consecutive-failure counter on every probe.
+        if trial_consumed:
+            circuit = self.circuit
+            circuit.success()
+            self._record_circuit(circuit, self.backend.name)
         return {"ready": True, "missing_models": []}
 
     async def close(self) -> None:
