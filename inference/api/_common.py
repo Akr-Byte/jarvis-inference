@@ -135,6 +135,58 @@ def _safe_attribution(value: str | None, *, limit: int = 128) -> str | None:
     return cleaned or None
 
 
+_KNOWN_SOURCES = frozenset(
+    {"opencode", "ai-stack", "forge", "newsroom", "jarvis-cli", "jarvis-agent-core"}
+)
+_SOURCE_ALIASES = {
+    "jarvis-agent-cli": "jarvis-cli",
+    "ai-stack-server": "ai-stack",
+}
+
+
+def _accepts_kwarg(fn: object, name: str) -> bool:
+    """True when `fn` can accept keyword arg `name` (incl. **kwargs); never raises."""
+    try:
+        import inspect
+
+        params = inspect.signature(fn).parameters  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return False
+    if name in params:
+        return True
+    return any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+
+
+def _source_from_user_agent(value: str | None) -> str:
+    """Classify the calling client from its User-Agent product token.
+
+    Clients rarely send tenant/actor attribution headers, but every
+    first-party consumer sets an identifying agent (newsroom, forge,
+    ai-stack-server, jarvis-agent-cli, opencode...). The record-level value
+    keeps the sanitized product token; unknown shapes collapse to "other".
+    """
+    if not value:
+        return "unknown"
+    product = value.strip().split()[0].split("/")[0].lower() if value.strip() else ""
+    product = _SOURCE_ALIASES.get(product, product)
+    if product in _KNOWN_SOURCES:
+        return product
+    if re.fullmatch(r"[a-z0-9][a-z0-9._-]{1,31}", product or ""):
+        return product
+    return "other"
+
+
+def _source_metric_label(source: str) -> str:
+    """Bounded Prometheus label for a record-level source string."""
+    return source if source in _KNOWN_SOURCES else "other"
+
+
+def _request_source(request: Request | None) -> str:
+    if request is None:
+        return "unknown"
+    return _source_from_user_agent(request.headers.get("user-agent"))
+
+
 def _attribution(request: Request | None) -> tuple[str | None, str | None]:
     if request is None:
         return None, None
@@ -167,12 +219,16 @@ def _record_attribution(request: Request, model: str) -> None:
     # Bounded label: caller-controlled model strings must not create unbounded
     # Prometheus series or inject newlines into logs.
     safe_model = _safe_attribution(str(model)) or "unknown"
-    ATTRIBUTED_REQUESTS.labels(model=safe_model, scope=scope).inc()
+    source = _request_source(request)
+    ATTRIBUTED_REQUESTS.labels(
+        model=safe_model, scope=scope, source=_source_metric_label(source)
+    ).inc()
     logger.info(
-        "inference.attribution request_id=%s model=%s scope=%s",
+        "inference.attribution request_id=%s model=%s scope=%s source=%s",
         _request_id(request),
         safe_model,
         scope,
+        source,
     )
 
 

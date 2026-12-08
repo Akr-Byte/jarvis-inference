@@ -111,8 +111,8 @@ function renderCards(status, stats) {
     [status ? status.queue_depth : '-', 'queued' + (status ? ' / ' + status.queue_limit : '')],
     [stats ? fmtInt(stats.total_tokens) : '-', 'total tokens (recorded)'],
     [stats ? fmtInt(stats.runs) : '-', 'recorded runs'],
-    [stats ? fmt1(stats.tokens_per_second) : '-', 'avg tok/s (recorded)'],
-    [stats ? (stats.avg_latency_ms!=null ? Math.round(stats.avg_latency_ms)+' ms' : '-') : '-', 'avg latency'],
+    [stats ? fmt1(stats.decode_tokens_per_second ?? stats.tokens_per_second) : '-', 'decode tok/s (weighted)'],
+    [stats ? fmt1(stats.prefill_tokens_per_second) : '-', '~prefill tok/s'],
   ];
   $('cards').innerHTML = cards.map(([v,l]) =>
     `<div class="card"><div class="stat num" style="text-align:left">${esc(v)}</div><div class="label">${esc(l)}</div></div>`).join('');
@@ -121,13 +121,13 @@ function renderCards(status, stats) {
 function renderActive(status) {
   const rows = (status && status.active_requests) || [];
   if (!rows.length) { $('active').innerHTML = '<p class="muted">No active requests.</p>'; return; }
-  const head = ['Age','Model','Type','Provider','Tenant / Actor','~Tokens','~Tok/s','Request'];
+  const head = ['Age','Model','Type','Provider','Source','Tenant / Actor','~Tokens','~Tok/s','Request'];
   const body = rows.map(a => {
     const startedMs = a.started_at ? Date.parse(a.started_at) : NaN;
     const who = [a.tenant, a.actor].filter(Boolean).map(esc).join(' / ') || '-';
     return '<tr>' +
       `<td class="num" data-started="${isNaN(startedMs)?'':startedMs}">${esc(fmtAge(a.elapsed_seconds ?? a.age_seconds ?? 0))}</td>` +
-      `<td>${esc(a.model)}</td><td>${esc(a.kind||'-')}</td><td>${esc(a.provider||a.backend||'-')}</td>` +
+      `<td>${esc(a.model)}</td><td>${esc(a.kind||'-')}</td><td>${esc(a.provider||a.backend||'-')}</td><td>${esc(a.source||'unknown')}</td>` +
       `<td>${who}</td>` +
       `<td class="num">~${fmtInt(a.est_completion_tokens ?? a.streamed_chunks)}</td>` +
       `<td class="num">${a.tokens_per_second_est!=null ? '~'+fmt1(a.tokens_per_second_est) : '-'}</td>` +
@@ -139,14 +139,14 @@ function renderActive(status) {
 
 function renderRuns(items) {
   if (!items || !items.length) { $('runs').innerHTML = '<p class="muted">No recorded runs yet.</p>'; return; }
-  const head = ['Time','Model','Status','Prompt tok','Completion tok','Total tok','Tok/s','TTFT','Prefill tok/s','Duration'];
+  const head = ['Time','Model','Status','Source','Prompt tok','Completion tok','Total tok','Tok/s','TTFT','Prefill tok/s','Duration'];
   const body = items.map(r => {
     const tps = r.total_tokens_per_second ?? r.tokens_per_second;
     const dur = r.wall_seconds ?? (r.latency_ms!=null ? r.latency_ms/1000 : null);
     const badge = r.status==='succeeded' ? 'ok' : (r.status==='failed'||r.status==='dead') ? 'err' : 'warn';
     return '<tr>' +
       `<td>${esc(clockTime(r.created_at))}</td><td>${esc(r.model)}</td>` +
-      `<td><span class="badge ${badge}">${esc(r.status||'-')}</span></td>` +
+      `<td><span class="badge ${badge}">${esc(r.status||'-')}</span></td><td>${esc(r.source||'unknown')}</td>` +
       `<td class="num">${fmtInt(r.prompt_tokens)}</td><td class="num">${fmtInt(r.completion_tokens)}</td>` +
       `<td class="num">${fmtInt(r.total_tokens)}</td><td class="num">${fmt1(tps)}</td>` +
       `<td class="num">${r.time_to_first_token_seconds!=null ? fmt1(r.time_to_first_token_seconds)+'s' : '-'}</td>` +

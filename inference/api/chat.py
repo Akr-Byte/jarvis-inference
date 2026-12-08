@@ -16,6 +16,7 @@ from inference import frontier
 # Protocol v1 is required by the pinned Core release; these aliases keep the
 from inference.api._common import (
     UNSUPPORTED_CHAT_PARAMS,
+    _accepts_kwarg,
     _attribution,
     _attribution_headers,
     _correlation_id,
@@ -23,6 +24,7 @@ from inference.api._common import (
     _error_response,
     _record_attribution,
     _request_id,
+    _request_source,
     _safe_attribution,
     _trace_headers,
     logger,
@@ -165,12 +167,17 @@ async def chat(
         return _error_response(exc, request_id, correlation_id, request)
     if payload.stream:
         try:
+            _stream_kwargs: dict[str, object] = {
+                "tenant": _safe_attribution(getattr(request.state, "tenant", None))
+                or _attribution(request)[0],
+                "actor": _attribution(request)[1],
+            }
+            if _accepts_kwarg(scheduler.prepare_stream, "source"):
+                _stream_kwargs["source"] = _request_source(request)
             lease = await scheduler.prepare_stream(
                 body,
                 request_id=request_id,
-                tenant=_safe_attribution(getattr(request.state, "tenant", None))
-                or _attribution(request)[0],
-                actor=_attribution(request)[1],
+                **_stream_kwargs,  # type: ignore[arg-type]
             )
         except InferenceError as exc:
             return _error_response(exc, request_id, correlation_id, request)
@@ -191,6 +198,7 @@ async def chat(
             tenant=_safe_attribution(getattr(request.state, "tenant", None))
             or _attribution(request)[0],
             actor=_attribution(request)[1],
+            source=_request_source(request),
         )
     except InferenceError as exc:
         return _error_response(exc, request_id, correlation_id, request)
@@ -354,7 +362,13 @@ async def _stream_structured_buffered(
             repair_body["messages"] = msgs
             repair_body["request_id"] = request_id
             try:
-                retried = await scheduler.chat(repair_body, request_id=f"{request_id}-repair")  # type: ignore[arg-type]
+                retried = await scheduler.chat(
+                    repair_body,
+                    request_id=f"{request_id}-repair",
+                    **(
+                        {"source": lease.source} if _accepts_kwarg(scheduler.chat, "source") else {}
+                    ),
+                )  # type: ignore[arg-type]
                 _apply_think_strip(retried)
                 _sanitize_structured_output(body, retried)
                 retried_problems = _frontier_output_problems(body, retried)  # type: ignore[arg-type]
@@ -680,7 +694,15 @@ async def _stream(
                 repair_body["messages"] = msgs
                 repair_body["request_id"] = request_id
                 try:
-                    retried = await scheduler.chat(repair_body, request_id=f"{request_id}-repair")  # type: ignore[arg-type]
+                    retried = await scheduler.chat(
+                        repair_body,
+                        request_id=f"{request_id}-repair",
+                        **(
+                            {"source": lease.source}
+                            if _accepts_kwarg(scheduler.chat, "source")
+                            else {}
+                        ),
+                    )  # type: ignore[arg-type]
                     _apply_think_strip(retried)
                     _sanitize_structured_output(body, retried)
                     retried_problems = _frontier_output_problems(body, retried)
@@ -691,6 +713,11 @@ async def _stream(
                             request_id=f"{request_id}-repair",
                             tenant=lease.tenant,
                             actor=lease.actor,
+                            **(
+                                {"source": lease.source}
+                                if _accepts_kwarg(scheduler.stream, "source")
+                                else {}
+                            ),
                         )
                         try:
                             async for rline in retried_stream:

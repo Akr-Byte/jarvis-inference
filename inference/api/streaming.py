@@ -6,7 +6,7 @@ import time
 from inference import frontier
 
 # Protocol v1 is required by the pinned Core release; these aliases keep the
-from inference.api._common import _THINK_CLOSE, _THINK_OPEN
+from inference.api._common import _THINK_CLOSE, _THINK_OPEN, _accepts_kwarg
 from inference.errors import InferenceError
 from inference.scheduler import scheduler
 
@@ -124,21 +124,13 @@ def _apply_think_strip(result: dict[str, object]) -> None:
             message["content"] = _strip_empty_think(content if isinstance(content, str) else "")
 
 
-def _accepts_kwarg(fn: object, name: str) -> bool:
-    """True when `fn` can accept keyword arg `name` (incl. **kwargs); never raises."""
-    try:
-        import inspect
-
-        params = inspect.signature(fn).parameters  # type: ignore[arg-type]
-    except (TypeError, ValueError):
-        return False
-    if name in params:
-        return True
-    return any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
-
-
 async def _chat_frontier(
-    body: dict[str, object], *, request_id: str, tenant: str | None = None, actor: str | None = None
+    body: dict[str, object],
+    *,
+    request_id: str,
+    tenant: str | None = None,
+    actor: str | None = None,
+    source: str | None = None,
 ) -> dict[str, object]:
     """Scheduler chat + frontier structured-output/tool-call validation + one repair retry."""
     chat_fn = scheduler.chat
@@ -147,6 +139,8 @@ async def _chat_frontier(
         kwargs["tenant"] = tenant
     if _accepts_kwarg(chat_fn, "actor"):
         kwargs["actor"] = actor
+    if _accepts_kwarg(chat_fn, "source"):
+        kwargs["source"] = source
     # Never `except TypeError` + replay: a TypeError raised *inside* inference
     # must not trigger a second full generation. Signature-compatible
     # schedulers/stubs get tenant/actor only when they accept them.
@@ -175,7 +169,11 @@ async def _chat_frontier(
         repair_body["messages"] = msgs
         repair_body["request_id"] = request_id
         try:
-            retried = await scheduler.chat(repair_body, request_id=f"{request_id}-repair")  # type: ignore[arg-type]
+            retried = await scheduler.chat(
+                repair_body,
+                request_id=f"{request_id}-repair",
+                **({"source": source} if _accepts_kwarg(scheduler.chat, "source") else {}),
+            )  # type: ignore[arg-type]
             _apply_think_strip(retried)
             _sanitize_structured_output(body, retried)
             # Re-validate the self-repair; only return it if it's actually clean.

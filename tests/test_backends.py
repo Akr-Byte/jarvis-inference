@@ -103,3 +103,15 @@ def test_ollama_sends_think_for_thinking_models() -> None:
 def test_ollama_think_defaults_apply_for_thinking_models() -> None:
     body = OllamaBackend._body("qwen3:4b", {"messages": []}, False)
     assert body["think"] is False
+
+
+def test_llamacpp_timings_to_inference() -> None:
+    from inference.backends.llamacpp import LlamaCppBackend
+
+    assert LlamaCppBackend._inference_from_timings({"predicted_ms": 2000, "prompt_ms": 500}) == {
+        "generation_seconds": 2.0,
+        "prompt_seconds": 0.5,
+    }
+    assert LlamaCppBackend._inference_from_timings({}) == {}
+    assert LlamaCppBackend._inference_from_timings(None) == {}
+    assert LlamaCppBackend._inference_from_timings("nope") == {}

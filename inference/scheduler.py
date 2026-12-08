@@ -104,6 +104,7 @@ class StreamLease:
     lease_key: str = ""
     tenant: str | None = None
     actor: str | None = None
+    source: str | None = None
     circuit_trial_started: bool = False
 
     def cancel(self) -> None:
@@ -311,6 +312,7 @@ class Scheduler:
         kind: str = "chat",
         tenant: str | None = None,
         actor: str | None = None,
+        source: str | None = None,
     ) -> None:
         # One deadline governs both waits: previously each wait got a fresh
         # queue_timeout budget, so worst-case queueing was 2x the configured
@@ -374,6 +376,7 @@ class Scheduler:
             "kind": kind,
             "tenant": tenant,
             "actor": actor,
+            "source": source or "unknown",
             "streamed_chunks": 0,
             "streamed_chars": 0,
         }
@@ -610,6 +613,7 @@ class Scheduler:
         provider: str | None = None,
         tenant: str | None = None,
         actor: str | None = None,
+        source: str | None = None,
         stream: bool = False,
         status: str = "succeeded",
         queue_seconds: float | None = None,
@@ -656,6 +660,7 @@ class Scheduler:
                 "stream": stream,
                 "tenant": tenant,
                 "actor": actor,
+                "source": source or "unknown",
                 "prompt_tokens": prompt,
                 "completion_tokens": completion,
                 "total_tokens": total,
@@ -774,7 +779,11 @@ class Scheduler:
         return [r if r is not None else [] for r in results]
 
     async def embeddings(
-        self, model: str, inputs: list[str], request_id: str | None = None
+        self,
+        model: str,
+        inputs: list[str],
+        request_id: str | None = None,
+        source: str | None = None,
     ) -> list[list[float]]:
         if self._registry is None:
             if self.backend.name == "llama.cpp" and not settings.llamacpp_embeddings:
@@ -866,6 +875,7 @@ class Scheduler:
                                 "total_tokens": estimated_tokens,
                                 "latency_ms": int((time.perf_counter() - started) * 1000),
                                 "kind": "embeddings",
+                                "source": source or "unknown",
                             }
                         )
                     except Exception:
@@ -896,6 +906,7 @@ class Scheduler:
                                 "provider": route.provider,
                                 "status": "failed",
                                 "kind": "embeddings",
+                                "source": source or "unknown",
                                 "error": exc.code,
                                 "latency_ms": int((time.perf_counter() - started) * 1000),
                             }
@@ -924,6 +935,7 @@ class Scheduler:
                                 "provider": route.provider,
                                 "status": "failed",
                                 "kind": "embeddings",
+                                "source": source or "unknown",
                                 "error": error.code,
                                 "latency_ms": int((time.perf_counter() - started) * 1000),
                             }
@@ -951,6 +963,7 @@ class Scheduler:
                                 "provider": route.provider,
                                 "status": "failed",
                                 "kind": "embeddings",
+                                "source": source or "unknown",
                                 "error": error.code,
                                 "latency_ms": int((time.perf_counter() - started) * 1000),
                             }
@@ -985,6 +998,7 @@ class Scheduler:
         request_id: str | None = None,
         tenant: str | None = None,
         actor: str | None = None,
+        source: str | None = None,
     ) -> dict[str, Any]:
         model = str(payload.get("model") or settings.default_model)
         model_manager.validate_chat(model)
@@ -1002,7 +1016,9 @@ class Scheduler:
         attempted = {route.model}
         while True:
             try:
-                return await self._chat_once(route, payload, request_id, tenant=tenant, actor=actor)
+                return await self._chat_once(
+                    route, payload, request_id, tenant=tenant, actor=actor, source=source
+                )
             except InferenceError as exc:
                 fallback = self._fallback_route(route, attempted, exc)
                 if fallback is None:
@@ -1058,6 +1074,7 @@ class Scheduler:
         request_id: str,
         tenant: str | None = None,
         actor: str | None = None,
+        source: str | None = None,
     ) -> dict[str, Any]:
         model = route.model
         payload = self._apply_sampling_defaults(payload, route)
@@ -1077,6 +1094,7 @@ class Scheduler:
                     kind="chat",
                     tenant=tenant,
                     actor=actor,
+                    source=source,
                 )
                 acquired = True
                 self._dequeue()
@@ -1126,6 +1144,7 @@ class Scheduler:
                         request_id=request_id,
                         provider=route.provider,
                         tenant=tenant,
+                        source=source,
                         actor=actor,
                         wall_seconds=max(0.0, time.perf_counter() - started),
                     )
@@ -1194,6 +1213,7 @@ class Scheduler:
         *,
         tenant: str | None = None,
         actor: str | None = None,
+        source: str | None = None,
     ) -> StreamLease:
         """Admit a stream before HTTP headers are committed by StreamingResponse."""
         model = str(payload.get("model") or settings.default_model)
@@ -1224,6 +1244,7 @@ class Scheduler:
                 kind="stream",
                 tenant=tenant,
                 actor=actor,
+                source=source,
             )
             acquired = True
             self._dequeue()
@@ -1270,6 +1291,7 @@ class Scheduler:
                         kind="stream",
                         tenant=tenant,
                         actor=actor,
+                        source=source,
                     )
                     acquired = True
             try:
@@ -1295,6 +1317,7 @@ class Scheduler:
                 cache_key=route.cache_key,
                 tenant=tenant,
                 actor=actor,
+                source=source,
                 circuit_trial_started=trial_started,
             )
             lease.lease_key = f"{request_id}#{uuid.uuid4().hex}"
@@ -1331,10 +1354,11 @@ class Scheduler:
         lease: StreamLease | None = None,
         tenant: str | None = None,
         actor: str | None = None,
+        source: str | None = None,
     ) -> AsyncIterator[str]:
         """Return a streaming iterator, admitting the request before the first body byte."""
         prepared = lease or await self.prepare_stream(
-            payload, request_id, tenant=tenant, actor=actor
+            payload, request_id, tenant=tenant, actor=actor, source=source
         )
         return self._stream_prepared(prepared.payload or payload, prepared)
 
@@ -1438,6 +1462,11 @@ class Scheduler:
                             _content = str((_choices[0].get("delta") or {}).get("content") or "")
                         if not _content and isinstance(event.get("message"), dict):
                             _content = str(event["message"].get("content") or "")
+                    _timings = event.get("timings") if event else None
+                    if isinstance(_timings, dict):
+                        _gen_ms = float(_timings.get("predicted_ms") or 0)
+                        if _gen_ms > 0:
+                            generation = _gen_ms / 1000.0
                     self._note_stream_progress(lease.request_id, _content)
                     # Pass the already-decoded event to the API layer so a
                     # per-token SSE line is never parsed twice.
@@ -1474,6 +1503,8 @@ class Scheduler:
                             else (prompt or 0) + (completion or 0),
                             "tenant": lease.tenant,
                             "actor": lease.actor,
+                            "source": lease.source or "unknown",
+                            "generation_seconds": generation or None,
                             "latency_ms": int(
                                 (time.perf_counter() - (started or time.perf_counter())) * 1000
                             ),
@@ -1553,6 +1584,7 @@ class Scheduler:
                     "kind": item.get("kind") or "chat",
                     "tenant": item.get("tenant"),
                     "actor": item.get("actor"),
+                    "source": item.get("source") or "unknown",
                     "started_at": datetime.fromtimestamp(item["started_at"], UTC).isoformat(),
                     "age_seconds": round(elapsed, 3),
                     "elapsed_seconds": round(elapsed, 3),

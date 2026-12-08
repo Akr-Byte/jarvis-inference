@@ -907,3 +907,79 @@ def test_dashboard_ui_served_at_root_and_ui() -> None:
         assert "Running tasks" in response.text
         assert "auto-refresh" in response.text
         assert "Recent runs" in response.text
+
+
+def test_source_from_user_agent() -> None:
+    from inference.api._common import _source_from_user_agent
+
+    assert _source_from_user_agent("jarvis-agent-cli/0.13.0") == "jarvis-cli"
+    assert _source_from_user_agent("ai-stack-server") == "ai-stack"
+    assert _source_from_user_agent("forge/3.10.0") == "forge"
+    assert _source_from_user_agent("newsroom") == "newsroom"
+    assert _source_from_user_agent("newsroom-validator") == "newsroom-validator"
+    assert _source_from_user_agent("opencode/1.2.3") == "opencode"
+    assert _source_from_user_agent("python-httpx/0.28") == "python-httpx"
+    assert _source_from_user_agent("") == "unknown"
+    assert _source_from_user_agent(None) == "unknown"
+    assert _source_from_user_agent("weird\x00agent/1.0") == "other"
+
+
+def test_stats_weighted_decode_and_source_breakdown(monkeypatch) -> None:
+    """Decode tok/s is token-weighted (queue waits excluded via real
+    generation_seconds); embeddings never pollute chat rates."""
+    from inference import runs as runs_mod
+
+    rows = [
+        {
+            "model": "m",
+            "kind": "chat",
+            "source": "newsroom",
+            "runs": 0,
+            "prompt_tokens": 1000,
+            "completion_tokens": 100,
+            "total_tokens": 1100,
+            "latency_ms": 10000,
+            "generation_seconds": 10.0,
+            "time_to_first_token_seconds": 10.0,
+            "tokens_per_second": 10.0,
+        },
+        {
+            "model": "m",
+            "kind": "chat",
+            "source": "newsroom",
+            "prompt_tokens": 10,
+            "completion_tokens": 2,
+            "total_tokens": 12,
+            "latency_ms": 117000,
+            "generation_seconds": 100.0,
+            "time_to_first_token_seconds": 100.0,
+            "tokens_per_second": 0.02,
+        },
+        {
+            "model": "embed",
+            "kind": "embeddings",
+            "source": "forge",
+            "prompt_tokens": 500,
+            "completion_tokens": 0,
+            "total_tokens": 500,
+            "latency_ms": 50,
+            "generation_seconds": None,
+            "time_to_first_token_seconds": None,
+            "tokens_per_second": None,
+        },
+    ]
+    monkeypatch.setattr(runs_mod, "list_runs", lambda limit=1000: rows)
+    out = runs_mod.stats()
+    # Weighted: (100+2) / (10+100) — NOT the mean of ratios (10+0.02)/2=5.01.
+    assert out["decode_tokens_per_second"] == round(102 / 110, 3)
+    assert out["tokens_per_second"] == out["decode_tokens_per_second"]
+    # Prefill: (1000+10) / (10+100)
+    assert out["prefill_tokens_per_second"] == round(1010 / 110, 3)
+    by_source = {s["source"]: s for s in out["by_source"]}
+    assert by_source["newsroom"]["runs"] == 2
+    assert by_source["newsroom"]["tokens_per_second"] == round(102 / 110, 3)
+    assert by_source["forge"]["tokens_per_second"] is None
+    assert out["by_kind"]["embeddings"]["runs"] == 1
+    models = {m["model"]: m for m in out["models"]}
+    assert models["m"]["tokens_per_second"] == round(102 / 110, 3)
+    assert models["embed"]["tokens_per_second"] is None
