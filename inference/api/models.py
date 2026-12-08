@@ -45,6 +45,7 @@ async def models(
                     "object": "model",
                     "owned_by": "jarvis-inference",
                     "capabilities": list(route.capabilities),
+                    "sampling": dict(route.sampling),
                     "provider": route.provider,
                 }
             )
@@ -88,6 +89,7 @@ async def capabilities(
                 {
                     "id": model_id,
                     "capabilities": list(route.capabilities),
+                    "sampling": dict(route.sampling),
                     "provider": route.provider,
                 }
             )
@@ -179,6 +181,7 @@ async def providers(
                 "provider": route.provider,
                 "upstream_model": route.upstream_model,
                 "capabilities": list(route.capabilities),
+                "sampling": dict(route.sampling),
                 "fallback": list(route.fallback),
             }
             for model_id, route in settings.model_routes.items()

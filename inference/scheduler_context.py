@@ -150,6 +150,14 @@ def _compact_payload_with_estimate(
             break
         kept_newest_first.append(msg)
         running += msg_tokens
+    # Pin the FIRST user ask too when it fits: suffix-only compaction used
+    # to silently drop the original request in long agent sessions.
+    first = conversation[0]
+    if len(conversation) > 1 and first is not newest:
+        first_tokens = estimate_prompt_tokens([first])
+        if base + running + first_tokens <= effective and first not in kept_newest_first:
+            kept_newest_first.append(first)
+            running += first_tokens
     compacted_messages = system + list(reversed(kept_newest_first))
     if len(compacted_messages) >= len(messages):
         return None
@@ -221,9 +229,10 @@ def _check_context_window(
 
 def estimate_prompt_tokens(messages: Any) -> int:
     """Estimate serialized prompt/tool bytes; this is not tokenizer output."""
-    escaped = json.dumps(messages, ensure_ascii=True)
     prompt = json.dumps(messages, ensure_ascii=False)
-    byte_estimate = (len(escaped.encode("utf-8")) + 2) // 3
+    # Unescaped UTF-8 bytes (~3 bytes per Bengali/CJK char ~= 1 token/char);
+    # the escaped form inflated non-ASCII scripts ~2x via \uXXXX sequences.
+    byte_estimate = (len(prompt.encode("utf-8")) + 2) // 3
     # Count every punctuation run character separately to reduce undercounting
     # code, JSON schemas and operator-heavy prompts. This remains a heuristic.
     groups = 0
@@ -282,3 +291,41 @@ async def _admit_context_window(
         allow_compaction=actual is None,
         metric_model=metric_model,
     )
+
+
+EMBEDDING_CHUNK_TOKEN_BUDGET = 1500
+
+
+def rough_token_estimate(text: str) -> int:
+    """Cheap per-text token estimate for chunking boundaries (not admission)."""
+    return max(1, (len(text.encode("utf-8")) + 2) // 3)
+
+
+def split_embedding_chunks(text: str, budget: int = EMBEDDING_CHUNK_TOKEN_BUDGET) -> list[str]:
+    """Split long embedding inputs into <=budget-token chunks (word-boundary).
+
+    Embedding models cap single-input tokens (nomic: 2048); documents longer
+    than that are embedded per chunk and mean-pooled by the caller.
+    """
+    if rough_token_estimate(text) <= budget:
+        return [text]
+    chunks: list[str] = []
+    current: list[str] = []
+    current_tokens = 0
+    for word in text.split():
+        word_tokens = rough_token_estimate(word)
+        if current and current_tokens + word_tokens > budget:
+            chunks.append(" ".join(current))
+            current = []
+            current_tokens = 0
+        # A single over-budget word is hard-split by characters.
+        while word_tokens > budget:
+            cut = max(1, (budget * 3) // 3)
+            chunks.append(word[:cut])
+            word = word[cut:]
+            word_tokens = rough_token_estimate(word)
+        current.append(word)
+        current_tokens += word_tokens
+    if current:
+        chunks.append(" ".join(current))
+    return chunks or [text]

@@ -932,3 +932,64 @@ async def test_status_active_entry_tracks_stream_progress(
 
     scheduler._release_slot("req-progress", "qwen3:1.7b")
     assert scheduler.status()["active_requests"] == []
+
+
+def test_estimator_bengali_not_inflated_by_escaping() -> None:
+    """Non-ASCII scripts: the escaped-JSON byte count inflated estimates
+    ~2x (\\uXXXX per char), causing premature compaction/rejection."""
+    import json
+
+    messages = [{"role": "user", "content": "বাংলা " * 200}]
+    escaped_estimate = (len(json.dumps(messages, ensure_ascii=True).encode("utf-8")) + 2) // 3
+    estimate = estimate_prompt_tokens(messages)
+    assert 200 < estimate < escaped_estimate
+
+
+@pytest.mark.asyncio
+async def test_embeddings_chunk_long_inputs_and_cache_repeats(
+    scheduler: Scheduler,
+) -> None:
+    """Inputs over the chunk budget are split (<=1500 est. tokens/piece),
+    pooled, and exact repeats are served from the bounded cache."""
+
+    class CountingBackend(FakeBackend):
+        def __init__(self) -> None:
+            self.calls = 0
+            self.seen: list[str] = []
+
+        async def embeddings(self, model: str, inputs: list[str]) -> list[list[float]]:
+            self.calls += 1
+            self.seen.extend(inputs)
+            return await super().embeddings(model, inputs)
+
+    backend = CountingBackend()
+    scheduler._ollama = backend
+    long_text = "word " * 4000  # ~8000 rough tokens -> several chunks
+
+    first = await scheduler.embeddings("nomic-embed-text", [long_text])
+    assert len(first) == 1 and len(first[0]) == 2
+    assert backend.calls == 1
+    assert len(backend.seen) > 1  # chunked into multiple backend inputs
+    # Pooled vector is renormalized to unit length.
+    norm = sum(v * v for v in first[0]) ** 0.5
+    assert norm == pytest.approx(1.0)
+
+    second = await scheduler.embeddings("nomic-embed-text", [long_text])
+    assert second == first
+    assert backend.calls == 1  # cache hit: no new backend call
+
+
+def test_apply_sampling_defaults_client_wins() -> None:
+    from types import SimpleNamespace
+
+    route = SimpleNamespace(
+        route=SimpleNamespace(
+            sampling=(("temperature", 0.6), ("top_p", 0.95), ("repeat_penalty", 1.05))
+        )
+    )
+    out = Scheduler._apply_sampling_defaults({"temperature": 0.0}, route)  # type: ignore[arg-type]
+    assert out == {"temperature": 0.0, "top_p": 0.95, "repeat_penalty": 1.05}
+    # Legacy routes (route=None) pass payloads through untouched.
+    legacy = SimpleNamespace(route=None)
+    payload = {"temperature": 0.7}
+    assert Scheduler._apply_sampling_defaults(payload, legacy) is payload  # type: ignore[arg-type]

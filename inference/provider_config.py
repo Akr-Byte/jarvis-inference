@@ -73,7 +73,7 @@ _PROVIDER_KEYS = frozenset(
         "required",
     }
 )
-_MODEL_KEYS = frozenset({"provider", "upstream_model", "capabilities", "fallback"})
+_MODEL_KEYS = frozenset({"provider", "upstream_model", "capabilities", "fallback", "sampling"})
 _TOP_LEVEL_KEYS = frozenset({"providers", "models", "embedding_model"})
 
 
@@ -103,6 +103,7 @@ class ModelRoute:
     upstream_model: str
     capabilities: tuple[str, ...] = ("chat", "streaming")
     fallback: tuple[str, ...] = ()
+    sampling: tuple[tuple[str, float], ...] = ()
 
     def supports(self, capability: str) -> bool:
         return capability in self.capabilities
@@ -331,6 +332,39 @@ def _parse_fallback(value: Any, label: str, source: str | None) -> tuple[str, ..
     return tuple(result)
 
 
+_SAMPLING_RANGES: dict[str, tuple[float, float]] = {
+    "temperature": (0.0, 2.0),
+    "top_p": (0.0, 1.0),
+    "top_k": (0.0, 100000.0),
+    "min_p": (0.0, 1.0),
+    "repeat_penalty": (0.0, 3.0),
+    "presence_penalty": (-2.0, 2.0),
+    "frequency_penalty": (-2.0, 2.0),
+}
+
+
+def _parse_sampling(value: Any, label: str, source: str | None) -> tuple[tuple[str, float], ...]:
+    """Route-level sampling defaults (applied only when the client omits a key)."""
+    if value is None:
+        return ()
+    data = _mapping(value, label, source)
+    unknown = sorted(set(data) - set(_SAMPLING_RANGES))
+    if unknown:
+        raise _error(source, f"{label} has unsupported key(s): {', '.join(unknown)}")
+    parsed: list[tuple[str, float]] = []
+    for key, raw in data.items():
+        if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+            raise _error(source, f"{label}.{key} must be a number")
+        number = float(raw)
+        low, high = _SAMPLING_RANGES[key]
+        if not (low <= number <= high):
+            raise _error(source, f"{label}.{key} must be between {low:g} and {high:g}")
+        if key == "top_p" and number <= 0:
+            raise _error(source, f"{label}.top_p must be greater than 0")
+        parsed.append((key, number))
+    return tuple(parsed)
+
+
 def _parse_model(model_id: str, raw: Any, source: str | None) -> ModelRoute:
     if not _SAFE_NAME.fullmatch(model_id):
         raise _error(source, f"model id '{model_id}' is not a safe identifier")
@@ -356,6 +390,7 @@ def _parse_model(model_id: str, raw: Any, source: str | None) -> ModelRoute:
             data.get("capabilities"), f"models.{model_id}.capabilities", source
         ),
         fallback=_parse_fallback(data.get("fallback"), f"models.{model_id}.fallback", source),
+        sampling=_parse_sampling(data.get("sampling"), f"models.{model_id}.sampling", source),
     )
 
 

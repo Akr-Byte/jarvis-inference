@@ -34,6 +34,13 @@ TOKENS = Counter("inference_tokens_total", "Inference tokens.", ["model", "kind"
 TOKENS_PER_SECOND = Histogram(
     "inference_tokens_per_second", "Observed output token generation rate.", ["model"]
 )
+TOKEN_ESTIMATE_RATIO = Histogram(
+    "inference_token_estimate_ratio",
+    "Actual prompt tokens divided by the heuristic admission estimate "
+    "(>1 means the estimator undercounts).",
+    ["model"],
+    buckets=(0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0, 5.0),
+)
 MODEL_LOAD = Histogram("inference_model_load_seconds", "Observed model load duration.", ["model"])
 QUEUE = Gauge("inference_queue_depth", "Requests waiting for an inference slot.")
 ACTIVE_REQUESTS = Gauge("inference_active_requests", "Currently executing inference requests.")

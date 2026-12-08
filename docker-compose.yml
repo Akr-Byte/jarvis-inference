@@ -15,7 +15,9 @@ services:
     volumes:
       # MODEL_DIRECTORY may be an absolute path or ~/...; Compose expands ~ to the host home.
       - ~/models:/models:ro
-    cpus: 8
+    # Personal-host sizing: 12 of 28 threads (host has other stacks);
+    # raise only with headroom to spare.
+    cpus: 12
     mem_limit: 56g
     pids_limit: 256
     security_opt:
@@ -29,8 +31,8 @@ services:
       - LLAMACPP_PARALLEL=4
       # Match the engine container's CPU quota so llama.cpp does not spawn
       # threads for host cores the container cannot use.
-      - LLAMACPP_THREADS=8
-      - LLAMACPP_BATCH_THREADS=8
+      - LLAMACPP_THREADS=12
+      - LLAMACPP_BATCH_THREADS=12
       - LLAMACPP_BATCH_SIZE=1024
       - LLAMACPP_UBATCH_SIZE=1024
       - LLAMACPP_GPU_LAYERS=0
@@ -49,9 +51,61 @@ services:
       - LLAMACPP_DRAFT_MAX_LEN=6
       - LLAMACPP_DRAFT_MIN_LEN=2
       - LLAMACPP_DRAFT_CTX_SIZE=0
-      - LLAMACPP_SPEC_TYPE=
+      - LLAMACPP_SPEC_TYPE=ngram-cache
       - LLAMACPP_MMPROJ=/models/qwen3.5-9b/mmproj-F16.gguf
       - LLAMA_EXTRA_ARGS=--embedding --pooling mean
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://127.0.0.1:8080/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 300s
+
+  # Optional MoE quality route (profile-gated, OFF by default on personal
+  # hosts): start with `docker compose --profile moe up -d llama-moe-server`.
+  # 18.9GB Q4_0 weights + KV; cpus/threads deliberately capped at 12.
+  llama-moe-server:
+    profiles: ["moe"]
+    build:
+      context: ./modules/llama
+      dockerfile: Dockerfile
+    container_name: jarvis-llama-moe-server
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 30s
+    ports:
+      - "127.0.0.1:8083:8080"
+    volumes:
+      - ~/models:/models:ro
+    cpus: 12
+    mem_limit: 28g
+    pids_limit: 256
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      - LLAMA_MODEL_PATH=/models
+      - LLAMA_MODEL=/models/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-Q4_0.gguf
+      - LLAMA_ALIAS=nemotron-30b-a3b
+      - LLAMA_CTX_SIZE=131072
+      - LLAMACPP_PARALLEL=1
+      - LLAMACPP_THREADS=12
+      - LLAMACPP_BATCH_THREADS=12
+      - LLAMACPP_BATCH_SIZE=1024
+      - LLAMACPP_UBATCH_SIZE=1024
+      - LLAMACPP_GPU_LAYERS=0
+      - LLAMACPP_CACHE_PROMPT=true
+      - LLAMACPP_CACHE_RAM_MIB=0
+      - LLAMACPP_CACHE_REUSE=256
+      - LLAMACPP_CACHE_TYPE_K=q8_0
+      - LLAMACPP_CACHE_TYPE_V=q8_0
+      - LLAMACPP_FLASH_ATTENTION=true
+      - LLAMACPP_JINJA=true
+      - LLAMACPP_METRICS=true
+      - LLAMACPP_MLOCK=false
+      - LLAMACPP_REASONING_FORMAT=none
+      - LLAMACPP_REASONING=off
+      - LLAMACPP_SPEC_TYPE=ngram-cache
+      - LLAMA_EXTRA_ARGS=
     healthcheck:
       test: ["CMD-SHELL", "curl -f http://127.0.0.1:8080/health || exit 1"]
       interval: 10s
@@ -99,7 +153,7 @@ services:
       INFERENCE_BIND_ADDRESS: "0.0.0.0"
       LLAMACPP_ALIAS: "qwen3.5-9b"
       LLAMACPP_BATCH_SIZE: "1024"
-      LLAMACPP_BATCH_THREADS: "8"
+      LLAMACPP_BATCH_THREADS: "12"
       LLAMACPP_CACHE_PROMPT: "true"
       LLAMACPP_CACHE_RAM_MIB: "0"
       LLAMACPP_CACHE_REUSE: "256"
@@ -126,9 +180,9 @@ services:
       LLAMACPP_RESTART_DELAY_SECONDS: "3"
       LLAMACPP_RESTART_ENABLED: "true"
       LLAMACPP_SERVER: "/usr/local/bin/llama-server"
-      LLAMACPP_SPEC_TYPE: ""
+      LLAMACPP_SPEC_TYPE: "ngram-cache"
       LLAMACPP_STARTUP_TIMEOUT_SECONDS: "300"
-      LLAMACPP_THREADS: "8"
+      LLAMACPP_THREADS: "12"
       LLAMACPP_UBATCH_SIZE: "1024"
       LLAMA_EXTRA_ARGS: "--embedding --pooling mean"
       LLAMA_MODEL: "/models/qwen3.5-9b/Qwen3.5-9B-Q4_K_M.gguf"

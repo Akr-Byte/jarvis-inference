@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
+import math
 import time
 import uuid
+from collections import OrderedDict
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -41,6 +44,7 @@ from inference.metrics import (
     REQUESTS,
     RESOURCE_REJECTIONS,
     STALE_REQUESTS,
+    TOKEN_ESTIMATE_RATIO,
     TOKENS,
     TOKENS_PER_SECOND,
     TTFT,
@@ -59,6 +63,8 @@ from inference.scheduler_context import (  # noqa: F401  (re-exported for caller
     _prompt_payload,
     _with_output_budget,
     estimate_prompt_tokens,
+    rough_token_estimate,
+    split_embedding_chunks,
 )
 from inference.scheduler_routing import (  # noqa: F401  (re-exported for callers/tests)
     _LEGACY_CAPABILITIES,
@@ -133,6 +139,7 @@ class Scheduler:
             registry if registry is not None else ProviderRegistry.from_settings(settings)
         )
         self._active: dict[str, dict[str, Any]] = {}
+        self._embedding_cache: OrderedDict[tuple[str, str], list[float]] = OrderedDict()
         self._leases: dict[str, StreamLease] = {}
         self._model_active: dict[str, int] = {}
         self._provider_active: dict[str, int] = {}
@@ -394,6 +401,34 @@ class Scheduler:
                 entry["streamed_chunks"] = int(entry.get("streamed_chunks") or 0) + 1
                 entry["streamed_chars"] = int(entry.get("streamed_chars") or 0) + len(content)
                 return
+
+    @staticmethod
+    def _apply_sampling_defaults(payload: dict[str, Any], route: ResolvedRoute) -> dict[str, Any]:
+        """Fill route-level sampling defaults the client omitted (client wins)."""
+        model_route = getattr(route, "route", None)
+        sampling = getattr(model_route, "sampling", ()) or ()
+        if not sampling:
+            return payload
+        out = dict(payload)
+        for key, value in sampling:
+            out.setdefault(key, value)
+        return out
+
+    @staticmethod
+    def _observe_estimate_ratio(
+        model: str, payload: dict[str, Any], actual_prompt_tokens: int | None
+    ) -> None:
+        """Calibration trail: backend-reported prompt tokens vs heuristic estimate."""
+        if not actual_prompt_tokens:
+            return
+        try:
+            estimated = estimate_prompt_tokens(
+                _prompt_payload(payload) or payload.get("messages", [])
+            )
+        except Exception:
+            return
+        if estimated > 0:
+            TOKEN_ESTIMATE_RATIO.labels(model=model).observe(actual_prompt_tokens / estimated)
 
     def _release_provider_entry(self, entry: dict[str, Any]) -> None:
         provider_semaphore = entry.get("provider_semaphore")
@@ -671,6 +706,73 @@ class Scheduler:
             route.circuit.abandon_trial()
             raise
 
+    async def _embed_inputs(self, route: ResolvedRoute, inputs: list[str]) -> list[list[float]]:
+        """Embed with exact-match caching + long-input chunking.
+
+        Embeddings are a pure function of (model, text), so cache hits skip
+        the backend entirely (bounded LRU; clustering retries re-embed the
+        same articles constantly). Inputs over the chunk budget are split
+        into <=1500-token pieces (the embed model caps single inputs at
+        2048 tokens), embedded in one backend batch, and mean-pooled
+        length-weighted + renormalized.
+        """
+        cache = getattr(self, "_embedding_cache", None)
+        results: list[list[float] | None] = [None] * len(inputs)
+        pending: dict[int, list[str]] = {}
+        for idx, text in enumerate(inputs):
+            key = (
+                route.model,
+                hashlib.sha256(str(text).encode("utf-8")).hexdigest(),
+            )
+            if cache is not None and key in cache:
+                cache.move_to_end(key)
+                results[idx] = list(cache[key])
+            else:
+                pending[idx] = split_embedding_chunks(str(text))
+        if pending:
+            flat: list[str] = []
+            spans: list[tuple[int, list[float]]] = []
+            for idx, chunks in pending.items():
+                flat.extend(chunks)
+                spans.append((idx, [float(rough_token_estimate(c)) for c in chunks]))
+            vectors = await route.backend.embeddings(route.upstream_model, flat)
+            if len(vectors) != len(flat):
+                raise InferenceError(
+                    "BACKEND_ERROR",
+                    f"embedding backend returned {len(vectors)} vectors for {len(flat)} inputs",
+                    True,
+                    503,
+                )
+            offset = 0
+            for idx, weights in spans:
+                if len(weights) == 1:
+                    # Single chunk: return the backend vector untouched
+                    # (no renormalization — preserves prior behavior exactly).
+                    pooled = list(vectors[offset])
+                else:
+                    dim = len(vectors[offset])
+                    total_w = sum(weights) or 1.0
+                    pooled = [0.0] * dim
+                    for j, w in enumerate(weights):
+                        vec = vectors[offset + j]
+                        scale = w / total_w
+                        for d in range(dim):
+                            pooled[d] += vec[d] * scale
+                    norm = math.sqrt(sum(v * v for v in pooled))
+                    if norm > 0:
+                        pooled = [v / norm for v in pooled]
+                results[idx] = pooled
+                offset += len(weights)
+                if cache is not None:
+                    ckey = (
+                        route.model,
+                        hashlib.sha256(str(inputs[idx]).encode("utf-8")).hexdigest(),
+                    )
+                    cache[ckey] = list(pooled)
+                    while len(cache) > 1024:
+                        cache.popitem(last=False)
+        return [r if r is not None else [] for r in results]
+
     async def embeddings(
         self, model: str, inputs: list[str], request_id: str | None = None
     ) -> list[list[float]]:
@@ -744,7 +846,7 @@ class Scheduler:
                 self._activate_model(model)
                 try:
                     vectors = await asyncio.wait_for(
-                        route.backend.embeddings(route.upstream_model, inputs),
+                        self._embed_inputs(route, inputs),
                         timeout=settings.embedding_timeout_seconds,
                     )
                     estimated_tokens = max(
@@ -958,6 +1060,7 @@ class Scheduler:
         actor: str | None = None,
     ) -> dict[str, Any]:
         model = route.model
+        payload = self._apply_sampling_defaults(payload, route)
         self._enqueue()
         enqueued = time.perf_counter()
         acquired = False
@@ -1016,6 +1119,7 @@ class Scheduler:
                         TOKENS.labels(model=model, kind="completion").inc(int(completion_n) or 0)
                     except (TypeError, ValueError):
                         pass
+                    self._observe_estimate_ratio(model, payload, prompt_n)
                     self._record_inference_metrics(
                         model,
                         result,
@@ -1178,6 +1282,7 @@ class Scheduler:
                 raise
             model_manager.activate(route.model, warm)
             self._activate_model(route.model)
+            payload = self._apply_sampling_defaults(payload, route)
             lease = StreamLease(
                 model=route.model,
                 request_id=request_id,
@@ -1350,6 +1455,7 @@ class Scheduler:
                 self._record_circuit(route.circuit, route.provider)
                 self._record_loaded(route)
                 REQUESTS.labels(model=model, status="success").inc()
+                self._observe_estimate_ratio(model, payload, prompt or None)
                 try:
                     record_run(
                         {

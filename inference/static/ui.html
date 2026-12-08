@@ -139,7 +139,7 @@ function renderActive(status) {
 
 function renderRuns(items) {
   if (!items || !items.length) { $('runs').innerHTML = '<p class="muted">No recorded runs yet.</p>'; return; }
-  const head = ['Time','Model','Status','Prompt tok','Completion tok','Total tok','Tok/s','TTFT','Duration'];
+  const head = ['Time','Model','Status','Prompt tok','Completion tok','Total tok','Tok/s','TTFT','Prefill tok/s','Duration'];
   const body = items.map(r => {
     const tps = r.total_tokens_per_second ?? r.tokens_per_second;
     const dur = r.wall_seconds ?? (r.latency_ms!=null ? r.latency_ms/1000 : null);
@@ -150,6 +150,7 @@ function renderRuns(items) {
       `<td class="num">${fmtInt(r.prompt_tokens)}</td><td class="num">${fmtInt(r.completion_tokens)}</td>` +
       `<td class="num">${fmtInt(r.total_tokens)}</td><td class="num">${fmt1(tps)}</td>` +
       `<td class="num">${r.time_to_first_token_seconds!=null ? fmt1(r.time_to_first_token_seconds)+'s' : '-'}</td>` +
+      `<td class="num">${(r.prompt_tokens&&r.time_to_first_token_seconds>0) ? fmtInt(r.prompt_tokens/r.time_to_first_token_seconds) : '-'}</td>` +
       `<td class="num">${dur!=null ? fmtAge(dur) : '-'}</td></tr>`;
   }).join('');
   $('runs').innerHTML = '<table><thead><tr>' + head.map(h=>`<th>${esc(h)}</th>`).join('') +

@@ -65,6 +65,7 @@ inference engine:
 - `GET /health` and `GET /ready` — liveness and readiness probes.
 - `GET /metrics` — Prometheus metrics.
 - `GET /` (also `/ui`) — live dashboard: running tasks with age, ~tokens and ~tok/s, queue/slot usage, recorded token totals and recent runs (paste the API key once; it stays in the browser).
+- Optional MoE quality route (`nemotron-30b-a3b`, compose profile `moe`, off by default) and per-route `sampling` defaults in `config/providers.yaml` (applied only when the client omits a key). `scripts/golden_bench.py` runs the golden case set (chat/JSON/tool/needle/Bengali) with TTFT + tok/s per case for A/B decisions.
 
 Design goals for the current CPU-only single-user deployment:
 

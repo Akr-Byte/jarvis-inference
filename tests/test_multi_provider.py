@@ -384,11 +384,13 @@ def test_capabilities_reflect_configured_routes(tmp_path, monkeypatch) -> None:
     assert {
         "id": "embed-a",
         "capabilities": ["embeddings"],
+        "sampling": {},
         "provider": "beta",
     } in body["models"]
     assert {
         "id": "chat-a",
         "capabilities": ["chat", "streaming"],
+        "sampling": {},
         "provider": "alpha",
     } in body["models"]
 

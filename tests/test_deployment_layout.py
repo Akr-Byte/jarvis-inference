@@ -174,8 +174,8 @@ def test_remote_gateway_configuration_is_documented() -> None:
     assert "~/models:/models:ro" in llama["volumes"]
     assert "LLAMACPP_URL: http://llama-server:8080" in compose_text
     assert any(port.startswith("127.0.0.1:8081:8080") for port in llama["ports"])
-    assert "LLAMACPP_THREADS=8" in llama["environment"]
-    assert "LLAMACPP_BATCH_THREADS=8" in llama["environment"]
+    assert "LLAMACPP_THREADS=12" in llama["environment"]
+    assert "LLAMACPP_BATCH_THREADS=12" in llama["environment"]
     assert llama["mem_limit"] == "56g"
     assert "LLAMA_CTX_SIZE=262144" in llama["environment"]
     assert llama["pids_limit"] == 256
