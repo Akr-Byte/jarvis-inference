@@ -115,6 +115,13 @@ def _prompt_payload(payload: dict[str, Any]) -> dict[str, Any]:
 def _compact_payload(
     payload: dict[str, Any], effective: int, output_budget: int
 ) -> dict[str, Any] | None:
+    result = _compact_payload_with_estimate(payload, effective, output_budget)
+    return result[0] if result is not None else None
+
+
+def _compact_payload_with_estimate(
+    payload: dict[str, Any], effective: int, output_budget: int
+) -> tuple[dict[str, Any], int] | None:
     """Return a suffix-only candidate that fits the heuristic budget, if one exists.
 
     The newest (last) non-system message is ALWAYS preserved; compaction may
@@ -151,7 +158,7 @@ def _compact_payload(
     compacted_tokens = estimate_prompt_tokens(_prompt_payload(compacted) or compacted_messages)
     if compacted_tokens + output_budget > effective:
         return None
-    return compacted
+    return compacted, compacted_tokens
 
 
 def _with_output_budget(payload: dict[str, Any], output_budget: int) -> dict[str, Any]:
@@ -191,11 +198,9 @@ def _check_context_window(
         return _with_output_budget(payload, output_budget)
 
     if allow_compaction:
-        compacted = _compact_payload(payload, effective, output_budget)
-        if compacted is not None:
-            compacted_tokens = estimate_prompt_tokens(
-                _prompt_payload(compacted) or compacted.get("messages", [])
-            )
+        compacted_result = _compact_payload_with_estimate(payload, effective, output_budget)
+        if compacted_result is not None:
+            compacted, compacted_tokens = compacted_result
             CONTEXT_USAGE.labels(model=model_label).observe(
                 (compacted_tokens + output_budget) / effective
             )
@@ -259,7 +264,8 @@ async def _admit_context_window(
     tokenizer = getattr(backend, "count_chat_tokens", None)
     actual = await tokenizer(model, payload) if tokenizer else None
     if tokenizer and actual is not None and actual + output_budget > effective:
-        candidate = _compact_payload(payload, effective, output_budget)
+        _candidate_result = _compact_payload_with_estimate(payload, effective, output_budget)
+        candidate = _candidate_result[0] if _candidate_result is not None else None
         if candidate is not None:
             verified = await tokenizer(model, candidate)
             if verified is not None and verified + output_budget <= effective:

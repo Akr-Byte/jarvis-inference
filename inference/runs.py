@@ -61,14 +61,23 @@ def _shared_run_store():
 
 
 def list_runs(
-    *, limit: int = 100, model: str | None = None, tenant: str | None = None
+    *,
+    limit: int = 100,
+    model: str | None = None,
+    tenant: str | None = None,
+    offset: int = 0,
 ) -> list[dict[str, Any]]:
     with _lock:
         rows = list(_runs)
     store = _shared_run_store()
     if store is not None:
         try:
-            shared_rows = store.list_runs(limit=MAX_RUNS, model=model, tenant=tenant)
+            # Fetch one window past the requested page so the in-memory
+            # merge/dedupe below can still fill it; SQL filtering keeps
+            # this bounded by newest rows instead of the whole table.
+            shared_rows = store.list_runs(
+                limit=MAX_RUNS + offset + limit, model=model, tenant=tenant
+            )
             rows = shared_rows + rows
         except Exception:
             pass
@@ -87,7 +96,24 @@ def list_runs(
         rows = [r for r in rows if r.get("model") == model]
     if tenant:
         rows = [r for r in rows if r.get("tenant") == tenant]
-    return rows[: max(1, min(limit, MAX_RUNS))]
+    return rows[max(0, offset) : max(0, offset) + max(1, min(limit, MAX_RUNS))]
+
+
+def count_runs(*, model: str | None = None, tenant: str | None = None) -> int:
+    """Total runs matching filters (shared-store count when available)."""
+    store = _shared_run_store()
+    if store is not None:
+        try:
+            return int(store.count_runs(model=model, tenant=tenant))
+        except Exception:
+            pass
+    with _lock:
+        rows = list(_runs)
+    if model:
+        rows = [r for r in rows if r.get("model") == model]
+    if tenant:
+        rows = [r for r in rows if r.get("tenant") == tenant]
+    return len(rows)
 
 
 def get_run(run_id: str) -> dict[str, Any] | None:

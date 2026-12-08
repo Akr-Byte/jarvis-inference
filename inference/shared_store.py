@@ -57,6 +57,8 @@ class SharedStore:
             self._conn.execute("PRAGMA journal_mode=WAL;")
             self._conn.executescript(_SCHEMA)
             self._conn.commit()
+        self._appends_since_prune = 0
+        self._ensure_run_indexes()
 
     def kv_set(self, key: str, value: Any) -> None:
         with _lock:
@@ -142,6 +144,28 @@ class SharedStore:
             self._conn.commit()
         return True, 0.0, count + 1
 
+    def _ensure_run_indexes(self) -> None:
+        """Expression indexes for tenant/model run filtering (best effort).
+
+        Requires SQLite JSON1 (bundled in supported CPython builds); on
+        builds without it, list_runs falls back to Python-side filtering.
+        """
+        with _lock:
+            assert self._conn
+            try:
+                self._conn.execute(
+                    "CREATE TABLE IF NOT EXISTS runs (id INTEGER PRIMARY KEY AUTOINCREMENT, data TEXT NOT NULL, created_at TEXT)"
+                )
+                self._conn.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_runs_tenant ON runs (json_extract(data, '$.tenant'))"
+                )
+                self._conn.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_runs_model ON runs (json_extract(data, '$.model'))"
+                )
+                self._conn.commit()
+            except sqlite3.Error:
+                pass
+
     def append_run(self, item: dict[str, Any]) -> None:
         with _lock:
             assert self._conn
@@ -153,9 +177,44 @@ class SharedStore:
                 (json.dumps(item, ensure_ascii=False), item.get("created_at") or _now_str()),
             )
             self._conn.commit()
+            self._appends_since_prune += 1
+            if self._appends_since_prune >= 1000:
+                self._appends_since_prune = 0
+                self._prune_runs_locked()
+
+    def _prune_runs_locked(self) -> None:
+        """Bound table growth: keep the newest 50k runs. Caller holds _lock."""
+        assert self._conn
+        try:
+            excess = self._conn.execute("SELECT COUNT(*) FROM runs").fetchone()[0] - 50_000
+            if excess > 0:
+                self._conn.execute(
+                    "DELETE FROM runs WHERE id IN (SELECT id FROM runs ORDER BY id ASC LIMIT ?)",
+                    (excess,),
+                )
+                self._conn.commit()
+        except sqlite3.Error:
+            pass
+
+    def _run_where(self, model: str | None, tenant: str | None) -> tuple[str, list[Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if tenant:
+            clauses.append("json_extract(data, '$.tenant') = ?")
+            params.append(tenant)
+        if model:
+            clauses.append("json_extract(data, '$.model') = ?")
+            params.append(model)
+        where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+        return where, params
 
     def list_runs(
-        self, *, limit: int = 100, model: str | None = None, tenant: str | None = None
+        self,
+        *,
+        limit: int = 100,
+        model: str | None = None,
+        tenant: str | None = None,
+        offset: int = 0,
     ) -> list[dict[str, Any]]:
         with _lock:
             assert self._conn
@@ -163,9 +222,36 @@ class SharedStore:
                 self._conn.execute(
                     "CREATE TABLE IF NOT EXISTS runs (id INTEGER PRIMARY KEY AUTOINCREMENT, data TEXT NOT NULL, created_at TEXT)"
                 )
-                rows = self._conn.execute("SELECT data FROM runs ORDER BY id DESC").fetchall()
+                where, params = self._run_where(model, tenant)
+                rows = self._conn.execute(
+                    f"SELECT data FROM runs{where} ORDER BY id DESC LIMIT ? OFFSET ?",
+                    (*params, max(1, limit), max(0, offset)),
+                ).fetchall()
             except sqlite3.Error:
-                return []
+                # No JSON1 (or other SQL issue): fall back to a bounded scan
+                # with Python-side filtering over the newest rows.
+                try:
+                    rows = self._conn.execute(
+                        "SELECT data FROM runs ORDER BY id DESC LIMIT ?",
+                        (max(1, limit + offset) * 10,),
+                    ).fetchall()
+                except sqlite3.Error:
+                    return []
+                return self._filter_run_rows(
+                    rows, model=model, tenant=tenant, limit=limit, offset=offset
+                )
+        out = []
+        for (data,) in rows:
+            try:
+                out.append(json.loads(data))
+            except ValueError:
+                continue
+        return out
+
+    @staticmethod
+    def _filter_run_rows(
+        rows: Any, *, model: str | None, tenant: str | None, limit: int, offset: int
+    ) -> list[dict[str, Any]]:
         out = []
         for (data,) in rows:
             try:
@@ -177,9 +263,24 @@ class SharedStore:
             if tenant and item.get("tenant") != tenant:
                 continue
             out.append(item)
-            if len(out) >= max(1, limit):
-                break
-        return out
+        return out[offset : offset + max(1, limit)]
+
+    def count_runs(self, *, model: str | None = None, tenant: str | None = None) -> int:
+        with _lock:
+            assert self._conn
+            try:
+                where, params = self._run_where(model, tenant)
+                row = self._conn.execute(f"SELECT COUNT(*) FROM runs{where}", params).fetchone()
+                return int(row[0]) if row else 0
+            except sqlite3.Error:
+                rows = self._filter_run_rows(
+                    self._conn.execute("SELECT data FROM runs").fetchall(),
+                    model=model,
+                    tenant=tenant,
+                    limit=1 << 62,
+                    offset=0,
+                )
+                return len(rows)
 
     def close(self) -> None:
         with _lock:
