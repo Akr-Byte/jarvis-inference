@@ -632,7 +632,7 @@ class Scheduler:
                 ),
                 timeout=settings.chat_timeout_seconds
                 if settings.chat_timeout_seconds < 30
-                else 30.0,
+                else min(settings.chat_timeout_seconds, 300.0),
             )
         except TimeoutError as exc:
             error = InferenceError("MODEL_TIMEOUT", "model preparation timed out", True, 504)
