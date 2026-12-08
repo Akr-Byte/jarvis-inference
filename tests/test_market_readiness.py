@@ -257,3 +257,25 @@ def test_per_tenant_request_quota(monkeypatch) -> None:
     body = {"model": "qwen3.5-9b", "messages": [{"role": "user", "content": "hi"}]}
     assert client.post("/v1/chat/completions", headers=h, json=body).status_code == 200
     assert client.post("/v1/chat/completions", headers=h, json=body).status_code == 429
+
+
+def test_compact_payload_pins_first_user_message() -> None:
+    """Long sessions: the ORIGINAL first ask survives compaction alongside
+    the newest turn (suffix-only compaction used to drop it silently)."""
+    payload = {
+        "messages": [
+            {"role": "system", "content": "sys"},
+            {"role": "user", "content": "ORIGINAL ASK please do X"},
+            {"role": "user", "content": "Y" * 20000},
+            {"role": "user", "content": "newest question"},
+        ]
+    }
+    out = _compact_payload(payload, effective=512, output_budget=16)
+    assert out is not None
+    texts = [m["content"] for m in out["messages"]]
+    assert texts[0] == "sys"
+    assert "ORIGINAL ASK please do X" in texts
+    assert "newest question" in texts
+    assert not any(t.startswith("YYY") for t in texts)
+    # Original ask stays ahead of the newest turn (chronological order).
+    assert texts.index("ORIGINAL ASK please do X") < texts.index("newest question")

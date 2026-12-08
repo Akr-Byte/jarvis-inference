@@ -226,3 +226,24 @@ def test_load_document_is_cached_until_file_changes(tmp_path: Path) -> None:
 def test_load_document_reports_unreadable_file(tmp_path: Path) -> None:
     with pytest.raises(ProviderConfigError, match="unable to read"):
         load_provider_document(tmp_path / "missing.yaml")
+
+
+def test_parse_sampling_defaults_and_validation() -> None:
+    doc = _document()
+    doc["models"]["qwen3:1.7b"]["sampling"] = {
+        "temperature": 0.6,
+        "top_p": 0.95,
+        "repeat_penalty": 1.05,
+    }
+    parsed = parse_provider_document(doc)
+    assert parsed.models["qwen3:1.7b"].sampling == (
+        ("temperature", 0.6),
+        ("top_p", 0.95),
+        ("repeat_penalty", 1.05),
+    )
+
+    for bad in ({"bogus_key": 1}, {"temperature": "hot"}, {"temperature": 3.0}):
+        doc = _document()
+        doc["models"]["qwen3:1.7b"]["sampling"] = bad
+        with pytest.raises(ProviderConfigError):
+            parse_provider_document(doc)
