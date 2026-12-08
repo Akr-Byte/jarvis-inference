@@ -64,7 +64,8 @@ inference engine:
 - `POST /v1/models/{id}/load` and `/unload` — authenticated idle-only managed model lifecycle.
 - `GET /health` and `GET /ready` — liveness and readiness probes.
 - `GET /metrics` — Prometheus metrics.
-- `GET /` (also `/ui`) — live dashboard: running tasks with age, ~tokens and ~tok/s, queue/slot usage, recorded token totals and recent runs (paste the API key once; it stays in the browser).
+- `GET /` (also `/ui`) — live dashboard: running tasks with age, source client, ~tokens and ~tok/s, queue/slot usage, recorded token totals and recent runs (paste the API key once; it stays in the browser).
+- Run records carry a `source` attribution classified from the client User-Agent product token (`newsroom`, `ai-stack`, `forge`, `jarvis-cli`, `opencode`, …); `/stats` reports weighted decode/prefill tok/s plus `by_source`/`by_kind` breakdowns (embeddings excluded from generation rates).
 - Optional MoE quality route (`nemotron-30b-a3b`, compose profile `moe`, off by default) and per-route `sampling` defaults in `config/providers.yaml` (applied only when the client omits a key). `scripts/golden_bench.py` runs the golden case set (chat/JSON/tool/needle/Bengali) with TTFT + tok/s per case for A/B decisions.
 
 Design goals for the current CPU-only single-user deployment:
@@ -183,6 +184,8 @@ directory read-only at `/models`; the shipped `.env` pins
 | `INFERENCE_PORT` | `8080` | Gateway bind port. |
 | `INFERENCE_BIND_ADDRESS` | `127.0.0.1` | Host-side bind address; set to `0.0.0.0` for remote access. |
 | `INFERENCE_API_KEY` | *(empty)* | Bearer token required by authenticated endpoints; required when remotely reachable. |
+| `SD_SERVER_API_KEY` | *(empty)* | Shared secret for the optional sd-server illustration engine; must match the Newsroom deployment's `SD_SERVER_API_KEY`. |
+| `SD_SERVER_PORT` | `8095` | Host port published for sd-server (compose `${SD_SERVER_PORT:-8095}`). |
 | `INFERENCE_ALLOW_INSECURE_NO_AUTH` | `false` | Fail-closed development escape hatch; production startup requires the key. |
 | `MAX_CONCURRENT_REQUESTS` | `1` | Active inference slots. |
 | `MAX_QUEUE_SIZE` | `8` | Waiting requests; the active generation is tracked separately. |
@@ -500,6 +503,20 @@ This starts `jarvis-embed-server` on loopback port 8082 (2K context, `mean` pool
 the gateway to provider routing: chat still goes to `qwen3.5-9b`, embeddings go to
 `nomic-embed-text`. The embedding provider is optional, so a temporary outage degrades `/ready`
 without taking chat down. Unset `INFERENCE_PROVIDERS_CONFIG` to return to the shared-model default.
+
+## Optional illustration engine (sd-server)
+
+`docker-compose.yml` also defines `sd-server`: a CPU-capped
+[stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) server
+(SDXL-Turbo Q4_0 GGUF, 512×512, 4 steps) for on-demand editorial illustrations.
+Place the GGUF at `~/models/stable-diffusion/sdxl_turbo-q4_0.gguf`, set the
+same `SD_SERVER_API_KEY` in this deployment's `.env` and in the consuming
+service's environment (the entrypoint passes `--api-key`; unauthenticated
+calls get 401), then `docker compose up -d sd-server`. It publishes on
+`${SD_SERVER_PORT:-8095}` (8084 is commonly SearXNG) hard-capped at 6 CPUs so
+LLM inference always wins contention on shared hosts; benchmarked at
+~44s/image under load at 6 threads. Consumers reach it cross-VM via a
+configurable URL (Newsroom: `SD_SERVER_URL`, mirroring `INFERENCE_BASE_URL`).
 
 ## Queueing and CPU-only operation
 
