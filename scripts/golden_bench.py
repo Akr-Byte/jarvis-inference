@@ -34,7 +34,9 @@ OUTPUT_JSON = os.getenv("OUTPUT_JSON", "")
 
 def _post_stream(payload: dict[str, Any]) -> tuple[float, float, str, dict[str, Any]]:
     """Stream a chat completion; return (ttft_s, total_s, text, usage)."""
-    body = json.dumps({**payload, "stream": True}).encode()
+    body = json.dumps(
+        {**payload, "stream": True, "stream_options": {"include_usage": True}}
+    ).encode()
     req = urllib.request.Request(
         f"{BASE_URL}/chat/completions",
         data=body,
@@ -48,7 +50,7 @@ def _post_stream(payload: dict[str, Any]) -> tuple[float, float, str, dict[str, 
     ttft: float | None = None
     text_parts: list[str] = []
     usage: dict[str, Any] = {}
-    tool_calls: list[Any] = []
+    tool_slots: dict[int, dict[str, str]] = {}
     with urllib.request.urlopen(req, timeout=1800) as resp:  # noqa: S310 (own gateway)
         for raw in resp:
             line = raw.decode("utf-8", "replace").strip()
@@ -69,12 +71,26 @@ def _post_stream(payload: dict[str, Any]) -> tuple[float, float, str, dict[str, 
                 delta = choice.get("delta") or {}
                 if delta.get("content"):
                     text_parts.append(str(delta["content"]))
-                if delta.get("tool_calls"):
-                    tool_calls.append(delta["tool_calls"])
+                for tc in delta.get("tool_calls") or []:
+                    slot = tool_slots.setdefault(
+                        int(tc.get("index") or 0), {"name": "", "arguments": ""}
+                    )
+                    fn = tc.get("function") or {}
+                    if fn.get("name"):
+                        slot["name"] += str(fn["name"])
+                    if fn.get("arguments"):
+                        slot["arguments"] += str(fn["arguments"])
     total = time.monotonic() - started
     text = "".join(text_parts)
-    if tool_calls:
-        text += json.dumps({"tool_calls": tool_calls})
+    if tool_slots:
+        text += json.dumps(
+            {
+                "tool_calls": [
+                    {"name": s["name"], "arguments": s["arguments"]}
+                    for _, s in sorted(tool_slots.items())
+                ]
+            }
+        )
     return (ttft or total), total, text, usage
 
 
@@ -180,8 +196,10 @@ def _cases() -> list[dict[str, Any]]:
 
 
 def main() -> int:
+    only = {name.strip() for name in os.getenv("GOLDEN_ONLY", "").split(",") if name.strip()}
+    cases = [c for c in _cases() if not only or c["name"] in only]
     results: list[dict[str, Any]] = []
-    for case in _cases():
+    for case in cases:
         try:
             ttft, total, text, usage = _post_stream(case["payload"])
             passed = bool(case["check"](text))
