@@ -249,6 +249,7 @@ services:
       SD_SERVER_URL: http://sd-server:8080
       SD_SERVER_API_KEY: ${SD_SERVER_API_KEY:-}
       SD_TIMEOUT_SECONDS: ${SD_TIMEOUT_SECONDS:-600}
+      SD_CORS_ORIGIN: ${SD_CORS_ORIGIN:-http://host.docker.internal:8095}
       LLAMACPP_HOST: llama-server
       LLAMACPP_PORT: "8080"
     healthcheck:
