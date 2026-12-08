@@ -968,7 +968,7 @@ def test_stats_weighted_decode_and_source_breakdown(monkeypatch) -> None:
             "tokens_per_second": None,
         },
     ]
-    monkeypatch.setattr(runs_mod, "list_runs", lambda limit=1000: rows)
+    monkeypatch.setattr(runs_mod, "list_runs", lambda limit=1000, tenant=None: rows)
     out = runs_mod.stats()
     # Weighted: (100+2) / (10+100) — NOT the mean of ratios (10+0.02)/2=5.01.
     assert out["decode_tokens_per_second"] == round(102 / 110, 3)

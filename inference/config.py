@@ -25,6 +25,29 @@ def _optional_float(name: str, default: float = 0.0) -> float:
         return default
 
 
+def _env_int(name: str, default: int) -> int:
+    value = os.getenv(name, "").strip()
+    if not value:
+        return default
+    try:
+        return int(value)
+    except ValueError:
+        try:
+            return int(float(value))
+        except ValueError:
+            return default
+
+
+def _env_float(name: str, default: float) -> float:
+    value = os.getenv(name, "").strip()
+    if not value:
+        return default
+    try:
+        return float(value)
+    except ValueError:
+        return default
+
+
 def _physical_cores() -> int:
     """Best-effort physical core count; CPU-heavy defaults should not use SMT siblings."""
     try:
@@ -172,9 +195,15 @@ class Settings:
             else os.getenv("INFERENCE_API_KEY", "").strip()
         )
     )
-    rate_limit_requests: int = RATE_LIMIT_REQUESTS
-    rate_limit_window_seconds: float = RATE_LIMIT_WINDOW_SECONDS
-    cors_allow_origins_raw: str = CORS_ALLOW_ORIGINS_RAW
+    rate_limit_requests: int = field(
+        default_factory=lambda: _env_int("RATE_LIMIT_REQUESTS", RATE_LIMIT_REQUESTS)
+    )
+    rate_limit_window_seconds: float = field(
+        default_factory=lambda: _env_float("RATE_LIMIT_WINDOW_SECONDS", RATE_LIMIT_WINDOW_SECONDS)
+    )
+    cors_allow_origins_raw: str = field(
+        default_factory=lambda: os.getenv("CORS_ALLOW_ORIGINS_RAW", CORS_ALLOW_ORIGINS_RAW).strip()
+    )
     tenant_request_quotas_raw: str = TENANT_REQUEST_QUOTAS_RAW
     tenant_token_quotas_raw: str = TENANT_TOKEN_QUOTAS_RAW
     # Quota period / reset semantic. 0.0 = lifetime quota (backward compatible).
@@ -200,23 +229,57 @@ class Settings:
             in {"1", "true", "yes"}
         )
     )
-    max_concurrent_requests: int = MAX_CONCURRENT_REQUESTS
-    max_queue_size: int = MAX_QUEUE_SIZE
-    max_request_body_mib: float = MAX_REQUEST_BODY_MIB
-    max_loaded_models: int = MAX_LOADED_MODELS
-    memory_budget_gb: float = MEMORY_BUDGET_GB
-    memory_headroom_gb: float = MEMORY_HEADROOM_GB
+    max_concurrent_requests: int = field(
+        default_factory=lambda: _env_int("MAX_CONCURRENT_REQUESTS", MAX_CONCURRENT_REQUESTS)
+    )
+    max_queue_size: int = field(default_factory=lambda: _env_int("MAX_QUEUE_SIZE", MAX_QUEUE_SIZE))
+    max_request_body_mib: float = field(
+        default_factory=lambda: _env_float("MAX_REQUEST_BODY_MIB", MAX_REQUEST_BODY_MIB)
+    )
+    max_loaded_models: int = field(
+        default_factory=lambda: _env_int("MAX_LOADED_MODELS", MAX_LOADED_MODELS)
+    )
+    memory_budget_gb: float = field(
+        default_factory=lambda: _env_float("MEMORY_BUDGET_GB", MEMORY_BUDGET_GB)
+    )
+    memory_headroom_gb: float = field(
+        default_factory=lambda: _env_float("MEMORY_HEADROOM_GB", MEMORY_HEADROOM_GB)
+    )
     model_memory_estimate_gb: float = MODEL_MEMORY_ESTIMATE_GB
-    backend_http_timeout_seconds: float = BACKEND_HTTP_TIMEOUT_SECONDS
-    chat_timeout_seconds: float = CHAT_TIMEOUT_SECONDS
-    stream_timeout_seconds: float = STREAM_TIMEOUT_SECONDS
-    embedding_timeout_seconds: float = EMBEDDING_TIMEOUT_SECONDS
-    queue_timeout_seconds: float = QUEUE_TIMEOUT_SECONDS
-    shutdown_timeout_seconds: float = SHUTDOWN_TIMEOUT_SECONDS
-    model_refresh_seconds: float = MODEL_REFRESH_SECONDS
-    circuit_failure_threshold: int = CIRCUIT_FAILURE_THRESHOLD
-    circuit_recovery_seconds: float = CIRCUIT_RECOVERY_SECONDS
-    circuit_trial_timeout_seconds: float = CIRCUIT_TRIAL_TIMEOUT_SECONDS
+    backend_http_timeout_seconds: float = field(
+        default_factory=lambda: _env_float(
+            "BACKEND_HTTP_TIMEOUT_SECONDS", BACKEND_HTTP_TIMEOUT_SECONDS
+        )
+    )
+    chat_timeout_seconds: float = field(
+        default_factory=lambda: _env_float("CHAT_TIMEOUT_SECONDS", CHAT_TIMEOUT_SECONDS)
+    )
+    stream_timeout_seconds: float = field(
+        default_factory=lambda: _env_float("STREAM_TIMEOUT_SECONDS", STREAM_TIMEOUT_SECONDS)
+    )
+    embedding_timeout_seconds: float = field(
+        default_factory=lambda: _env_float("EMBEDDING_TIMEOUT_SECONDS", EMBEDDING_TIMEOUT_SECONDS)
+    )
+    queue_timeout_seconds: float = field(
+        default_factory=lambda: _env_float("QUEUE_TIMEOUT_SECONDS", QUEUE_TIMEOUT_SECONDS)
+    )
+    shutdown_timeout_seconds: float = field(
+        default_factory=lambda: _env_float("SHUTDOWN_TIMEOUT_SECONDS", SHUTDOWN_TIMEOUT_SECONDS)
+    )
+    model_refresh_seconds: float = field(
+        default_factory=lambda: _env_float("MODEL_REFRESH_SECONDS", MODEL_REFRESH_SECONDS)
+    )
+    circuit_failure_threshold: int = field(
+        default_factory=lambda: _env_int("CIRCUIT_FAILURE_THRESHOLD", CIRCUIT_FAILURE_THRESHOLD)
+    )
+    circuit_recovery_seconds: float = field(
+        default_factory=lambda: _env_float("CIRCUIT_RECOVERY_SECONDS", CIRCUIT_RECOVERY_SECONDS)
+    )
+    circuit_trial_timeout_seconds: float = field(
+        default_factory=lambda: _env_float(
+            "CIRCUIT_TRIAL_TIMEOUT_SECONDS", CIRCUIT_TRIAL_TIMEOUT_SECONDS
+        )
+    )
     default_model: str = DEFAULT_MODEL
     embedding_model: str = EMBEDDING_MODEL
     ollama_url: str = OLLAMA_URL
@@ -268,9 +331,15 @@ class Settings:
     llamacpp_startup_timeout_seconds: float = LLAMACPP_STARTUP_TIMEOUT_SECONDS
     ollama_keep_alive: str = OLLAMA_KEEP_ALIVE
     ollama_think_default: bool = OLLAMA_DEFAULT_THINK
-    max_context_length: int = MAX_CONTEXT_LENGTH
-    max_output_tokens: int = MAX_OUTPUT_TOKENS
-    max_embedding_batch_size: int = MAX_EMBEDDING_BATCH_SIZE
+    max_context_length: int = field(
+        default_factory=lambda: _env_int("MAX_CONTEXT_LENGTH", MAX_CONTEXT_LENGTH)
+    )
+    max_output_tokens: int = field(
+        default_factory=lambda: _env_int("MAX_OUTPUT_TOKENS", MAX_OUTPUT_TOKENS)
+    )
+    max_embedding_batch_size: int = field(
+        default_factory=lambda: _env_int("MAX_EMBEDDING_BATCH_SIZE", MAX_EMBEDDING_BATCH_SIZE)
+    )
 
     @property
     def request_timeout_seconds(self) -> float:

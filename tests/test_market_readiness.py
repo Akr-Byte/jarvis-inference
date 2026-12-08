@@ -107,11 +107,15 @@ async def test_duplicate_request_id_does_not_leak() -> None:
         provider = "x"
         semaphore = None
 
-    await s._acquire_slot("m", 0.0, "dup", R())
-    await s._acquire_slot("m", 0.0, "dup", R())
+    k1 = await s._acquire_slot("m", 0.0, "dup", R())
+    k2 = await s._acquire_slot("m", 0.0, "dup", R())
+    assert (k1, k2) == ("dup", "dup#1")
     assert s._semaphore._value == 2
-    s._release_slot("dup", "m")
-    s._release_slot("dup", "m")
+    # Out-of-order release frees ITS OWN slot (not the first matching id).
+    s._release_slot(k2, "m")
+    assert s._semaphore._value == 3
+    assert "dup" in s._active and "dup#1" not in s._active
+    s._release_slot(k1, "m")
     assert s._semaphore._value == 4
     assert s._provider_active == {}
     assert list(s._active) == []

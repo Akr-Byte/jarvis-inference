@@ -195,7 +195,7 @@ directory read-only at `/models`; the shipped `.env` pins
 | `BACKEND_HTTP_TIMEOUT_SECONDS` | `600` | Backend (Ollama/llama.cpp) request timeout. |
 | `QUEUE_TIMEOUT_SECONDS` | `90` | Waiting time before an unslotted request is rejected. |
 | `EMBEDDING_TIMEOUT_SECONDS` | `30` | Embedding request timeout. |
-| `CHAT_TIMEOUT_SECONDS` | `300` | Non-streaming chat timeout. |
+| `CHAT_TIMEOUT_SECONDS` | `1800` | Non-streaming chat timeout (env-honored; code default 1800). |
 | `STREAM_TIMEOUT_SECONDS` | `300` | Maximum wait for the next upstream streaming chunk (idle timeout); total generation may run longer while chunks continue arriving. |
 | `SHUTDOWN_TIMEOUT_SECONDS` | `30` | Graceful-shutdown bound for the scheduler. |
 | `MODEL_REFRESH_SECONDS` | `15` | Model-state refresh cadence. |

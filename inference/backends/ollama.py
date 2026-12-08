@@ -77,6 +77,7 @@ class OllamaBackend:
         return [
             self._canonical_model_name(str(item["name"]))
             for item in response.json().get("models", [])
+            if isinstance(item, dict) and item.get("name")
         ]
 
     async def loaded_models(self) -> list[str]:
@@ -85,6 +86,7 @@ class OllamaBackend:
         return [
             self._canonical_model_name(str(item["name"]))
             for item in response.json().get("models", [])
+            if isinstance(item, dict) and item.get("name")
         ]
 
     async def embeddings(self, model: str, inputs: list[str]) -> list[list[float]]:
@@ -113,6 +115,7 @@ class OllamaBackend:
                 "EMBEDDING_TIMEOUT", "Embedding request timed out", True, 504
             ) from exc
         except httpx.HTTPStatusError as exc:
+            await exc.response.aread()
             retryable = exc.response.status_code >= 500
             raise InferenceError(
                 "BACKEND_ERROR",
@@ -135,6 +138,7 @@ class OllamaBackend:
         except httpx.TimeoutException as exc:
             raise InferenceError("MODEL_TIMEOUT", "Inference request timed out", True, 504) from exc
         except httpx.HTTPStatusError as exc:
+            await exc.response.aread()
             retryable = exc.response.status_code >= 500
             raise InferenceError(
                 "BACKEND_ERROR",
@@ -160,6 +164,7 @@ class OllamaBackend:
         except httpx.TimeoutException as exc:
             raise InferenceError("MODEL_TIMEOUT", "Inference request timed out", True, 504) from exc
         except httpx.HTTPStatusError as exc:
+            await exc.response.aread()
             retryable = exc.response.status_code >= 500
             raise InferenceError(
                 "BACKEND_ERROR",

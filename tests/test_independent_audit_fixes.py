@@ -107,24 +107,26 @@ def test_shared_store_check_and_hit_accurate_retry_and_rejected_not_recorded(tmp
     assert store.check_and_hit(key, 161.0, 60.0, 1)[0]
 
 
-def test_token_quota_retry_after_finds_earliest_sufficient_expiry(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    import inference.api as api
-    import inference.api.quota as quota
+def test_token_quota_retry_after_finds_earliest_sufficient_expiry() -> None:
+    import uuid
 
-    runs = [
-        {"tenant": "acme", "total_tokens": 50, "created_at": 100.0},
-        {"tenant": "acme", "total_tokens": 50, "created_at": 110.0},
-        {"tenant": "acme", "total_tokens": 0, "created_at": 105.0},
-    ]
-    monkeypatch.setattr(
-        quota, "list_runs", lambda **_kwargs: runs
-    )  # quota code resolves list_runs in its own module
-    retry_after = api._token_quota_retry_after("acme", 50, 60.0, _now=120.0)
+    import inference.api as api
+    from inference.runs import record_run
+
+    tenant = f"acme-retry-{uuid.uuid4().hex[:8]}"
+    for created, tokens in ((100.0, 50), (110.0, 50), (105.0, 0)):
+        record_run(
+            {
+                "tenant": tenant,
+                "total_tokens": tokens,
+                "created_at": created,
+                "model": "quota-test-model",
+            }
+        )
+    retry_after = api._token_quota_retry_after(tenant, 50, 60.0, _now=120.0)
     assert retry_after == 50  # need 51 tokens to expire; second run at 110 expires then
     assert (
-        sum(tokens for _created, tokens in api._tenant_token_usage("acme", 60.0, _now=120.0)) == 100
+        sum(tokens for _created, tokens in api._tenant_token_usage(tenant, 60.0, _now=120.0)) == 100
     )
 
 

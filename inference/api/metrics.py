@@ -45,15 +45,21 @@ async def runs(
 
 
 @router.get("/runs/{run_id}")
-async def run_detail(run_id: str, authorization: str | None = Header(default=None)) -> object:
-    _auth(_bearer(authorization))
+async def run_detail(
+    run_id: str, request: Request, authorization: str | None = Header(default=None)
+) -> object:
+    tenant = _auth(_bearer(authorization), request)
     run = get_run(run_id)
     if not run:
+        raise HTTPException(status_code=404, detail="Run not found")
+    if tenant and _safe_attribution(run.get("tenant")) != tenant:
+        # Tenant keys may only ever see their own runs (404, not 403: the
+        # run's existence is not theirs to learn).
         raise HTTPException(status_code=404, detail="Run not found")
     return run
 
 
 @router.get("/stats")
-async def stats(authorization: str | None = Header(default=None)) -> object:
-    _auth(_bearer(authorization))
-    return run_stats()
+async def stats(request: Request, authorization: str | None = Header(default=None)) -> object:
+    tenant = _auth(_bearer(authorization), request)
+    return run_stats(tenant=tenant)

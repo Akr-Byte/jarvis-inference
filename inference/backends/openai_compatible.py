@@ -122,6 +122,7 @@ class OpenAICompatibleBackend:
                 safe_to_retry=True,
             ) from exc
         except httpx.HTTPStatusError as exc:
+            await exc.response.aread()
             retryable = exc.response.status_code >= 500
             raise InferenceError(
                 "BACKEND_ERROR",
@@ -177,6 +178,7 @@ class OpenAICompatibleBackend:
                 safe_to_retry=True,
             ) from exc
         except httpx.HTTPStatusError as exc:
+            await exc.response.aread()
             retryable = exc.response.status_code >= 500
             raise InferenceError(
                 "BACKEND_ERROR",
@@ -227,6 +229,7 @@ class OpenAICompatibleBackend:
                 safe_to_retry=True,
             ) from exc
         except httpx.HTTPStatusError as exc:
+            await exc.response.aread()
             retryable = exc.response.status_code >= 500
             raise InferenceError(
                 "BACKEND_ERROR",

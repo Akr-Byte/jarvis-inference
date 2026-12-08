@@ -648,8 +648,17 @@ async def _stream(
                     # gateway can meter tokens. Clients that did not set
                     # stream_options.include_usage must not receive the
                     # usage-only chunk (OpenAI contract).
-                    if isinstance(event, dict) and event.get("usage") and not event.get("choices"):
-                        continue
+                    if isinstance(event, dict) and event.get("usage"):
+                        _choices = event.get("choices") or []
+                        _empty_usage_chunk = all(
+                            isinstance(c, dict)
+                            and not (c.get("delta") or {}).get("content")
+                            and not (c.get("delta") or {}).get("tool_calls")
+                            and c.get("finish_reason") is None
+                            for c in _choices
+                        )
+                        if _empty_usage_chunk:
+                            continue
                 if has_finish and not _flushed_before_finish:
                     # Emit any buffered filter tail BEFORE finish_reason so
                     # content is never ordered after the terminal chunk.

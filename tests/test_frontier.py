@@ -186,3 +186,13 @@ def test_supports_thinking_qwen35() -> None:
     assert supports_thinking("qwen3.5-9b")
     assert supports_thinking("qwen3-30b-a3b-q6")
     assert supports_thinking("qwen3:8b")
+
+
+def test_validate_json_schema_budget_caps_exponential_oneof() -> None:
+    from inference.frontier import validate_json_schema
+
+    bomb: dict = {"type": "string"}
+    for _ in range(14):
+        bomb = {"oneOf": [bomb, bomb]}
+    errors = validate_json_schema(bomb, 123)
+    assert errors  # terminates with problems instead of hanging

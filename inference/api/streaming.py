@@ -208,7 +208,7 @@ def _frontier_output_problems(body: dict[str, object], result: dict[str, object]
                 content = _unfence_json(_strip_think_blocks(content))
             try:
                 problems += frontier.validate_structured_output(body, content)  # type: ignore[arg-type]
-            except (ValueError, TypeError, InferenceError) as exc:
+            except (ValueError, TypeError, InferenceError, RecursionError) as exc:
                 problems.append(f"structured output invalid: {exc}")
         tool_choice = body.get("tool_choice")
         forced_function = (
@@ -220,7 +220,7 @@ def _frontier_output_problems(body: dict[str, object], result: dict[str, object]
         if message.get("tool_calls") or tool_choice == "required" or forced_function:
             try:
                 problems += frontier.validate_tool_calls(message, body.get("tools"))
-            except (ValueError, TypeError, InferenceError) as exc:
+            except (ValueError, TypeError, InferenceError, RecursionError) as exc:
                 problems.append(f"tool calls invalid: {exc}")
         if frontier.tool_choice_required_unmet(body, message):  # type: ignore[arg-type]
             problems.append("tool_choice requires a tool call but none was emitted")
