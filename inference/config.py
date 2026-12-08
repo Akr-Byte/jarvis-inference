@@ -226,6 +226,16 @@ class Settings:
     sd_timeout_seconds: float = field(
         default_factory=lambda: _env_float("SD_TIMEOUT_SECONDS", 600.0)
     )
+    # Origin presented on gateway->sd-server calls: sd.cpp rejects requests
+    # whose Host/Origin isn't in its --cors-origins allowlist (403), and the
+    # service-name Host (sd-server:8080) is not on it. Defaults to the same
+    # origin the entrypoint allowlists for cross-container workers.
+    sd_cors_origin: str = field(
+        default_factory=lambda: (
+            os.getenv("SD_CORS_ORIGIN", "http://host.docker.internal:8095").strip()
+            or "http://host.docker.internal:8095"
+        )
+    )
     admin_api_key: str = field(
         default_factory=lambda: os.getenv("INFERENCE_ADMIN_API_KEY", "").strip()
     )

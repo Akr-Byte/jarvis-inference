@@ -28,9 +28,10 @@ from inference.runs import record_run
 
 
 def _sd_headers() -> dict[str, str]:
+    headers = {"Origin": settings.sd_cors_origin}
     if settings.sd_server_api_key:
-        return {"Authorization": f"Bearer {settings.sd_server_api_key}"}
-    return {}
+        headers["Authorization"] = f"Bearer {settings.sd_server_api_key}"
+    return headers
 
 
 async def _sd_get_json(path: str) -> dict:
