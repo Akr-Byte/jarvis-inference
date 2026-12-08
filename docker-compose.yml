@@ -113,6 +113,36 @@ services:
       retries: 30
       start_period: 300s
 
+  # On-demand newsroom illustration engine (SDXL-Turbo Q4, CPU). Idle cost is
+  # RAM only (~3GB weights); generations are editor-triggered and serialized
+  # by the newsroom image worker. Hard-capped at 6 CPUs so the LLM gateway
+  # always wins contention on this shared personal host.
+  sd-server:
+    build:
+      context: ./modules/stable-diffusion
+      dockerfile: Dockerfile
+    container_name: jarvis-sd-server
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 30s
+    ports:
+      - "${SD_SERVER_PORT:-8095}:8080"
+    volumes:
+      - ~/models:/models:ro
+    cpus: 6
+    mem_limit: 10g
+    pids_limit: 256
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      SD_SERVER_API_KEY: ${SD_SERVER_API_KEY:-}
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f -H \"Authorization: Bearer $${SD_SERVER_API_KEY}\" http://127.0.0.1:8080/sdapi/v1/options || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 180s
+
   jarvis-inference:
     image: jarvis-inference
     build:
