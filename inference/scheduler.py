@@ -6,6 +6,7 @@ import time
 import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 
 from jarvis_core import normalize_usage
@@ -299,6 +300,10 @@ class Scheduler:
         enqueued: float,
         request_id: str,
         route: ResolvedRoute | None = None,
+        *,
+        kind: str = "chat",
+        tenant: str | None = None,
+        actor: str | None = None,
     ) -> None:
         # One deadline governs both waits: previously each wait got a fresh
         # queue_timeout budget, so worst-case queueing was 2x the configured
@@ -359,6 +364,11 @@ class Scheduler:
             "provider_semaphore": provider_semaphore,
             "started_at": time.time(),
             "started_monotonic": time.perf_counter(),
+            "kind": kind,
+            "tenant": tenant,
+            "actor": actor,
+            "streamed_chunks": 0,
+            "streamed_chars": 0,
         }
         ACTIVE_REQUESTS.inc()
         self._provider_active[provider] = self._provider_active.get(provider, 0) + 1
@@ -370,6 +380,20 @@ class Scheduler:
             ACTIVE_REQUEST_AGE.set(max(0.0, time.perf_counter() - oldest))
         else:
             ACTIVE_REQUEST_AGE.set(0)
+
+    def _note_stream_progress(self, request_id: str, content: str = "") -> None:
+        """Credit one streamed chunk to the active entry (dashboard visibility).
+
+        Backends emit roughly one chunk per generated token (llama.cpp SSE
+        tokens, Ollama fragments), so the chunk count is a live *estimate*
+        of completion tokens until the terminal usage event lands. Entries
+        are at most MAX_CONCURRENT_REQUESTS, so the scan is trivial.
+        """
+        for entry in getattr(self, "_active", {}).values():
+            if entry.get("request_id") == request_id:
+                entry["streamed_chunks"] = int(entry.get("streamed_chunks") or 0) + 1
+                entry["streamed_chars"] = int(entry.get("streamed_chars") or 0) + len(content)
+                return
 
     def _release_provider_entry(self, entry: dict[str, Any]) -> None:
         provider_semaphore = entry.get("provider_semaphore")
@@ -693,7 +717,7 @@ class Scheduler:
         started = time.perf_counter()
         try:
             try:
-                await self._acquire_slot(model, enqueued, request_id, route)
+                await self._acquire_slot(model, enqueued, request_id, route, kind="embeddings")
                 acquired = True
                 self._dequeue()
                 queued = False
@@ -942,7 +966,15 @@ class Scheduler:
         started = time.perf_counter()
         try:
             try:
-                await self._acquire_slot(model, enqueued, request_id, route)
+                await self._acquire_slot(
+                    model,
+                    enqueued,
+                    request_id,
+                    route,
+                    kind="chat",
+                    tenant=tenant,
+                    actor=actor,
+                )
                 acquired = True
                 self._dequeue()
                 queued = False
@@ -1080,7 +1112,15 @@ class Scheduler:
         lease_created = False
         trial_started = False
         try:
-            await self._acquire_slot(route.model, enqueued, request_id, route)
+            await self._acquire_slot(
+                route.model,
+                enqueued,
+                request_id,
+                route,
+                kind="stream",
+                tenant=tenant,
+                actor=actor,
+            )
             acquired = True
             self._dequeue()
             queued = False
@@ -1118,7 +1158,15 @@ class Scheduler:
                     )
                     payload = dict(payload)
                     payload.setdefault("max_tokens", settings.max_output_tokens)
-                    await self._acquire_slot(route.model, enqueued, request_id, route)
+                    await self._acquire_slot(
+                        route.model,
+                        enqueued,
+                        request_id,
+                        route,
+                        kind="stream",
+                        tenant=tenant,
+                        actor=actor,
+                    )
                     acquired = True
             try:
                 admit_request()
@@ -1278,6 +1326,14 @@ class Scheduler:
                             TOKENS.labels(model=model, kind="prompt").inc(prompt)
                         if completion:
                             TOKENS.labels(model=model, kind="completion").inc(completion)
+                    _content = ""
+                    if event:
+                        _choices = event.get("choices") or []
+                        if _choices and isinstance(_choices[0], dict):
+                            _content = str((_choices[0].get("delta") or {}).get("content") or "")
+                        if not _content and isinstance(event.get("message"), dict):
+                            _content = str(event["message"].get("content") or "")
+                    self._note_stream_progress(lease.request_id, _content)
                     # Pass the already-decoded event to the API layer so a
                     # per-token SSE line is never parsed twice.
                     yield StreamLine(line, event)
@@ -1380,12 +1436,26 @@ class Scheduler:
         active = []
         now = time.time()
         for item in self._active.values():
+            elapsed = max(0.0, now - item["started_at"])
+            chunks = int(item.get("streamed_chunks") or 0)
             active.append(
                 {
                     "request_id": item["request_id"],
                     "model": item["model"],
                     "backend": item["backend"],
-                    "age_seconds": round(max(0.0, now - item["started_at"]), 3),
+                    "provider": item.get("provider") or item["backend"],
+                    "kind": item.get("kind") or "chat",
+                    "tenant": item.get("tenant"),
+                    "actor": item.get("actor"),
+                    "started_at": datetime.fromtimestamp(item["started_at"], UTC).isoformat(),
+                    "age_seconds": round(elapsed, 3),
+                    "elapsed_seconds": round(elapsed, 3),
+                    "streamed_chunks": chunks,
+                    "streamed_chars": int(item.get("streamed_chars") or 0),
+                    "est_completion_tokens": chunks,
+                    "tokens_per_second_est": (
+                        round(chunks / elapsed, 2) if chunks and elapsed > 0 else None
+                    ),
                 }
             )
         active.sort(key=lambda item: item["age_seconds"], reverse=True)

@@ -895,3 +895,15 @@ def test_chunked_request_without_length_is_rejected() -> None:
         )
 
     assert asyncio.run(run()) == 411
+
+
+def test_dashboard_ui_served_at_root_and_ui() -> None:
+    """Live dashboard shell at / and /ui (data itself requires the API key)."""
+    client = TestClient(app)
+    for path in ("/", "/ui"):
+        response = client.get(path)
+        assert response.status_code == 200
+        assert "text/html" in response.headers["content-type"]
+        assert "Running tasks" in response.text
+        assert "auto-refresh" in response.text
+        assert "Recent runs" in response.text
