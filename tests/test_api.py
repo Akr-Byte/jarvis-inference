@@ -983,3 +983,20 @@ def test_stats_weighted_decode_and_source_breakdown(monkeypatch) -> None:
     models = {m["model"]: m for m in out["models"]}
     assert models["m"]["tokens_per_second"] == round(102 / 110, 3)
     assert models["embed"]["tokens_per_second"] is None
+
+
+def test_record_run_preserves_source() -> None:
+    from inference.runs import record_run
+
+    item = record_run(
+        {
+            "run_id": "src-probe-1",
+            "model": "qwen3.5-9b",
+            "status": "succeeded",
+            "source": "newsroom",
+            "prompt_tokens": 3,
+            "completion_tokens": 4,
+            "total_tokens": 7,
+        }
+    )
+    assert item["source"] == "newsroom"

@@ -36,6 +36,7 @@ def record_run(run: dict[str, Any]) -> dict[str, Any]:
         "total_tokens_per_second": run.get("total_tokens_per_second"),
         "tenant": run.get("tenant"),
         "actor": run.get("actor"),
+        "source": run.get("source"),
         "error": run.get("error"),
         "usage": run.get("usage") or {},
         "timing": run.get("timing") or {},
