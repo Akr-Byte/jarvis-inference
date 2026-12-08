@@ -1,0 +1,153 @@
+"""Image-generation visibility + optional passthrough for the sd-server.
+
+The newsroom worker historically calls sd-server directly, which made
+generations invisible to this gateway's dashboard/stats. Two surfaces:
+
+* ``GET /v1/inference/sd-status`` — live sd-server health/model/progress
+  (``current_image`` preview bytes are never forwarded).
+* ``POST /sdapi/v1/txt2img`` — passthrough proxy: forwards the request
+  to sd-server and records an ``images`` run (source-attributed), so
+  generations routed through the gateway show up in /runs and /stats.
+  Pointing a caller's SD base URL at this gateway (same
+  ``/sdapi/v1/txt2img`` path) opts into tracking with no code change.
+"""
+
+from __future__ import annotations
+
+import time
+import uuid
+
+import httpx
+from fastapi import Header, HTTPException, Request
+from fastapi.responses import JSONResponse
+
+from inference.api._common import _source_from_user_agent, router
+from inference.api.auth import _auth, _bearer
+from inference.config import settings
+from inference.runs import record_run
+
+
+def _sd_headers() -> dict[str, str]:
+    if settings.sd_server_api_key:
+        return {"Authorization": f"Bearer {settings.sd_server_api_key}"}
+    return {}
+
+
+async def _sd_get_json(path: str) -> dict:
+    async with httpx.AsyncClient(timeout=5.0) as client:
+        resp = await client.get(f"{settings.sd_server_url}{path}", headers=_sd_headers())
+        resp.raise_for_status()
+        return resp.json()
+
+
+async def _sd_post_txt2img(payload: dict) -> tuple[int, object]:
+    headers = {"Content-Type": "application/json", **_sd_headers()}
+    async with httpx.AsyncClient(timeout=settings.sd_timeout_seconds) as client:
+        resp = await client.post(
+            f"{settings.sd_server_url}/sdapi/v1/txt2img",
+            json=payload,
+            headers=headers,
+        )
+    try:
+        body = resp.json()
+    except ValueError:
+        body = {"detail": resp.text[:500]}
+    return resp.status_code, body
+
+
+@router.get("/v1/inference/sd-status")
+async def sd_status(request: Request, authorization: str | None = Header(default=None)) -> object:
+    _auth(_bearer(authorization), request)
+    started = time.perf_counter()
+    try:
+        import asyncio
+
+        options, progress = await asyncio.gather(
+            _sd_get_json("/sdapi/v1/options"),
+            _sd_get_json("/sdapi/v1/progress"),
+        )
+    except Exception as exc:
+        return {
+            "available": False,
+            "latency_ms": int((time.perf_counter() - started) * 1000),
+            "error": f"{type(exc).__name__}: sd-server unreachable",
+        }
+    if not isinstance(options, dict):
+        options = {}
+    if not isinstance(progress, dict):
+        progress = {}
+    state = progress.get("state") if isinstance(progress.get("state"), dict) else {}
+    try:
+        progress_value = float(progress.get("progress") or 0)
+    except (TypeError, ValueError):
+        progress_value = 0.0
+    generating = bool(state.get("job_count")) or progress_value > 0
+    return {
+        "available": True,
+        "latency_ms": int((time.perf_counter() - started) * 1000),
+        "model": options.get("sd_model_checkpoint"),
+        "samples_format": options.get("samples_format"),
+        "generating": generating,
+        "progress": progress_value,
+        "sampling_step": state.get("sampling_step"),
+        "sampling_steps": state.get("sampling_steps"),
+        "eta_relative": progress.get("eta_relative"),
+        "job": state.get("job") or None,
+    }
+
+
+@router.post("/sdapi/v1/txt2img")
+async def sd_txt2img(request: Request, authorization: str | None = Header(default=None)) -> object:
+    tenant = _auth(_bearer(authorization), request)
+    try:
+        payload = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="invalid JSON body")
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="JSON object expected")
+    source = _source_from_user_agent(request.headers.get("user-agent"))
+    run_id = f"sd-{uuid.uuid4().hex[:12]}"
+    started = time.perf_counter()
+
+    def _record(status: str, error: str | None = None) -> None:
+        try:
+            record_run(
+                {
+                    "run_id": run_id,
+                    "request_id": run_id,
+                    "model": str(payload.get("model") or "sd-server"),
+                    "provider": "sd-server",
+                    "status": status,
+                    "stream": False,
+                    "kind": "images",
+                    "tenant": tenant,
+                    "source": source or "unknown",
+                    "latency_ms": int((time.perf_counter() - started) * 1000),
+                    "timing": {
+                        "width": payload.get("width"),
+                        "height": payload.get("height"),
+                        "steps": payload.get("steps"),
+                        "cfg_scale": payload.get("cfg_scale"),
+                    },
+                    "error": error,
+                }
+            )
+        except Exception:
+            pass
+
+    try:
+        status_code, body = await _sd_post_txt2img(payload)
+    except httpx.TimeoutException:
+        _record("failed", "sd-server timed out")
+        return JSONResponse(status_code=504, content={"detail": "sd-server timed out"})
+    except httpx.HTTPError as exc:
+        _record("failed", type(exc).__name__)
+        return JSONResponse(
+            status_code=502,
+            content={"detail": f"sd-server unreachable: {type(exc).__name__}"},
+        )
+    _record(
+        "succeeded" if status_code < 400 else "failed",
+        None if status_code < 400 else f"HTTP {status_code}",
+    )
+    return JSONResponse(status_code=status_code, content=body)

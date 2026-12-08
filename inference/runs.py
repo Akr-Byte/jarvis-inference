@@ -145,6 +145,7 @@ def list_runs(
     limit: int = 100,
     model: str | None = None,
     tenant: str | None = None,
+    kind: str | None = None,
     offset: int = 0,
 ) -> list[dict[str, Any]]:
     with _lock:
@@ -176,11 +177,17 @@ def list_runs(
         rows = [r for r in rows if r.get("model") == model]
     if tenant:
         rows = [r for r in rows if r.get("tenant") == tenant]
+    if kind:
+        rows = [r for r in rows if r.get("kind") == kind]
     return rows[max(0, offset) : max(0, offset) + max(1, min(limit, MAX_RUNS))]
 
 
-def count_runs(*, model: str | None = None, tenant: str | None = None) -> int:
+def count_runs(
+    *, model: str | None = None, tenant: str | None = None, kind: str | None = None
+) -> int:
     """Total runs matching filters (shared-store count when available)."""
+    if kind:
+        return len(list_runs(limit=MAX_RUNS, model=model, tenant=tenant, kind=kind))
     store = _shared_run_store()
     if store is not None:
         try:

@@ -214,6 +214,18 @@ class Settings:
     tenant_quota_period_seconds: float = field(
         default_factory=lambda: _optional_float("INFERENCE_TENANT_QUOTA_PERIOD_SECONDS", 0.0)
     )
+    sd_server_url: str = field(
+        default_factory=lambda: (
+            os.getenv("SD_SERVER_URL", "http://sd-server:8080").strip().rstrip("/")
+            or "http://sd-server:8080"
+        )
+    )
+    sd_server_api_key: str = field(
+        default_factory=lambda: os.getenv("SD_SERVER_API_KEY", "").strip()
+    )
+    sd_timeout_seconds: float = field(
+        default_factory=lambda: _env_float("SD_TIMEOUT_SECONDS", 600.0)
+    )
     admin_api_key: str = field(
         default_factory=lambda: os.getenv("INFERENCE_ADMIN_API_KEY", "").strip()
     )

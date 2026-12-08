@@ -55,6 +55,12 @@ body{font-family:Inter,system-ui,sans-serif;margin:0;background:#0f1115;color:#e
   </section>
 
   <section class="card">
+    <h2>Image generation <span class="muted small">(sd-server — live status; history only for generations routed through this gateway's /sdapi/v1/txt2img proxy)</span></h2>
+    <div id="sdStatus"><p class="muted">Loading…</p></div>
+    <div id="sdRuns"></div>
+  </section>
+
+  <section class="card">
     <details>
       <summary>Playground — run a one-off inference</summary>
       <div class="row" style="margin-top:10px">
@@ -170,11 +176,49 @@ function renderModels(stats) {
     '</tr></thead><tbody>' + body + '</tbody></table>';
 }
 
+function renderSd(sd, imageRuns) {
+  const el = $('sdStatus');
+  if (!sd) {
+    el.innerHTML = '<p class="muted">sd-server status unavailable.</p>';
+  } else if (!sd.available) {
+    el.innerHTML = '<p><span class="badge err">unreachable</span> <span class="muted small">' + esc(sd.error || '') + '</span></p>';
+  } else {
+    const pct = sd.progress != null ? Math.round(sd.progress * 100) : 0;
+    const bar = sd.generating ? `<div style="background:#2a2f3a;height:10px;border-radius:5px;margin:8px 0"><div style="width:${pct}%;height:100%;background:#2563eb;border-radius:5px"></div></div>` : '';
+    const genText = sd.generating
+      ? `Generating${sd.sampling_steps ? ` — step ${esc(sd.sampling_step ?? '-')}/${esc(sd.sampling_steps)}` : ''} (${pct}%)`
+      : 'Idle';
+    el.innerHTML = `<p><span class="badge ${sd.generating ? 'warn' : 'live'}">${sd.generating ? 'generating' : 'idle'}</span> <strong>${esc(sd.model || 'sd-server')}</strong> <span class="muted small">${esc(sd.samples_format || '')} · ${esc(sd.latency_ms ?? '-')} ms round-trip</span></p>${bar}<p class="muted small">${esc(genText)}${sd.eta_relative ? ` · ETA ~${fmt1(sd.eta_relative)}s` : ''}</p>`;
+  }
+  const rows = imageRuns || [];
+  if (!rows.length) {
+    $('sdRuns').innerHTML = '<p class="muted small">No generations recorded through the gateway yet (direct sd-server calls are not tracked here).</p>';
+    return;
+  }
+  const body = rows.map(r => {
+    const t = r.timing || {};
+    const size = (t.width && t.height) ? `${t.width}×${t.height}` : '-';
+    const badge = r.status === 'succeeded' ? 'ok' : 'err';
+    return '<tr>' +
+      `<td>${esc(clockTime(r.created_at))}</td><td>${esc(r.model)}</td>` +
+      `<td><span class="badge ${badge}">${esc(r.status || '-')}</span></td>` +
+      `<td>${esc(r.source || 'unknown')}</td><td class="num">${esc(size)}</td>` +
+      `<td class="num">${r.latency_ms != null ? fmtAge(r.latency_ms / 1000) : '-'}</td></tr>`;
+  }).join('');
+  $('sdRuns').innerHTML = '<table><thead><tr><th>Time</th><th>Model</th><th>Status</th><th>Source</th><th>Size</th><th>Duration</th></tr></thead><tbody>' + body + '</tbody></table>';
+}
+
+let _pollInFlight = false;
 async function refresh() {
-  let status = null, stats = null, runs = null, unauthorized = false;
+  if (_pollInFlight) return;
+  _pollInFlight = true;
+  try {
+  let status = null, stats = null, runs = null, sd = null, imgRuns = null, unauthorized = false;
   try { status = (await api('/v1/inference/status')).runtime; } catch(e){ if(e.status===401) unauthorized=true; }
   try { stats = await api('/stats'); } catch(e){ if(e.status===401) unauthorized=true; }
   try { runs = await api('/runs?limit=25'); } catch(e){ if(e.status===401) unauthorized=true; }
+  try { sd = await api('/v1/inference/sd-status'); } catch(e){ if(e.status===401) unauthorized=true; }
+  try { imgRuns = await api('/runs?limit=5&kind=images'); } catch(e){ if(e.status===401) unauthorized=true; }
   saw401 = unauthorized;
   $('authBanner').style.display = unauthorized ? 'block' : 'none';
   const badge = $('liveBadge');
@@ -185,7 +229,9 @@ async function refresh() {
   if (status) renderActive(status);
   if (runs) renderRuns(runs.items || []);
   if (stats) renderModels(stats);
+  if (sd || imgRuns) renderSd(sd, imgRuns ? imgRuns.items || [] : []);
   $('updatedAt').textContent = 'updated ' + new Date().toLocaleTimeString();
+  } finally { _pollInFlight = false; }
 }
 
 // Tick ages every second between polls (started_at epoch ms in data-started).

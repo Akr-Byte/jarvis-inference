@@ -26,6 +26,7 @@ async def runs(
     offset: int = Query(default=0, ge=0),
     model: str | None = None,
     tenant: str | None = None,
+    kind: str | None = None,
     authorization: str | None = Header(default=None),
 ) -> object:
     _auth(_bearer(authorization), request)
@@ -35,10 +36,10 @@ async def runs(
         _safe_attribution(getattr(request.state, "tenant", None)) or _attribution(request)[0]
     )
     effective_tenant = caller_tenant or tenant
-    items = list_runs(limit=limit, model=model, tenant=effective_tenant, offset=offset)
+    items = list_runs(limit=limit, model=model, tenant=effective_tenant, kind=kind, offset=offset)
     return {
         "items": items,
-        "total": count_runs(model=model, tenant=effective_tenant),
+        "total": count_runs(model=model, tenant=effective_tenant, kind=kind),
         "limit": limit,
         "offset": offset,
     }

@@ -17,6 +17,7 @@ Errors are ``InferenceError`` with ``retryable=False`` and HTTP 400.
 
 from __future__ import annotations
 
+import contextvars
 import json
 import math
 import re
@@ -28,8 +29,6 @@ from .errors import InferenceError
 
 _SCALAR_TYPES = {"string", "number", "integer", "boolean", "object", "array", "null"}
 
-
-import contextvars
 
 _SCHEMA_BUDGET = contextvars.ContextVar("schema_budget", default=None)
 
