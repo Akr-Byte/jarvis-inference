@@ -64,6 +64,7 @@ inference engine:
 - `POST /v1/models/{id}/load` and `/unload` — authenticated idle-only managed model lifecycle.
 - `GET /health` and `GET /ready` — liveness and readiness probes.
 - `GET /metrics` — Prometheus metrics.
+- `GET /` (also `/ui`) — live dashboard: running tasks with age, ~tokens and ~tok/s, queue/slot usage, recorded token totals and recent runs (paste the API key once; it stays in the browser).
 
 Design goals for the current CPU-only single-user deployment:
 

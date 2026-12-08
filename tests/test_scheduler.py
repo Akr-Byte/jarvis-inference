@@ -868,3 +868,67 @@ async def test_stream_timeout_fails_when_backend_stops_emitting_chunks(
 
     assert exc.value.code == "MODEL_TIMEOUT"
     assert scheduler.status()["queue_depth"] == 0
+
+
+@pytest.mark.asyncio
+async def test_status_active_entry_records_kind_tenant_actor(
+    scheduler: Scheduler,
+) -> None:
+    """Dashboard visibility: active entries carry kind/tenant/actor from
+    admission through to status()."""
+
+    class BlockingBackend(FakeBackend):
+        async def chat(self, model: str, payload: dict) -> dict:
+            await asyncio.sleep(10)
+            return await super().chat(model, payload)
+
+    scheduler._ollama = BlockingBackend()
+    task = asyncio.create_task(
+        scheduler.chat(
+            {"model": "qwen3:1.7b", "messages": []},
+            tenant="acme",
+            actor="alice",
+        )
+    )
+    await asyncio.sleep(0.05)
+    active = scheduler.status()["active_requests"]
+    assert len(active) == 1
+    entry = active[0]
+    assert entry["kind"] == "chat"
+    assert entry["tenant"] == "acme"
+    assert entry["actor"] == "alice"
+    assert entry["est_completion_tokens"] == 0
+    assert entry["tokens_per_second_est"] is None
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+
+@pytest.mark.asyncio
+async def test_status_active_entry_tracks_stream_progress(
+    scheduler: Scheduler,
+) -> None:
+    """Streamed chunks credit the active entry so the dashboard can show
+    estimated tokens + tok/s while a generation is still running."""
+    await scheduler._acquire_slot(
+        "qwen3:1.7b",
+        time.perf_counter(),
+        "req-progress",
+        kind="stream",
+        tenant="acme",
+        actor="alice",
+    )
+    scheduler._note_stream_progress("req-progress", "hello")
+    scheduler._note_stream_progress("req-progress", " world")
+
+    entry = scheduler.status()["active_requests"][0]
+    assert entry["kind"] == "stream"
+    assert entry["streamed_chunks"] == 2
+    assert entry["streamed_chars"] == 11
+    assert entry["est_completion_tokens"] == 2
+    assert entry["tokens_per_second_est"] is not None
+    assert entry["started_at"].endswith("+00:00")
+    assert entry["elapsed_seconds"] >= 0
+
+    scheduler._release_slot("req-progress", "qwen3:1.7b")
+    assert scheduler.status()["active_requests"] == []

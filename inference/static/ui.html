@@ -3,70 +3,220 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Jarvis Inference</title>
+<title>Jarvis Inference — Live</title>
 <style>
-body{font-family:Inter,system-ui,sans-serif;margin:0;background:#0f1115;color:#e8eaed}header{padding:18px 24px;border-bottom:1px solid #2a2f3a;display:flex;justify-content:space-between;align-items:center}main{padding:20px;display:grid;gap:16px}.card{background:#171a21;border:1px solid #2a2f3a;border-radius:12px;padding:16px}.row{display:flex;gap:8px;flex-wrap:wrap}input,textarea,select,button{font:inherit;background:#0f1115;color:#e8eaed;border:1px solid #3a4150;border-radius:8px;padding:8px}textarea{width:100%;min-height:120px}button{cursor:pointer;background:#2563eb;border-color:#2563eb}button.secondary{background:#2a2f3a}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px}.stat{font-size:22px;font-weight:700}table{width:100%;border-collapse:collapse;font-size:13px}td,th{border-bottom:1px solid #2a2f3a;padding:6px;text-align:left;vertical-align:top}.mono{font-family:ui-monospace,monospace}.muted{color:#9aa3b2}.small{font-size:12px}pre{white-space:pre-wrap;word-break:break-word;max-height:320px;overflow:auto;background:#0f1115;padding:10px;border-radius:8px}
+body{font-family:Inter,system-ui,sans-serif;margin:0;background:#0f1115;color:#e8eaed}header{padding:14px 24px;border-bottom:1px solid #2a2f3a;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}main{padding:20px;display:grid;gap:16px}.card{background:#171a21;border:1px solid #2a2f3a;border-radius:12px;padding:16px}h2{margin:0 0 10px;font-size:16px}.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}input,textarea,select,button{font:inherit;background:#0f1115;color:#e8eaed;border:1px solid #3a4150;border-radius:8px;padding:6px 10px}textarea{width:100%;min-height:110px}button{cursor:pointer;background:#2563eb;border-color:#2563eb}button.secondary{background:#2a2f3a}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}.stat{font-size:24px;font-weight:700}.label{color:#9aa3b2;font-size:12px;text-transform:uppercase;letter-spacing:.04em}table{width:100%;border-collapse:collapse;font-size:13px}td,th{border-bottom:1px solid #2a2f3a;padding:6px 8px;text-align:left;vertical-align:top;white-space:nowrap}th{color:#9aa3b2;font-weight:600}.mono{font-family:ui-monospace,monospace}.muted{color:#9aa3b2}.small{font-size:12px}.badge{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700}.live{background:#14532d;color:#86efac}.warn{background:#713f12;color:#fde68a}.err{background:#7f1d1d;color:#fecaca}.ok{background:#1e3a5f;color:#93c5fd}pre{white-space:pre-wrap;word-break:break-word;max-height:320px;overflow:auto;background:#0f1115;padding:10px;border-radius:8px}.banner{border:1px solid #713f12;background:#29200d;border-radius:8px;padding:10px 12px}.num{text-align:right;font-variant-numeric:tabular-nums}details summary{cursor:pointer;font-weight:600}
 </style>
 </head>
 <body>
-<header><strong>Jarvis Inference</strong><div class="row"><button class="secondary" onclick="refresh()">Refresh metrics</button><button class="secondary" onclick="loadModels()">Load models</button></div></header>
+<header>
+  <div class="row">
+    <strong style="font-size:18px">Jarvis Inference</strong>
+    <span id="liveBadge" class="badge warn">connecting…</span>
+    <span id="updatedAt" class="muted small"></span>
+  </div>
+  <div class="row">
+    <label class="small"><input id="autoRefresh" type="checkbox" checked /> auto-refresh</label>
+    <select id="interval">
+      <option value="2000" selected>every 2s</option>
+      <option value="5000">every 5s</option>
+      <option value="10000">every 10s</option>
+    </select>
+    <button class="secondary" onclick="refresh()">Refresh now</button>
+  </div>
+</header>
 <main>
   <section class="card">
-    <h2>Use inference independently</h2>
     <div class="row">
-      <input id="apiKey" type="password" placeholder="Inference API key" style="min-width:260px" />
-      <input id="model" placeholder="model" value="qwen3.5-9b" />
+      <input id="apiKey" type="password" placeholder="Inference API key" style="min-width:280px" autocomplete="off" />
       <input id="tenant" placeholder="tenant (optional)" />
-      <input id="maxTokens" type="number" placeholder="max tokens" value="256" style="max-width:120px" />
-      <input id="temperature" type="number" step="0.1" placeholder="temperature" value="0.2" style="max-width:120px" />
+      <span class="muted small">Key is stored only in this browser (localStorage) and sent as a Bearer token. Leave tenant blank for the operator-wide view.</span>
     </div>
-    <p class="muted small">Sends POST /v1/chat/completions. API key is kept in memory only.</p>
-    <textarea id="prompt">Say hello in one word.</textarea>
-    <div class="row"><button onclick="runInference()">Run inference</button></div>
-    <pre id="output">No run yet.</pre>
+    <div id="authBanner" class="banner" style="display:none;margin-top:10px">Enter a valid inference API key above to see live data (401 Unauthorized).</div>
+  </section>
+
+  <section>
+    <div class="grid" id="cards"></div>
   </section>
 
   <section class="card">
-    <h2>Summary</h2>
-    <div id="stats" class="grid"></div>
-  </section>
-
-  <section class="card">
-    <h2>Performance metrics</h2>
-    <p class="muted small">Prometheus: <span class="mono">/metrics</span> · Runs JSON: <span class="mono">/runs</span> · Summary: <span class="mono">/stats</span></p>
-    <div id="models"></div>
+    <h2>Running tasks <span class="muted small">(live — ~tokens counts streamed chunks, ≈1 chunk per token, until the final usage arrives)</span></h2>
+    <div id="active"><p class="muted">Loading…</p></div>
   </section>
 
   <section class="card">
     <h2>Recent runs</h2>
-    <div id="runs"></div>
+    <div id="runs"><p class="muted">Loading…</p></div>
+  </section>
+
+  <section class="card">
+    <h2>Per-model totals</h2>
+    <div id="models"><p class="muted">Loading…</p></div>
+  </section>
+
+  <section class="card">
+    <details>
+      <summary>Playground — run a one-off inference</summary>
+      <div class="row" style="margin-top:10px">
+        <input id="model" placeholder="model" value="qwen3.5-9b" />
+        <input id="maxTokens" type="number" placeholder="max tokens" value="256" style="max-width:120px" />
+        <input id="temperature" type="number" step="0.1" placeholder="temperature" value="0.2" style="max-width:120px" />
+      </div>
+      <p class="muted small">Sends POST /v1/chat/completions with the API key above (kept in this browser only).</p>
+      <textarea id="prompt">Say hello in one word.</textarea>
+      <div class="row"><button onclick="runInference()">Run inference</button></div>
+      <pre id="output">No run yet.</pre>
+    </details>
   </section>
 </main>
 <script>
 const $ = (id) => document.getElementById(id);
-function headers() { const h={'Content-Type':'application/json'}; const k=$('apiKey').value.trim(); if(k) h['Authorization']='Bearer '+k; const t=$('tenant').value.trim(); if(t) h['X-Jarvis-Tenant-ID']=t; return h; }
-function fmt(v){ if(v===null||v===undefined||Number.isNaN(v)) return '-'; return Number(v).toFixed(1); }
-async function api(path, opts={}) { const r=await fetch(path,{...opts,headers:{...headers(),...(opts.headers||{})}}); const text=await r.text(); let body=text; try{body=text?JSON.parse(text):null}catch{} if(!r.ok) throw new Error((body&&body.detail)||(body&&body.error&&body.error.message)||r.statusText); return body; }
-async function runInference(){
-  $('output').textContent='Running...';
-  try {
-    const body={model:$('model').value.trim()||'qwen3.5-9b',messages:[{role:'user',content:$('prompt').value}],max_tokens:Number($('maxTokens').value||256),temperature:Number($('temperature').value||0.2),stream:false};
-    const res=await api('/v1/chat/completions',{method:'POST',body:JSON.stringify(body)});
-    const msg=res.choices&&res.choices[0]&&res.choices[0].message&&res.choices[0].message.content;
-    $('output').textContent=(msg||'')+'\n\n'+JSON.stringify({usage:res.usage,model:res.model,id:res.id},null,2);
-    await refresh();
-  } catch(e){ $('output').textContent='Error: '+e.message; }
-}
-async function loadModels(){ try{ const m=await api('/v1/models'); const ids=(m.data||[]).map(x=>x.id); $('model').value=ids[0]||$('model').value; $('output').textContent=JSON.stringify(m,null,2);}catch(e){$('output').textContent='Error: '+e.message;} }
-async function refresh(){
-  try {
-    const s=await api('/stats'); $('stats').innerHTML=`<div class="stat">${s.runs}</div><div>runs</div><div class="stat">${s.total_tokens}</div><div>total tokens</div><div class="stat">${fmt(s.tokens_per_second)}</div><div>tokens/sec</div><div class="stat">${fmt(s.avg_latency_ms)}</div><div>avg ms</div>`;
-    $('models').innerHTML=table(['model','runs','total_tokens','completion_tokens','avg_latency_ms','tokens_per_second'],(s.models||[]).map(m=>({...m,avg_latency_ms:fmt(m.avg_latency_ms),tokens_per_second:fmt(m.tokens_per_second)})));
-    const runs=await api('/runs?limit=50'); $('runs').innerHTML=table(['run_id','model','provider','status','prompt_tokens','completion_tokens','total_tokens','latency_ms','tokens_per_second','total_tokens_per_second','created_at'],runs.items||[]);
-  } catch(e){ $('stats').innerHTML='<span class="muted">Enter inference API key and refresh. '+esc(e.message)+'</span>'; }
+const store = {
+  get(k){ try { return localStorage.getItem(k) || ''; } catch(e){ return ''; } },
+  set(k,v){ try { localStorage.setItem(k,v); } catch(e){} }
+};
+$('apiKey').value = store.get('ji_api_key');
+$('tenant').value = store.get('ji_tenant');
+$('apiKey').addEventListener('input', () => store.set('ji_api_key', $('apiKey').value.trim()));
+$('tenant').addEventListener('input', () => store.set('ji_tenant', $('tenant').value.trim()));
+
+function headers() {
+  const h = {'Content-Type':'application/json'};
+  const k = $('apiKey').value.trim(); if (k) h['Authorization'] = 'Bearer ' + k;
+  const t = $('tenant').value.trim(); if (t) h['X-Jarvis-Tenant-ID'] = t;
+  return h;
 }
 function esc(v){return String(v??'-').replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));}
-function table(cols,rows){ if(!rows||!rows.length) return '<p class="muted">No data.</p>'; return '<table><thead><tr>'+cols.map(c=>'<th>'+esc(c)+'</th>').join('')+'</tr></thead><tbody>'+rows.map(r=>'<tr>'+cols.map(c=>'<td class="small">'+esc(r[c])+'</td>').join('')+'</tr>').join('')+'</tbody></table>'; }
+function fmtInt(v){ if(v===null||v===undefined||Number.isNaN(v)) return '-'; return Math.round(Number(v)).toLocaleString(); }
+function fmt1(v){ if(v===null||v===undefined||Number.isNaN(v)) return '-'; return Number(v).toFixed(1); }
+function fmtAge(sec){ sec=Math.max(0,sec); if(sec<60) return sec.toFixed(1)+'s'; const m=Math.floor(sec/60), s=Math.round(sec%60); return m+'m '+String(s).padStart(2,'0')+'s'; }
+function shortId(id){ const s=String(id??'-'); return s.length>18 ? s.slice(0,13)+'…' : s; }
+function clockTime(iso){ const d=new Date(iso); return isNaN(d)?esc(iso):d.toLocaleTimeString(); }
+async function api(path, opts={}) {
+  const r = await fetch(path, {...opts, headers:{...headers(), ...(opts.headers||{})}});
+  const text = await r.text(); let body = text;
+  try { body = text ? JSON.parse(text) : null; } catch(e){}
+  if (!r.ok) { const err = new Error((body&&body.detail)||(body&&body.error&&body.error.message)||r.statusText); err.status = r.status; throw err; }
+  return body;
+}
+
+let saw401 = false;
+function renderCards(status, stats) {
+  const active = (status && status.active_requests) || [];
+  const slotsFree = status ? status.available_slots : null;
+  const conc = status ? status.concurrency : null;
+  const busy = (conc!=null && slotsFree!=null) ? conc - slotsFree : active.length;
+  const cards = [
+    [busy, 'running slots' + (conc!=null ? ' / ' + conc : '')],
+    [status ? status.queue_depth : '-', 'queued' + (status ? ' / ' + status.queue_limit : '')],
+    [stats ? fmtInt(stats.total_tokens) : '-', 'total tokens (recorded)'],
+    [stats ? fmtInt(stats.runs) : '-', 'recorded runs'],
+    [stats ? fmt1(stats.tokens_per_second) : '-', 'avg tok/s (recorded)'],
+    [stats ? (stats.avg_latency_ms!=null ? Math.round(stats.avg_latency_ms)+' ms' : '-') : '-', 'avg latency'],
+  ];
+  $('cards').innerHTML = cards.map(([v,l]) =>
+    `<div class="card"><div class="stat num" style="text-align:left">${esc(v)}</div><div class="label">${esc(l)}</div></div>`).join('');
+}
+
+function renderActive(status) {
+  const rows = (status && status.active_requests) || [];
+  if (!rows.length) { $('active').innerHTML = '<p class="muted">No active requests.</p>'; return; }
+  const head = ['Age','Model','Type','Provider','Tenant / Actor','~Tokens','~Tok/s','Request'];
+  const body = rows.map(a => {
+    const startedMs = a.started_at ? Date.parse(a.started_at) : NaN;
+    const who = [a.tenant, a.actor].filter(Boolean).map(esc).join(' / ') || '-';
+    return '<tr>' +
+      `<td class="num" data-started="${isNaN(startedMs)?'':startedMs}">${esc(fmtAge(a.elapsed_seconds ?? a.age_seconds ?? 0))}</td>` +
+      `<td>${esc(a.model)}</td><td>${esc(a.kind||'-')}</td><td>${esc(a.provider||a.backend||'-')}</td>` +
+      `<td>${who}</td>` +
+      `<td class="num">~${fmtInt(a.est_completion_tokens ?? a.streamed_chunks)}</td>` +
+      `<td class="num">${a.tokens_per_second_est!=null ? '~'+fmt1(a.tokens_per_second_est) : '-'}</td>` +
+      `<td class="mono small" title="${esc(a.request_id)}">${esc(shortId(a.request_id))}</td></tr>`;
+  }).join('');
+  $('active').innerHTML = '<table><thead><tr>' + head.map(h=>`<th>${esc(h)}</th>`).join('') +
+    '</tr></thead><tbody>' + body + '</tbody></table>';
+}
+
+function renderRuns(items) {
+  if (!items || !items.length) { $('runs').innerHTML = '<p class="muted">No recorded runs yet.</p>'; return; }
+  const head = ['Time','Model','Status','Prompt tok','Completion tok','Total tok','Tok/s','TTFT','Duration'];
+  const body = items.map(r => {
+    const tps = r.total_tokens_per_second ?? r.tokens_per_second;
+    const dur = r.wall_seconds ?? (r.latency_ms!=null ? r.latency_ms/1000 : null);
+    const badge = r.status==='succeeded' ? 'ok' : (r.status==='failed'||r.status==='dead') ? 'err' : 'warn';
+    return '<tr>' +
+      `<td>${esc(clockTime(r.created_at))}</td><td>${esc(r.model)}</td>` +
+      `<td><span class="badge ${badge}">${esc(r.status||'-')}</span></td>` +
+      `<td class="num">${fmtInt(r.prompt_tokens)}</td><td class="num">${fmtInt(r.completion_tokens)}</td>` +
+      `<td class="num">${fmtInt(r.total_tokens)}</td><td class="num">${fmt1(tps)}</td>` +
+      `<td class="num">${r.time_to_first_token_seconds!=null ? fmt1(r.time_to_first_token_seconds)+'s' : '-'}</td>` +
+      `<td class="num">${dur!=null ? fmtAge(dur) : '-'}</td></tr>`;
+  }).join('');
+  $('runs').innerHTML = '<table><thead><tr>' + head.map(h=>`<th>${esc(h)}</th>`).join('') +
+    '</tr></thead><tbody>' + body + '</tbody></table>';
+}
+
+function renderModels(stats) {
+  const rows = (stats && stats.models) || [];
+  if (!rows.length) { $('models').innerHTML = '<p class="muted">No recorded runs yet.</p>'; return; }
+  const head = ['Model','Runs','Total tokens','Completion tokens','Avg latency','Avg tok/s'];
+  const body = rows.map(m => '<tr>' +
+    `<td>${esc(m.model)}</td><td class="num">${fmtInt(m.runs)}</td>` +
+    `<td class="num">${fmtInt(m.total_tokens)}</td><td class="num">${fmtInt(m.completion_tokens)}</td>` +
+    `<td class="num">${m.latency_ms!=null ? Math.round(m.latency_ms)+' ms' : '-'}</td>` +
+    `<td class="num">${fmt1(m.tokens_per_second)}</td></tr>`).join('');
+  $('models').innerHTML = '<table><thead><tr>' + head.map(h=>`<th>${esc(h)}</th>`).join('') +
+    '</tr></thead><tbody>' + body + '</tbody></table>';
+}
+
+async function refresh() {
+  let status = null, stats = null, runs = null, unauthorized = false;
+  try { status = (await api('/v1/inference/status')).runtime; } catch(e){ if(e.status===401) unauthorized=true; }
+  try { stats = await api('/stats'); } catch(e){ if(e.status===401) unauthorized=true; }
+  try { runs = await api('/runs?limit=25'); } catch(e){ if(e.status===401) unauthorized=true; }
+  saw401 = unauthorized;
+  $('authBanner').style.display = unauthorized ? 'block' : 'none';
+  const badge = $('liveBadge');
+  if (unauthorized) { badge.className='badge err'; badge.textContent='API key needed'; }
+  else if (status || stats) { badge.className='badge live'; badge.textContent='live'; }
+  else { badge.className='badge warn'; badge.textContent='unreachable'; }
+  if (status || stats) renderCards(status, stats);
+  if (status) renderActive(status);
+  if (runs) renderRuns(runs.items || []);
+  if (stats) renderModels(stats);
+  $('updatedAt').textContent = 'updated ' + new Date().toLocaleTimeString();
+}
+
+// Tick ages every second between polls (started_at epoch ms in data-started).
+setInterval(() => {
+  const now = Date.now();
+  document.querySelectorAll('[data-started]').forEach(el => {
+    const ms = Number(el.dataset.started);
+    if (ms) el.textContent = fmtAge((now - ms) / 1000);
+  });
+}, 1000);
+
+// Auto-refresh loop (skips while the tab is hidden).
+let timer = null;
+function armTimer() {
+  if (timer) clearInterval(timer);
+  timer = setInterval(() => { if ($('autoRefresh').checked && !document.hidden) refresh(); }, Number($('interval').value));
+}
+$('interval').addEventListener('change', armTimer);
+armTimer();
+
+async function runInference() {
+  $('output').textContent = 'Running…';
+  try {
+    const body = {model:$('model').value.trim()||'qwen3.5-9b', messages:[{role:'user',content:$('prompt').value}], max_tokens:Number($('maxTokens').value||256), temperature:Number($('temperature').value||0.2), stream:false};
+    const res = await api('/v1/chat/completions', {method:'POST', body:JSON.stringify(body)});
+    const msg = res.choices && res.choices[0] && res.choices[0].message && res.choices[0].message.content;
+    $('output').textContent = (msg||'') + '\n\n' + JSON.stringify({usage:res.usage, model:res.model, id:res.id}, null, 2);
+    await refresh();
+  } catch(e){ $('output').textContent = 'Error: ' + e.message; }
+}
+
 refresh();
 </script>
-</body></html>
+</body>
+</html>
