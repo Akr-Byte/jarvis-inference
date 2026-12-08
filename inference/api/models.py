@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import uuid
 from pathlib import Path
 
 from fastapi import Header, Request
@@ -11,12 +12,14 @@ from inference.api._common import (
     INFERENCE_PROTOCOL_VERSION,
     _attribution_headers,
     _correlation_id,
+    _error_response,
     _request_id,
     _trace_headers,
     router,
 )
 from inference.api.auth import _auth, _bearer, _require_admin
 from inference.config import settings
+from inference.errors import InferenceError
 from inference.errors import safe_exc_text as _safe_exc_text
 from inference.llamacpp_runtime import runtime
 from inference.model_registry import model_details, registry_status
@@ -224,25 +227,34 @@ async def model_registry_status(
 
 
 @router.get("/v1/models/{model_id}")
-async def model_metadata(model_id: str, authorization: str | None = Header(default=None)) -> object:
-    _auth(_bearer(authorization))
+async def model_metadata(
+    model_id: str, request: Request, authorization: str | None = Header(default=None)
+) -> object:
+    _auth(_bearer(authorization), request)
     details = model_details(model_id)
     if details is None:
-        return JSONResponse(
-            status_code=404,
-            content={"error": {"code": "UNKNOWN_MODEL", "message": f"Unknown model '{model_id}'"}},
+        return _error_response(
+            InferenceError("UNKNOWN_MODEL", f"Unknown model '{model_id}'", False, 404),
+            _request_id(request),
+            _correlation_id(request),
+            request,
         )
     return details
 
 
 @router.get("/v1/models/{model_id}/status")
 async def model_runtime_status(
-    model_id: str, authorization: str | None = Header(default=None)
+    model_id: str, request: Request, authorization: str | None = Header(default=None)
 ) -> object:
-    _auth(_bearer(authorization))
+    _auth(_bearer(authorization), request)
     details = model_details(model_id)
     if details is None:
-        return JSONResponse(status_code=404, content={"error": {"code": "UNKNOWN_MODEL"}})
+        return _error_response(
+            InferenceError("UNKNOWN_MODEL", f"Unknown model '{model_id}'", False, 404),
+            _request_id(request),
+            _correlation_id(request),
+            request,
+        )
     return {
         key: details[key]
         for key in ("id", "registered", "available", "loaded", "accepting_requests", "enabled")
@@ -250,50 +262,38 @@ async def model_runtime_status(
 
 
 async def _model_lifecycle(model_id: str, load: bool, request: Request | None = None) -> object:
+    def _lifecycle_error(code: str, message: str, status: int, retryable: bool = False):
+        return _error_response(
+            InferenceError(code, message, retryable, status),
+            _request_id(request) if request is not None else f"req-{uuid.uuid4().hex}",
+            _correlation_id(request) if request is not None else None,
+            request,
+        )
+
     _require_admin(request)  # model lifecycle is an admin operation
     details = model_details(model_id)
     if details is None or not details["registered"]:
-        return JSONResponse(
-            status_code=404,
-            content={
-                "error": {
-                    "code": "UNKNOWN_MODEL",
-                    "message": f"Model '{model_id}' is not registered",
-                }
-            },
-        )
+        return _lifecycle_error("UNKNOWN_MODEL", f"Model '{model_id}' is not registered", 404)
     if not settings.llamacpp_managed:
-        return JSONResponse(
-            status_code=409,
-            content={
-                "error": {
-                    "code": "LIFECYCLE_UNSUPPORTED",
-                    "message": "Model lifecycle control requires managed llama.cpp mode",
-                }
-            },
+        return _lifecycle_error(
+            "LIFECYCLE_UNSUPPORTED",
+            "Model lifecycle control requires managed llama.cpp mode",
+            409,
         )
     configured_ids = set(settings.llamacpp_model_map)
     default_id = settings.llamacpp_alias or Path(settings.llamacpp_model).expanduser().stem
     default_id = re.sub(r"-\d{5}-of-\d{5}$", "", default_id)
     if model_id != default_id and model_id not in configured_ids:
-        return JSONResponse(
-            status_code=409,
-            content={
-                "error": {
-                    "code": "MODEL_PROFILE_UNAVAILABLE",
-                    "message": "This model has no configured managed runtime profile",
-                }
-            },
+        return _lifecycle_error(
+            "MODEL_PROFILE_UNAVAILABLE",
+            "This model has no configured managed runtime profile",
+            409,
         )
     if not scheduler.begin_runtime_maintenance():
-        return JSONResponse(
-            status_code=409,
-            content={
-                "error": {
-                    "code": "MODEL_BUSY",
-                    "message": "Wait for active and queued requests to finish before changing runtime state",
-                }
-            },
+        return _lifecycle_error(
+            "MODEL_BUSY",
+            "Wait for active and queued requests to finish before changing runtime state",
+            409,
         )
     if load:
         # Pre-flight the target profile before unloading the working model: a
@@ -304,17 +304,11 @@ async def _model_lifecycle(model_id: str, load: bool, request: Request | None = 
         target_path = Path(target).expanduser() if target else None
         if target_path is None or not target_path.is_file():
             scheduler.end_runtime_maintenance()
-            return JSONResponse(
-                status_code=409,
-                content={
-                    "error": {
-                        "code": "MODEL_FILE_MISSING",
-                        "message": (
-                            f"The configured GGUF for '{model_id}' is missing or not a file; "
-                            "the current model was left loaded"
-                        ),
-                    }
-                },
+            return _lifecycle_error(
+                "MODEL_FILE_MISSING",
+                f"The configured GGUF for '{model_id}' is missing or not a file; "
+                "the current model was left loaded",
+                409,
             )
     try:
         if load:
@@ -327,22 +321,17 @@ async def _model_lifecycle(model_id: str, load: bool, request: Request | None = 
             await model_manager.refresh(scheduler.backend, force=True)
             return {"id": model_id, "loaded": True, "runtime": runtime.status()}
         if runtime.active_model_id != model_id:
-            return JSONResponse(
-                status_code=409,
-                content={
-                    "error": {
-                        "code": "MODEL_NOT_LOADED",
-                        "message": "The requested model is not the active runtime model",
-                    }
-                },
+            return _lifecycle_error(
+                "MODEL_NOT_LOADED",
+                "The requested model is not the active runtime model",
+                409,
             )
         await runtime.stop()
         model_manager.record_unloaded(model_id)
         return {"id": model_id, "loaded": False, "runtime": runtime.status()}
     except (RuntimeError, OSError) as exc:
-        return JSONResponse(
-            status_code=503,
-            content={"error": {"code": "RUNTIME_LIFECYCLE_FAILED", "message": _safe_exc_text(exc)}},
+        return _lifecycle_error(
+            "RUNTIME_LIFECYCLE_FAILED", _safe_exc_text(exc), 503, retryable=True
         )
     finally:
         scheduler.end_runtime_maintenance()

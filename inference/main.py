@@ -32,6 +32,49 @@ from inference.llamacpp_runtime import runtime, validate_runtime_tuning
 from inference.scheduler import scheduler
 
 
+def _ids_from_header_getter(get):
+    """Validated (request_id, correlation_id) from a header getter.
+
+    Request ids fall back to a freshly minted ``req-<uuid>`` so error
+    envelopes always carry the id the response headers advertise.
+    """
+    request_id = (
+        safe_request_id(get("x-request-id"))
+        or safe_request_id(get("X-Request-ID"))
+        or f"req-{uuid.uuid4().hex}"
+    )
+    correlation_id = safe_request_id(get("x-correlation-id")) or safe_request_id(
+        get("X-Correlation-ID")
+    )
+    return request_id, correlation_id
+
+
+def _handler_ids(request: Request) -> tuple[str, str | None]:
+    request_id = (
+        safe_request_id(request.headers.get("X-Request-ID"))
+        or safe_request_id(getattr(request.state, "request_id", None))
+        or f"req-{uuid.uuid4().hex}"
+    )
+    correlation_id = safe_request_id(request.headers.get("X-Correlation-ID"))
+    return request_id, correlation_id
+
+
+def _with_id_headers(
+    headers: dict[str, str] | None, request_id: str, correlation_id: str | None
+) -> dict[str, str]:
+    merged = dict(headers or {})
+    merged["X-Request-ID"] = request_id
+    if correlation_id:
+        merged.setdefault("X-Correlation-ID", correlation_id)
+    return merged
+
+
+def _inject_correlation(content: dict, correlation_id: str | None) -> dict:
+    if correlation_id and isinstance(content.get("error"), dict):
+        content["error"].setdefault("correlation_id", correlation_id)
+    return content
+
+
 class BodyLimitMiddleware:
     """Reject oversized POST bodies before pydantic validation (GW-5).
 
@@ -57,13 +100,19 @@ class BodyLimitMiddleware:
         # (request-smuggling / cap-bypass), regardless of ordering.
         transfer_encoding = (headers.get("transfer-encoding") or "").lower()
         if "chunked" in transfer_encoding or (transfer_encoding and headers.get("content-length")):
+            _req_id, _corr_id = _ids_from_header_getter(headers.get)
             await JSONResponse(
                 status_code=411,
-                content=error_payload(
-                    "LENGTH_REQUIRED",
-                    "chunked requests are not accepted; send "
-                    "content-length so the request size can be enforced",
+                content=_inject_correlation(
+                    error_payload(
+                        "LENGTH_REQUIRED",
+                        "chunked requests are not accepted; send "
+                        "content-length so the request size can be enforced",
+                        request_id=_req_id,
+                    ),
+                    _corr_id,
                 ),
+                headers=_with_id_headers(None, _req_id, _corr_id),
             )(scope, receive, send)
             return
         try:
@@ -75,12 +124,18 @@ class BodyLimitMiddleware:
         limit = int(settings.max_request_body_mib * 1024 * 1024)
         too_long = length < 0 or length > limit
         if too_long:
+            _req_id, _corr_id = _ids_from_header_getter(headers.get)
             await JSONResponse(
                 status_code=413,
-                content=error_payload(
-                    "REQUEST_TOO_LARGE",
-                    f"request body exceeds the {settings.max_request_body_mib:g} MiB limit",
+                content=_inject_correlation(
+                    error_payload(
+                        "REQUEST_TOO_LARGE",
+                        f"request body exceeds the {settings.max_request_body_mib:g} MiB limit",
+                        request_id=_req_id,
+                    ),
+                    _corr_id,
                 ),
+                headers=_with_id_headers(None, _req_id, _corr_id),
             )(scope, receive, send)
             return
         await self.app(scope, receive, send)
@@ -183,14 +238,27 @@ class RateLimitMiddleware:
             blocked = not decision.allowed
             retry_after = max(1, int(decision.retry_after_seconds))
         if blocked:
+            _req_id, _corr_id = _ids_from_header_getter(headers.get)
             await JSONResponse(
                 status_code=429,
-                content=error_payload("RATE_LIMITED", "rate limit exceeded", retryable=True),
-                headers={
-                    "X-RateLimit-Limit": str(settings.rate_limit_requests),
-                    "X-RateLimit-Remaining": "0",
-                    "Retry-After": str(retry_after),
-                },
+                content=_inject_correlation(
+                    error_payload(
+                        "RATE_LIMITED",
+                        "rate limit exceeded",
+                        retryable=True,
+                        request_id=_req_id,
+                    ),
+                    _corr_id,
+                ),
+                headers=_with_id_headers(
+                    {
+                        "X-RateLimit-Limit": str(settings.rate_limit_requests),
+                        "X-RateLimit-Remaining": "0",
+                        "Retry-After": str(retry_after),
+                    },
+                    _req_id,
+                    _corr_id,
+                ),
             )(scope, receive, send)
             return
         await self.app(scope, receive, send)
@@ -239,9 +307,7 @@ app.include_router(router)
 @app.exception_handler(HTTPException)
 async def _http_exception_handler(request: Request, exc: HTTPException):
     """Uniform OpenAI-compatible error envelope for auth/protocol/404 errors."""
-    request_id = (
-        safe_request_id(getattr(request.state, "request_id", None)) or f"req-{uuid.uuid4().hex}"
-    )
+    request_id, correlation_id = _handler_ids(request)
     headers = getattr(exc, "headers", None)
     content = error_payload(
         _http_code(exc.status_code),
@@ -249,29 +315,32 @@ async def _http_exception_handler(request: Request, exc: HTTPException):
         retryable=exc.status_code in (429, 503, 504),
         request_id=request_id,
     )
+    _inject_correlation(content, correlation_id)
     # Preserve FastAPI-style `detail` for backward compatibility.
     content["detail"] = exc.detail
     return JSONResponse(
         status_code=exc.status_code,
         content=content,
-        headers=headers,
+        headers=_with_id_headers(dict(headers) if headers else None, request_id, correlation_id),
     )
 
 
 @app.exception_handler(RequestValidationError)
 async def _validation_exception_handler(request: Request, exc: RequestValidationError):
     """Uniform `UNSUPPORTED_PARAMETER`/`VALIDATION_ERROR` envelope instead of `{"detail"}`."""
-    request_id = (
-        safe_request_id(getattr(request.state, "request_id", None)) or f"req-{uuid.uuid4().hex}"
-    )
+    request_id, correlation_id = _handler_ids(request)
     return JSONResponse(
         status_code=422,
-        content=error_payload(
-            "VALIDATION_ERROR",
-            "request validation failed",
-            request_id=request_id,
-            details=exc.errors() if exc else [],
+        content=_inject_correlation(
+            error_payload(
+                "VALIDATION_ERROR",
+                "request validation failed",
+                request_id=request_id,
+                details=exc.errors() if exc else [],
+            ),
+            correlation_id,
         ),
+        headers=_with_id_headers(None, request_id, correlation_id),
     )
 
 
@@ -283,17 +352,19 @@ async def _inference_error_handler(request: Request, exc: InferenceError):
     leaks a 500 when an `InferenceError` is raised outside a route's own
     try/except (e.g. a `frontier` validation error or `_context_limits`).
     """
-    request_id = (
-        safe_request_id(getattr(request.state, "request_id", None)) or f"req-{uuid.uuid4().hex}"
-    )
+    request_id, correlation_id = _handler_ids(request)
     return JSONResponse(
         status_code=exc.status_code,
-        content=error_payload(
-            exc.code,
-            exc.message,
-            retryable=exc.retryable,
-            request_id=request_id,
+        content=_inject_correlation(
+            error_payload(
+                exc.code,
+                exc.message,
+                retryable=exc.retryable,
+                request_id=request_id,
+            ),
+            correlation_id,
         ),
+        headers=_with_id_headers(None, request_id, correlation_id),
     )
 
 

@@ -93,10 +93,14 @@ def test_embeddings_echo_traceparent(monkeypatch) -> None:
 def test_stream_echoes_traceparent(monkeypatch) -> None:
     lease = StreamLease(model="qwen3:1.7b", request_id="stream-request")
 
-    async def fake_prepare(body: dict, *, request_id: str | None = None) -> StreamLease:
+    async def fake_prepare(
+        body: dict, *, request_id: str | None = None, tenant=None, actor=None
+    ) -> StreamLease:
         return lease
 
-    async def fake_stream(payload: dict, request_id: str | None = None, *, lease=None):
+    async def fake_stream(
+        payload: dict, request_id: str | None = None, *, lease=None, tenant=None, actor=None
+    ):
         async def _events():
             yield "[DONE]"
 

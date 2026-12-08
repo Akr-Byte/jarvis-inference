@@ -215,6 +215,7 @@ class LlamaCppRuntime:
                 "--help",
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.STDOUT,
+                env=_scrubbed_child_env(),
             )
             output, _ = await asyncio.wait_for(probe.communicate(), timeout=10)
         except TimeoutError as exc:
@@ -698,6 +699,7 @@ class LlamaCppRuntime:
                             stdout=asyncio.subprocess.PIPE,
                             stderr=asyncio.subprocess.STDOUT,
                             start_new_session=True,
+                            env=_scrubbed_child_env(),
                         )
                         self.last_return_code = None
                         self._attach_log_capture()

@@ -308,7 +308,9 @@ def test_queue_timeout_returns_retry_after(monkeypatch) -> None:
 
 
 def test_stream_queue_timeout_returns_retry_after(monkeypatch) -> None:
-    async def timed_out_stream(payload: dict, request_id: str | None = None):
+    async def timed_out_stream(
+        payload: dict, request_id: str | None = None, *, tenant=None, actor=None
+    ):
         raise InferenceError("QUEUE_TIMEOUT", "queue wait expired", True, 429)
 
     monkeypatch.setattr(scheduler, "prepare_stream", timed_out_stream)
@@ -329,7 +331,9 @@ def test_stream_queue_timeout_returns_retry_after(monkeypatch) -> None:
 def test_stream_backend_error_is_emitted_as_sse_event(monkeypatch) -> None:
     lease = StreamLease(model="qwen3:1.7b", request_id="stream-request")
 
-    async def prepared_stream(payload: dict, request_id: str | None = None) -> StreamLease:
+    async def prepared_stream(
+        payload: dict, request_id: str | None = None, *, tenant=None, actor=None
+    ) -> StreamLease:
         return lease
 
     async def failing_stream(
@@ -397,7 +401,9 @@ def test_frontier_parameters_are_not_rejected_as_unsupported(monkeypatch) -> Non
 def _prepare_stream_stub(monkeypatch, events: list[str]) -> StreamLease:
     lease = StreamLease(model="qwen3:1.7b", request_id="stream-request")
 
-    async def prepared_stream(payload: dict, request_id: str | None = None) -> StreamLease:
+    async def prepared_stream(
+        payload: dict, request_id: str | None = None, *, tenant=None, actor=None
+    ) -> StreamLease:
         return lease
 
     async def fake_stream(payload: dict, request_id: str | None = None, *, lease=None):
