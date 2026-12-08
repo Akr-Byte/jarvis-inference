@@ -139,9 +139,46 @@ def stats() -> dict[str, Any]:
     completion = sum(int(r.get("completion_tokens") or 0) for r in rows)
     prompt = sum(int(r.get("prompt_tokens") or 0) for r in rows)
     latency = sum(int(r.get("latency_ms") or 0) for r in rows)
-    tps = [float(r["tokens_per_second"]) for r in rows if r.get("tokens_per_second") is not None]
+
+    # Weighted rates (sum(tokens)/sum(seconds)), NOT mean-of-per-run-ratios:
+    # the latter is dominated by queued short jobs whose wall-clock includes
+    # minutes of queue wait (observed 0.017 tok/s rows dragging the mean).
+    # Embeddings have no decode phase and are excluded from both rates.
+    decode_tokens = 0.0
+    decode_seconds = 0.0
+    prefill_tokens = 0.0
+    prefill_seconds = 0.0
     models: dict[str, dict[str, Any]] = {}
+    sources: dict[str, dict[str, Any]] = {}
+    kinds: dict[str, dict[str, Any]] = {}
     for r in rows:
+        kind = str(r.get("kind") or "chat")
+        source = str(r.get("source") or "unknown")
+        comp = int(r.get("completion_tokens") or 0)
+        gen = float(r.get("generation_seconds") or 0)
+        prompt_n = int(r.get("prompt_tokens") or 0)
+        ttft = float(r.get("time_to_first_token_seconds") or 0)
+
+        k = kinds.setdefault(kind, {"runs": 0, "total_tokens": 0, "completion_tokens": 0})
+        k["runs"] += 1
+        k["total_tokens"] += int(r.get("total_tokens") or 0)
+        k["completion_tokens"] += comp
+
+        s = sources.setdefault(
+            source,
+            {
+                "source": source,
+                "runs": 0,
+                "total_tokens": 0,
+                "completion_tokens": 0,
+                "_decode_tokens": 0.0,
+                "_decode_seconds": 0.0,
+            },
+        )
+        s["runs"] += 1
+        s["total_tokens"] += int(r.get("total_tokens") or 0)
+        s["completion_tokens"] += comp
+
         m = models.setdefault(
             str(r.get("model") or "unknown"),
             {
@@ -150,15 +187,31 @@ def stats() -> dict[str, Any]:
                 "total_tokens": 0,
                 "completion_tokens": 0,
                 "latency_ms": 0,
-                "tokens_per_second": [],
+                "_decode_tokens": 0.0,
+                "_decode_seconds": 0.0,
             },
         )
         m["runs"] += 1
         m["total_tokens"] += int(r.get("total_tokens") or 0)
-        m["completion_tokens"] += int(r.get("completion_tokens") or 0)
+        m["completion_tokens"] += comp
         m["latency_ms"] += int(r.get("latency_ms") or 0)
-        if r.get("tokens_per_second") is not None:
-            m["tokens_per_second"].append(float(r["tokens_per_second"]))
+
+        if kind != "embeddings":
+            if gen > 0 and comp > 0:
+                decode_tokens += comp
+                decode_seconds += gen
+                s["_decode_tokens"] += comp
+                s["_decode_seconds"] += gen
+                m["_decode_tokens"] += comp
+                m["_decode_seconds"] += gen
+            if ttft > 0 and prompt_n > 0:
+                prefill_tokens += prompt_n
+                prefill_seconds += ttft
+
+    def _weighted(tokens: float, seconds: float) -> float | None:
+        return round(tokens / seconds, 3) if seconds > 0 else None
+
+    decode_tps = _weighted(decode_tokens, decode_seconds)
     model_rows = []
     for m in models.values():
         model_rows.append(
@@ -168,17 +221,31 @@ def stats() -> dict[str, Any]:
                 "total_tokens": m["total_tokens"],
                 "completion_tokens": m["completion_tokens"],
                 "avg_latency_ms": m["latency_ms"] / max(1, m["runs"]),
-                "tokens_per_second": sum(m["tokens_per_second"]) / len(m["tokens_per_second"])
-                if m["tokens_per_second"]
-                else None,
+                "tokens_per_second": _weighted(m["_decode_tokens"], m["_decode_seconds"]),
             }
         )
+    source_rows = []
+    for s in sources.values():
+        source_rows.append(
+            {
+                "source": s["source"],
+                "runs": s["runs"],
+                "total_tokens": s["total_tokens"],
+                "completion_tokens": s["completion_tokens"],
+                "tokens_per_second": _weighted(s["_decode_tokens"], s["_decode_seconds"]),
+            }
+        )
+    source_rows.sort(key=lambda s: s["runs"], reverse=True)
     return {
         "runs": total,
         "prompt_tokens": prompt,
         "completion_tokens": completion,
         "total_tokens": total_tokens,
         "avg_latency_ms": latency / total if total else 0.0,
-        "tokens_per_second": sum(tps) / len(tps) if tps else None,
+        "tokens_per_second": decode_tps,
+        "decode_tokens_per_second": decode_tps,
+        "prefill_tokens_per_second": _weighted(prefill_tokens, prefill_seconds),
+        "by_source": source_rows,
+        "by_kind": kinds,
         "models": model_rows,
     }

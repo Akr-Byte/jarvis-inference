@@ -212,6 +212,22 @@ class LlamaCppBackend:
             raise InferenceError("BACKEND_ERROR", "embeddings count/content mismatch", False, 400)
         return vectors
 
+    @staticmethod
+    def _inference_from_timings(timings: Any) -> dict[str, Any]:
+        """llama.cpp reports real prefill/decode durations; surface them so
+        run records get true generation_seconds (tok/s) instead of
+        wall-clock fallbacks diluted by queue waits."""
+        if not isinstance(timings, dict):
+            return {}
+        inference: dict[str, Any] = {}
+        predicted_ms = float(timings.get("predicted_ms") or 0)
+        if predicted_ms > 0:
+            inference["generation_seconds"] = predicted_ms / 1000.0
+        prompt_ms = float(timings.get("prompt_ms") or 0)
+        if prompt_ms > 0:
+            inference["prompt_seconds"] = prompt_ms / 1000.0
+        return inference
+
     async def chat(self, model: str, payload: dict[str, Any]) -> dict[str, Any]:
         if not self.base_url:
             raise InferenceError(
@@ -236,7 +252,13 @@ class LlamaCppBackend:
             ) from exc
         except httpx.HTTPError as exc:
             raise InferenceError("BACKEND_UNAVAILABLE", str(exc), True, 503) from exc
-        return response.json()
+        result = response.json()
+        inference = self._inference_from_timings(
+            result.get("timings") if isinstance(result, dict) else None
+        )
+        if inference:
+            result["_inference"] = inference
+        return result
 
     async def stream(self, model: str, payload: dict[str, Any]) -> AsyncIterator[str]:
         if not self.base_url:

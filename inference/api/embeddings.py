@@ -5,11 +5,13 @@ from fastapi.responses import JSONResponse
 
 # Protocol v1 is required by the pinned Core release; these aliases keep the
 from inference.api._common import (
+    _accepts_kwarg,
     _attribution_headers,
     _correlation_id,
     _encode_embedding,
     _error_response,
     _request_id,
+    _request_source,
     _trace_headers,
     router,
 )
@@ -32,7 +34,16 @@ async def embeddings(
     model = payload.model or settings.default_embedding_model
     inputs = [payload.input] if isinstance(payload.input, str) else payload.input
     try:
-        vectors = await scheduler.embeddings(model, inputs, request_id=request_id)
+        vectors = await scheduler.embeddings(
+            model,
+            inputs,
+            request_id=request_id,
+            **(
+                {"source": _request_source(request)}
+                if _accepts_kwarg(scheduler.embeddings, "source")
+                else {}
+            ),
+        )
     except InferenceError as exc:
         return _error_response(exc, request_id, correlation_id, request)
     estimated_tokens = max(1, (sum(len(str(item)) for item in inputs) + 2 * len(inputs)) // 3)

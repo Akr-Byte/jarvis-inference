@@ -11,8 +11,8 @@ REQUESTS = Counter("inference_requests_total", "Inference requests.", ["model", 
 # headers and structured access logs instead.
 ATTRIBUTED_REQUESTS = Counter(
     "inference_attributed_requests_total",
-    "Requests by consumer attribution scope.",
-    ["model", "scope"],
+    "Requests by consumer attribution scope and source client.",
+    ["model", "scope", "source"],
 )
 LATENCY = Histogram("inference_request_duration_seconds", "Inference request duration.", ["model"])
 QUEUE_WAIT = Histogram(
