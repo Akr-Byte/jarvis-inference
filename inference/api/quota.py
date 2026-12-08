@@ -7,7 +7,7 @@ from fastapi import HTTPException, Request
 # Protocol v1 is required by the pinned Core release; these aliases keep the
 from inference.api._common import _safe_attribution
 from inference.config import settings
-from inference.runs import list_runs
+from inference.runs import tenant_token_events, tenant_token_total
 
 _TENANT_REQUEST_COUNTS: dict[str, int] = {}
 _TENANT_REQUEST_WINDOWS: dict[str, list[float]] = {}
@@ -57,26 +57,12 @@ def _run_created_at_epoch(run: dict) -> float:
 def _tenant_token_usage(
     tenant: str, period_seconds: float = 0.0, *, _now: float | None = None
 ) -> list[tuple[float, int]]:
-    """`(created_at_epoch, total_tokens)` for runs in-window, oldest first."""
-    import time
+    """`(created_at_epoch, total_tokens)` for runs in-window, oldest first.
 
-    now = time.time() if _now is None else _now
-    cutoff = now - period_seconds if period_seconds > 0 else None
-    usage: list[tuple[float, int]] = []
-    for run in list_runs(limit=1_000_000, tenant=tenant):
-        created = _run_created_at_epoch(run)
-        if cutoff is not None:
-            if created <= 0 or created < cutoff:
-                continue
-        try:
-            total = int(run.get("total_tokens") or 0)
-        except (TypeError, ValueError):
-            total = 0
-        if total <= 0:
-            continue
-        usage.append((created if created > 0 else now, total))
-    usage.sort(key=lambda item: item[0])
-    return usage
+    Served from incremental per-tenant counters maintained by record_run —
+    never scans run history on the auth hot path.
+    """
+    return tenant_token_events(tenant, period_seconds, now=_now)
 
 
 def _token_quota_retry_after(
@@ -272,10 +258,4 @@ def _tenant_used_tokens(tenant: str, period_seconds: float = 0.0) -> int:
     """Tokens consumed. `period_seconds=0` = lifetime; `>0` = rolling window."""
     if period_seconds and period_seconds > 0:
         return sum(tokens for _created, tokens in _tenant_token_usage(tenant, period_seconds))
-    total = 0
-    for run in list_runs(limit=1_000_000, tenant=tenant):
-        try:
-            total += int(run.get("total_tokens") or 0)
-        except (TypeError, ValueError):
-            continue
-    return total
+    return tenant_token_total(tenant)

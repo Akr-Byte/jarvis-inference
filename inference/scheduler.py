@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import math
 import time
 import uuid
@@ -74,6 +75,8 @@ from inference.scheduler_routing import (  # noqa: F401  (re-exported for caller
     _require_capability,
 )
 
+logger = logging.getLogger(__name__)
+
 
 class StreamLine(str):
     """A raw SSE line carrying its decoded JSON event for downstream reuse."""
@@ -102,6 +105,8 @@ class StreamLease:
     circuit: CircuitBreaker | None = None
     cache_key: str | None = None
     lease_key: str = ""
+    slot_key: str = ""
+    queue_seconds: float | None = None
     tenant: str | None = None
     actor: str | None = None
     source: str | None = None
@@ -141,6 +146,7 @@ class Scheduler:
         )
         self._active: dict[str, dict[str, Any]] = {}
         self._embedding_cache: OrderedDict[tuple[str, str], list[float]] = OrderedDict()
+        self._embedding_cache_bytes = 0
         self._leases: dict[str, StreamLease] = {}
         self._model_active: dict[str, int] = {}
         self._provider_active: dict[str, int] = {}
@@ -313,7 +319,7 @@ class Scheduler:
         tenant: str | None = None,
         actor: str | None = None,
         source: str | None = None,
-    ) -> None:
+    ) -> str:
         # One deadline governs both waits: previously each wait got a fresh
         # queue_timeout budget, so worst-case queueing was 2x the configured
         # limit despite the error message.
@@ -373,6 +379,7 @@ class Scheduler:
             "provider_semaphore": provider_semaphore,
             "started_at": time.time(),
             "started_monotonic": time.perf_counter(),
+            "last_progress_monotonic": time.perf_counter(),
             "kind": kind,
             "tenant": tenant,
             "actor": actor,
@@ -390,8 +397,9 @@ class Scheduler:
             ACTIVE_REQUEST_AGE.set(max(0.0, time.perf_counter() - oldest))
         else:
             ACTIVE_REQUEST_AGE.set(0)
+        return slot_key
 
-    def _note_stream_progress(self, request_id: str, content: str = "") -> None:
+    def _note_stream_progress(self, slot_key: str, content: str = "") -> None:
         """Credit one streamed chunk to the active entry (dashboard visibility).
 
         Backends emit roughly one chunk per generated token (llama.cpp SSE
@@ -399,11 +407,18 @@ class Scheduler:
         of completion tokens until the terminal usage event lands. Entries
         are at most MAX_CONCURRENT_REQUESTS, so the scan is trivial.
         """
-        for entry in getattr(self, "_active", {}).values():
-            if entry.get("request_id") == request_id:
-                entry["streamed_chunks"] = int(entry.get("streamed_chunks") or 0) + 1
-                entry["streamed_chars"] = int(entry.get("streamed_chars") or 0) + len(content)
-                return
+        entry = getattr(self, "_active", {}).get(slot_key)
+        if entry is None:
+            # Backcompat for callers passing the echoed request_id when unique.
+            for candidate in getattr(self, "_active", {}).values():
+                if candidate.get("request_id") == slot_key:
+                    entry = candidate
+                    break
+        if entry is None:
+            return
+        entry["streamed_chunks"] = int(entry.get("streamed_chunks") or 0) + 1
+        entry["streamed_chars"] = int(entry.get("streamed_chars") or 0) + len(content)
+        entry["last_progress_monotonic"] = time.perf_counter()
 
     @staticmethod
     def _apply_sampling_defaults(payload: dict[str, Any], route: ResolvedRoute) -> dict[str, Any]:
@@ -446,15 +461,11 @@ class Scheduler:
                 self._provider_active.pop(provider, None)
             PROVIDER_ACTIVE.labels(provider=provider).set(count)
 
-    def _release_slot(self, request_id: str, model: str) -> None:
-        entry = self._active.pop(request_id, None)
-        if entry is None:
-            # The slot key may be a disambiguated `request_id#n`; find one
-            # still-active entry for this request (GW-15 sweep uses raw key).
-            for key, value in list(self._active.items()):
-                if value.get("request_id") == request_id:
-                    entry = self._active.pop(key)
-                    break
+    def _release_slot(self, slot_key: str, model: str) -> None:
+        # Direct slot-key pop only: callers thread the exact key returned by
+        # _acquire_slot, so duplicate client request IDs can never release
+        # the WRONG request's slot/semaphores.
+        entry = self._active.pop(slot_key, None)
         if entry is None:
             # The slot was already reclaimed by the stale sweeper (GW-15);
             # releasing again would double-count the semaphore.
@@ -497,34 +508,44 @@ class Scheduler:
     def sweep_stale(self) -> list[str]:
         """Reclaim slots held by abandoned requests (GW-15).
 
-        A streaming generator that is never consumed holds its semaphore slot
-        and leaves ACTIVE_MODEL at 1 forever because its cleanup finally never
-        runs. Any entry in ``_active`` older than ``stale_request_seconds``
-        cannot be a legitimately running request, so it is force-released
-        here. Returns the swept request ids.
+        Streams are swept on IDLE age (no chunk progress for longer than
+        1.1x the stream timeout), matching the per-chunk idle deadline in
+        the read loop: a stream still producing tokens is never killed for
+        being old, however long its total generation runs. Non-streaming
+        kinds use total age against their own timeouts. Returns swept keys.
         """
-        limit = self.stale_request_seconds
         now = time.perf_counter()
         swept: list[str] = []
-        for request_id, entry in list(self._active.items()):
-            if now - entry["started_monotonic"] <= limit:
+        for slot_key, entry in list(self._active.items()):
+            kind = entry.get("kind") or "chat"
+            started = entry["started_monotonic"]
+            if kind == "stream":
+                last = entry.get("last_progress_monotonic") or started
+                if now - last <= 1.1 * settings.stream_timeout_seconds:
+                    continue
+            elif kind == "embeddings":
+                if now - started <= 1.1 * settings.embedding_timeout_seconds:
+                    continue
+            elif now - started <= 1.1 * settings.chat_timeout_seconds:
                 continue
             model = entry["model"]
-            self._active.pop(request_id, None)
+            self._active.pop(slot_key, None)
             self._semaphore.release()
             self._release_provider_entry(entry)
             ACTIVE_REQUESTS.dec()
             STALE_REQUESTS.inc()
-            swept.append(request_id)
-            lease_key = request_id
-            lease = self._leases.pop(lease_key, None)
-            if lease is None:
-                for key, value in list(self._leases.items()):
-                    if value.request_id == request_id or key == request_id:
-                        lease_key = key
-                        lease = self._leases.pop(key)
-                        break
+            swept.append(slot_key)
+            lease = None
+            lease_key_found = None
+            for key, value in list(self._leases.items()):
+                if getattr(value, "slot_key", "") == slot_key or value.request_id == entry.get(
+                    "request_id"
+                ):
+                    lease_key_found = key
+                    lease = value
+                    break
             if lease is not None:
+                self._leases.pop(lease_key_found, None)
                 # The sweep already released the slot. Marking the lease released
                 # prevents a late `release_stream` from releasing it twice, and
                 # cancelling the driving task stops the abandoned backend
@@ -679,15 +700,15 @@ class Scheduler:
             }
         )
 
-    async def _prepare(self, model: str, *, chat: bool = True) -> bool:
+    async def _prepare(self, model: str, *, chat: bool = True) -> tuple[bool, bool]:
         route = self._resolve_model(model) if chat else self._resolve_embedding(model)
         if chat:
             model_manager.validate_chat(model)
         else:
             model_manager.validate(model)
-        self._check_circuit(route.circuit, route.provider)
+        was_half_open = self._check_circuit(route.circuit, route.provider)
         try:
-            return await asyncio.wait_for(
+            warm = await asyncio.wait_for(
                 model_manager.ensure_available(
                     route.backend,
                     route.upstream_model,
@@ -698,6 +719,7 @@ class Scheduler:
                 if settings.chat_timeout_seconds < 30
                 else min(settings.chat_timeout_seconds, 300.0),
             )
+            return warm, was_half_open
         except TimeoutError as exc:
             error = InferenceError("MODEL_TIMEOUT", "model preparation timed out", True, 504)
             self._backend_failure(error, route)
@@ -740,7 +762,11 @@ class Scheduler:
             for idx, chunks in pending.items():
                 flat.extend(chunks)
                 spans.append((idx, [float(rough_token_estimate(c)) for c in chunks]))
-            vectors = await route.backend.embeddings(route.upstream_model, flat)
+            vectors: list[list[float]] = []
+            for _off in range(0, len(flat), 32):
+                vectors.extend(
+                    await route.backend.embeddings(route.upstream_model, flat[_off : _off + 32])
+                )
             if len(vectors) != len(flat):
                 raise InferenceError(
                     "BACKEND_ERROR",
@@ -773,9 +799,14 @@ class Scheduler:
                         route.model,
                         hashlib.sha256(str(inputs[idx]).encode("utf-8")).hexdigest(),
                     )
+                    old_vec = cache.get(ckey)
+                    if old_vec is not None:
+                        self._embedding_cache_bytes -= len(old_vec) * 28
                     cache[ckey] = list(pooled)
-                    while len(cache) > 1024:
-                        cache.popitem(last=False)
+                    self._embedding_cache_bytes += len(pooled) * 28
+                    while len(cache) > 1024 or self._embedding_cache_bytes > 64 * 1024 * 1024:
+                        _k, _v = cache.popitem(last=False)
+                        self._embedding_cache_bytes -= len(_v) * 28
         return [r if r is not None else [] for r in results]
 
     async def embeddings(
@@ -820,6 +851,48 @@ class Scheduler:
                 400,
             )
         request_id = request_id or self._new_request_id()
+        _cache = getattr(self, "_embedding_cache", None)
+        if _cache is not None and inputs:
+            _keys = [
+                (route.model, hashlib.sha256(str(t).encode("utf-8")).hexdigest()) for t in inputs
+            ]
+            if all(k in _cache for k in _keys):
+                # Full cache hit: skip queue/slot/backend entirely (pure
+                # function of model+text), still record + meter the run.
+                _hit_started = time.perf_counter()
+                vectors = []
+                for _k in _keys:
+                    _cache.move_to_end(_k)
+                    vectors.append(list(_cache[_k]))
+                estimated_tokens = max(
+                    1,
+                    (sum(len(str(item)) for item in inputs) + 2 * len(inputs)) // 3,
+                )
+                try:
+                    record_run(
+                        {
+                            "run_id": request_id,
+                            "request_id": request_id,
+                            "model": model,
+                            "provider": route.provider,
+                            "status": "succeeded",
+                            "stream": False,
+                            "prompt_tokens": estimated_tokens,
+                            "total_tokens": estimated_tokens,
+                            "latency_ms": int((time.perf_counter() - _hit_started) * 1000),
+                            "kind": "embeddings",
+                            "source": source or "unknown",
+                        }
+                    )
+                except Exception:
+                    logger.debug("record_run failed for cached embeddings", exc_info=True)
+                route.circuit.success()
+                self._record_circuit(route.circuit, route.provider)
+                REQUESTS.labels(model=model, status="success").inc()
+                PROVIDER_REQUESTS.labels(
+                    provider=route.provider, model=model, status="success"
+                ).inc()
+                return vectors
         self._enqueue()
         enqueued = time.perf_counter()
         acquired = False
@@ -828,13 +901,14 @@ class Scheduler:
         started = time.perf_counter()
         try:
             try:
-                await self._acquire_slot(model, enqueued, request_id, route, kind="embeddings")
+                slot_key = await self._acquire_slot(
+                    model, enqueued, request_id, route, kind="embeddings"
+                )
                 acquired = True
                 self._dequeue()
                 queued = False
-                trial_started = True
                 try:
-                    warm = await self._prepare(model, chat=False)
+                    warm, trial_started = await self._prepare(model, chat=False)
                 except InferenceError:
                     # `_prepare` records `_backend_failure` + releases the
                     # half-open trial; nothing more to record here (GW-15).
@@ -849,7 +923,8 @@ class Scheduler:
                     # `_prepare` started a half-open trial; rejecting admission
                     # produces no verdict, so release the trial (GW-15).
                     RESOURCE_REJECTIONS.inc()
-                    route.circuit.abandon_trial()
+                    if trial_started:
+                        route.circuit.abandon_trial()
                     raise
                 model_manager.activate(model, warm)
                 self._activate_model(model)
@@ -982,7 +1057,7 @@ class Scheduler:
                 raise
         finally:
             if acquired:
-                self._release_slot(request_id, model)
+                self._release_slot(slot_key, model)
             if queued:
                 await self._release()
 
@@ -1086,7 +1161,7 @@ class Scheduler:
         started = time.perf_counter()
         try:
             try:
-                await self._acquire_slot(
+                slot_key = await self._acquire_slot(
                     model,
                     enqueued,
                     request_id,
@@ -1099,9 +1174,8 @@ class Scheduler:
                 acquired = True
                 self._dequeue()
                 queued = False
-                trial_started = True
                 try:
-                    warm = await self._prepare(model)
+                    warm, trial_started = await self._prepare(model)
                 except InferenceError:
                     # `_prepare` records `_backend_failure` + releases the
                     # half-open trial; nothing more to record here (GW-15).
@@ -1116,7 +1190,8 @@ class Scheduler:
                     # `_prepare` started a half-open trial; rejecting admission
                     # produces no verdict, so release the trial (GW-15).
                     RESOURCE_REJECTIONS.inc()
-                    route.circuit.abandon_trial()
+                    if trial_started:
+                        route.circuit.abandon_trial()
                     raise
                 model_manager.activate(model, warm)
                 self._activate_model(model)
@@ -1147,6 +1222,7 @@ class Scheduler:
                         source=source,
                         actor=actor,
                         wall_seconds=max(0.0, time.perf_counter() - started),
+                        queue_seconds=max(0.0, time.perf_counter() - enqueued),
                     )
                     REQUESTS.labels(model=model, status="success").inc()
                     PROVIDER_REQUESTS.labels(
@@ -1202,7 +1278,7 @@ class Scheduler:
                 raise
         finally:
             if acquired:
-                self._release_slot(request_id, model)
+                self._release_slot(slot_key, model)
             if queued:
                 await self._release()
 
@@ -1236,7 +1312,7 @@ class Scheduler:
         lease_created = False
         trial_started = False
         try:
-            await self._acquire_slot(
+            slot_key = await self._acquire_slot(
                 route.model,
                 enqueued,
                 request_id,
@@ -1254,9 +1330,8 @@ class Scheduler:
             # the context window per fallback backend (its window may differ).
             attempted = {route.model}
             while True:
-                trial_started = True
                 try:
-                    warm = await self._prepare(route.model)
+                    warm, trial_started = await self._prepare(route.model)
                     break
                 except InferenceError as exc:
                     # `_prepare` records `_backend_failure` + releases the
@@ -1272,7 +1347,7 @@ class Scheduler:
                         model=route.model, fallback=fallback.model, reason=exc.code
                     ).inc()
                     attempted.add(fallback.model)
-                    self._release_slot(request_id, route.model)
+                    self._release_slot(slot_key, route.model)
                     acquired = False
                     route = fallback
                     payload = await _admit_context_window(
@@ -1283,7 +1358,7 @@ class Scheduler:
                     )
                     payload = dict(payload)
                     payload.setdefault("max_tokens", settings.max_output_tokens)
-                    await self._acquire_slot(
+                    slot_key = await self._acquire_slot(
                         route.model,
                         enqueued,
                         request_id,
@@ -1300,7 +1375,8 @@ class Scheduler:
                 # `_prepare` started a half-open trial; rejecting admission
                 # produces no verdict, so release the trial (GW-15).
                 RESOURCE_REJECTIONS.inc()
-                route.circuit.abandon_trial()
+                if trial_started:
+                    route.circuit.abandon_trial()
                 raise
             model_manager.activate(route.model, warm)
             self._activate_model(route.model)
@@ -1321,6 +1397,8 @@ class Scheduler:
                 circuit_trial_started=trial_started,
             )
             lease.lease_key = f"{request_id}#{uuid.uuid4().hex}"
+            lease.slot_key = slot_key
+            lease.queue_seconds = max(0.0, time.perf_counter() - enqueued)
             self._leases[lease.lease_key] = lease
             lease_created = True
             return lease
@@ -1333,7 +1411,7 @@ class Scheduler:
         finally:
             # Preparation failures must not leak the semaphore or queue token.
             if acquired and not lease_created:
-                self._release_slot(request_id, route.model)
+                self._release_slot(slot_key, route.model)
             if queued:
                 await self._release()
 
@@ -1344,7 +1422,7 @@ class Scheduler:
         lease.released = True
         self._leases.pop(lease.lease_key or lease.request_id, None)
         self._deactivate_model(lease.model)
-        self._release_slot(lease.request_id, lease.model)
+        self._release_slot(lease.slot_key or lease.request_id, lease.model)
 
     async def stream(
         self,
@@ -1391,6 +1469,7 @@ class Scheduler:
         cached_tokens = 0
         reasoning_tokens = 0
         stream_total: int | None = None
+        generation = 0.0
         upstream: Any = None
         try:
             started = time.perf_counter()
@@ -1417,6 +1496,16 @@ class Scheduler:
                         event = None
                     if not isinstance(event, dict):
                         event = None
+                    if event and event.get("error"):
+                        # Mid-stream provider error payload (OpenAI-style
+                        # data: {"error": ...}, Anthropic error events):
+                        # fail the stream instead of masking it as success.
+                        raise InferenceError(
+                            "BACKEND_ERROR",
+                            f"provider stream error: {str(event['error'])[:300]}",
+                            False,
+                            502,
+                        )
                     if line.strip() == "[DONE]":
                         # OpenAI-style providers end with the [DONE]
                         # sentinel instead of Ollama's done event (GW-21).
@@ -1467,7 +1556,7 @@ class Scheduler:
                         _gen_ms = float(_timings.get("predicted_ms") or 0)
                         if _gen_ms > 0:
                             generation = _gen_ms / 1000.0
-                    self._note_stream_progress(lease.request_id, _content)
+                    self._note_stream_progress(lease.slot_key or lease.request_id, _content)
                     # Pass the already-decoded event to the API layer so a
                     # per-token SSE line is never parsed twice.
                     yield StreamLine(line, event)
@@ -1516,11 +1605,11 @@ class Scheduler:
                                 if first_token is not None and started is not None
                                 else None
                             ),
-                            "queue_seconds": None,
+                            "queue_seconds": lease.queue_seconds,
                         }
                     )
                 except Exception:
-                    pass
+                    logger.debug("record_run failed for stream", exc_info=True)
                 PROVIDER_REQUESTS.labels(
                     provider=route.provider, model=model, status="success"
                 ).inc()

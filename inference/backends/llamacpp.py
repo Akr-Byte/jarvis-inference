@@ -113,7 +113,10 @@ class LlamaCppBackend:
             # same contract as health()), not leak a raw httpx exception
             # through the scheduler readiness path.
             return []
-        body = response.json()
+        try:
+            body = response.json()
+        except ValueError:
+            return []
         # OpenAI-compatible llama-server may return `data`; this stack's llama-server returns `models`.
         items = body.get("data") or body.get("models") or []
         out = []
@@ -243,6 +246,7 @@ class LlamaCppBackend:
         except httpx.TimeoutException as exc:
             raise InferenceError("MODEL_TIMEOUT", "Inference request timed out", True, 504) from exc
         except httpx.HTTPStatusError as exc:
+            await exc.response.aread()
             retryable = exc.response.status_code >= 500
             raise InferenceError(
                 "BACKEND_ERROR",
@@ -286,6 +290,7 @@ class LlamaCppBackend:
         except httpx.TimeoutException as exc:
             raise InferenceError("MODEL_TIMEOUT", "Inference request timed out", True, 504) from exc
         except httpx.HTTPStatusError as exc:
+            await exc.response.aread()
             retryable = exc.response.status_code >= 500
             raise InferenceError(
                 "BACKEND_ERROR",

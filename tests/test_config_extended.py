@@ -2,17 +2,21 @@ from inference import config
 from inference.config import Settings, _available_cores
 
 
-def test_settings_are_code_controlled_not_env_driven(monkeypatch) -> None:
-    """Operational tunables are code constants; the environment cannot override them."""
+def test_settings_honor_tunable_env_with_code_defaults(monkeypatch) -> None:
+    """Operational tunables honor env (compose/.env profiles), falling back
+    to code constants when unset/invalid. Identity fields (port) remain
+    code-controlled."""
     monkeypatch.setenv("INFERENCE_PORT", "9090")
     monkeypatch.setenv("MAX_CONCURRENT_REQUESTS", "3")
     monkeypatch.setenv("MAX_QUEUE_SIZE", "4")
+    monkeypatch.setenv("CHAT_TIMEOUT_SECONDS", "not-a-number")
 
     settings = Settings()
 
     assert settings.port == 8080
-    assert settings.max_concurrent_requests == 4
-    assert settings.max_queue_size == 64
+    assert settings.max_concurrent_requests == 3
+    assert settings.max_queue_size == 4
+    assert settings.chat_timeout_seconds == 1800.0  # invalid env -> code default
 
 
 def test_defaults_are_valid() -> None:

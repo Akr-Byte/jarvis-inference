@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import json
+import re
 from typing import Any
 
 from inference.config import settings
@@ -227,26 +227,32 @@ def _check_context_window(
     )
 
 
+_TOKEN_GROUP_RE = re.compile(r"\w+|[^\w\s]")
+
+
+def _collect_text(value: Any, out: list[str]) -> None:
+    if isinstance(value, str):
+        out.append(value)
+    elif isinstance(value, dict):
+        for item in value.values():
+            _collect_text(item, out)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            _collect_text(item, out)
+
+
 def estimate_prompt_tokens(messages: Any) -> int:
-    """Estimate serialized prompt/tool bytes; this is not tokenizer output."""
-    prompt = json.dumps(messages, ensure_ascii=False)
-    # Unescaped UTF-8 bytes (~3 bytes per Bengali/CJK char ~= 1 token/char);
-    # the escaped form inflated non-ASCII scripts ~2x via \uXXXX sequences.
-    byte_estimate = (len(prompt.encode("utf-8")) + 2) // 3
-    # Count every punctuation run character separately to reduce undercounting
-    # code, JSON schemas and operator-heavy prompts. This remains a heuristic.
-    groups = 0
-    in_word = False
-    for char in prompt:
-        if char.isalnum() or ord(char) > 127:
-            if not in_word:
-                groups += 1
-            in_word = True
-        elif char.isspace():
-            in_word = False
-        else:
-            groups += 1
-            in_word = False
+    """Estimate prompt tokens from message text; this is not tokenizer output.
+
+    Walks string values directly (no full JSON serialization + per-char loop
+    on the event loop): unescaped UTF-8 bytes (~3 bytes per Bengali/CJK char
+    ~= 1 token/char) vs word/punct groups, whichever is larger.
+    """
+    parts: list[str] = []
+    _collect_text(messages, parts)
+    text = "\n".join(parts)
+    byte_estimate = (len(text.encode("utf-8")) + 2) // 3
+    groups = len(_TOKEN_GROUP_RE.findall(text))
     return max(byte_estimate, groups)
 
 

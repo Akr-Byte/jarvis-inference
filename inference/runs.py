@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import time
 from collections import deque
+from copy import deepcopy
 from datetime import UTC, datetime
 from threading import Lock
 from typing import Any
@@ -9,6 +11,71 @@ MAX_RUNS = 1000
 
 _runs: deque[dict[str, Any]] = deque(maxlen=MAX_RUNS)
 _lock = Lock()
+_run_seq = 0
+_stats_cache: dict[str, Any] = {}
+# Incremental per-tenant token accounting (quota hot path must never scan
+# run history). Lifetime totals persist via the shared store counters when
+# enabled; rolling-window events are in-process (pruned on read).
+_tenant_token_totals: dict[str, int] = {}
+_tenant_token_events: dict[str, deque[tuple[float, int]]] = {}
+
+
+def _run_epoch(item: dict[str, Any]) -> float:
+    raw = item.get("created_at") or item.get("timestamp") or item.get("started_at")
+    if isinstance(raw, (int, float)):
+        return float(raw)
+    if isinstance(raw, str) and raw:
+        try:
+            dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=UTC)
+            return dt.timestamp()
+        except ValueError:
+            pass
+    return time.time()
+
+
+def _record_tenant_tokens_locked(item: dict[str, Any]) -> None:
+    tenant = item.get("tenant")
+    try:
+        tokens = int(item.get("total_tokens") or 0)
+    except (TypeError, ValueError):
+        tokens = 0
+    if not tenant or tokens <= 0:
+        return
+    _tenant_token_totals[tenant] = _tenant_token_totals.get(tenant, 0) + tokens
+    _tenant_token_events.setdefault(tenant, deque()).append((_run_epoch(item), tokens))
+
+
+def tenant_token_total(tenant: str) -> int:
+    """Lifetime tokens for a tenant from incremental counters (no scan)."""
+    store = _shared_run_store()
+    if store is not None:
+        try:
+            return int(store.get_count(f"tenant_tokens:{tenant}"))
+        except Exception:
+            pass
+    with _lock:
+        return int(_tenant_token_totals.get(tenant, 0))
+
+
+def tenant_token_events(
+    tenant: str, period_seconds: float, *, now: float | None = None
+) -> list[tuple[float, int]]:
+    """In-window (epoch, tokens) events for a tenant, oldest first, pruned."""
+    now = time.time() if now is None else now
+    cutoff = now - period_seconds if period_seconds and period_seconds > 0 else None
+    with _lock:
+        events = list(_tenant_token_events.get(tenant, ()))
+        if cutoff is not None:
+            dq = _tenant_token_events.get(tenant)
+            if dq is not None:
+                pruned = [e for e in dq if e[0] >= cutoff]
+                dq.clear()
+                dq.extend(pruned)
+    if cutoff is not None:
+        events = [e for e in events if e[0] >= cutoff]
+    return sorted(events)
 
 
 def record_run(run: dict[str, Any]) -> dict[str, Any]:
@@ -43,12 +110,24 @@ def record_run(run: dict[str, Any]) -> dict[str, Any]:
     }
     with _lock:
         _runs.appendleft(item)
+        globals()["_run_seq"] = globals().get("_run_seq", 0) + 1
+        _record_tenant_tokens_locked(item)
     store = _shared_run_store()
     if store is not None:
         try:
             store.append_run(item)
         except Exception:
             pass
+        _tenant = item.get("tenant")
+        try:
+            _tokens = int(item.get("total_tokens") or 0)
+        except (TypeError, ValueError):
+            _tokens = 0
+        if _tenant and _tokens > 0:
+            try:
+                store.incr(f"tenant_tokens:{_tenant}", _tokens)
+            except Exception:
+                pass
     return item
 
 
@@ -66,6 +145,7 @@ def list_runs(
     limit: int = 100,
     model: str | None = None,
     tenant: str | None = None,
+    kind: str | None = None,
     offset: int = 0,
 ) -> list[dict[str, Any]]:
     with _lock:
@@ -97,11 +177,17 @@ def list_runs(
         rows = [r for r in rows if r.get("model") == model]
     if tenant:
         rows = [r for r in rows if r.get("tenant") == tenant]
+    if kind:
+        rows = [r for r in rows if r.get("kind") == kind]
     return rows[max(0, offset) : max(0, offset) + max(1, min(limit, MAX_RUNS))]
 
 
-def count_runs(*, model: str | None = None, tenant: str | None = None) -> int:
+def count_runs(
+    *, model: str | None = None, tenant: str | None = None, kind: str | None = None
+) -> int:
     """Total runs matching filters (shared-store count when available)."""
+    if kind:
+        return len(list_runs(limit=MAX_RUNS, model=model, tenant=tenant, kind=kind))
     store = _shared_run_store()
     if store is not None:
         try:
@@ -133,8 +219,13 @@ def get_run(run_id: str) -> dict[str, Any] | None:
     return None
 
 
-def stats() -> dict[str, Any]:
-    rows = list_runs(limit=MAX_RUNS)
+def stats(tenant: str | None = None) -> dict[str, Any]:
+    with _lock:
+        seq = _run_seq
+    cache_key = (tenant, seq)
+    if _stats_cache.get("key") == cache_key:
+        return deepcopy(_stats_cache["value"])
+    rows = list_runs(limit=MAX_RUNS, tenant=tenant)
     total = len(rows)
     total_tokens = sum(int(r.get("total_tokens") or 0) for r in rows)
     completion = sum(int(r.get("completion_tokens") or 0) for r in rows)
@@ -237,7 +328,7 @@ def stats() -> dict[str, Any]:
             }
         )
     source_rows.sort(key=lambda s: s["runs"], reverse=True)
-    return {
+    result = {
         "runs": total,
         "prompt_tokens": prompt,
         "completion_tokens": completion,
@@ -250,3 +341,6 @@ def stats() -> dict[str, Any]:
         "by_kind": kinds,
         "models": model_rows,
     }
+    _stats_cache["key"] = cache_key
+    _stats_cache["value"] = result
+    return result

@@ -17,6 +17,7 @@ Errors are ``InferenceError`` with ``retryable=False`` and HTTP 400.
 
 from __future__ import annotations
 
+import contextvars
 import json
 import math
 import re
@@ -27,6 +28,9 @@ from .errors import InferenceError
 # --- JSON Schema (minimal, sufficient subset) -------------------------------
 
 _SCALAR_TYPES = {"string", "number", "integer", "boolean", "object", "array", "null"}
+
+
+_SCHEMA_BUDGET = contextvars.ContextVar("schema_budget", default=None)
 
 
 def _type_ok(instance: Any, tname: str) -> bool:
@@ -67,6 +71,27 @@ def _reject_nonfinite(_value: Any) -> Any:
 
 
 def validate_json_schema(schema: Any, instance: Any, *, _path: str = "$") -> list[str]:
+    """Bounded validation: total node visits per top-level call are capped so
+    cyclic `$ref`s and exponential anyOf/oneOf DAGs terminate with a problem
+    instead of recursing forever / burning unbounded CPU on the event loop."""
+    budget = _SCHEMA_BUDGET.get() if _SCHEMA_BUDGET is not None else None
+    top = budget is None
+    if top:
+        token = _SCHEMA_BUDGET.set([10000])
+        budget = _SCHEMA_BUDGET.get()
+    budget[0] -= 1
+    if budget[0] < 0:
+        if top:
+            _SCHEMA_BUDGET.reset(token)
+        return [f"{_path}: schema validation budget exceeded"]
+    try:
+        return _validate_json_schema_body(schema, instance, _path=_path)
+    finally:
+        if top:
+            _SCHEMA_BUDGET.reset(token)
+
+
+def _validate_json_schema_body(schema: Any, instance: Any, *, _path: str = "$") -> list[str]:
     """Return a list of validation errors (empty == valid). Best-effort subset.
 
     Never raises on malformed schemas: invalid keyword types are ignored, and

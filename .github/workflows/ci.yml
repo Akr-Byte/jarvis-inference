@@ -73,4 +73,4 @@ jobs:
             -t jarvis-sd-server:ci --load \
             modules/stable-diffusion
       - name: Verify sd-server binary present
-        run: docker run --rm --entrypoint sh jarvis-sd-server:ci -c 'test -x /usr/local/bin/sd-server'
+        run: docker run --rm --entrypoint /usr/local/bin/sd-server jarvis-sd-server:ci --help >/dev/null

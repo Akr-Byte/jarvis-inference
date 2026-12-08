@@ -14,6 +14,8 @@ from typing import Any
 
 import httpx
 
+from inference.errors import InferenceError
+
 from .native_remote import (
     NativeRemoteBackend,
     emit,
@@ -255,6 +257,7 @@ class GeminiBackend(NativeRemoteBackend):
         prompt_tokens = 0
         completion_tokens = 0
         usage_emitted = False
+        saw_finish = False
         async for data in self._stream_lines(
             f"/models/{model}:streamGenerateContent?alt=sse", body
         ):
@@ -264,11 +267,18 @@ class GeminiBackend(NativeRemoteBackend):
                 continue
             if not isinstance(event, dict):
                 continue
+            if event.get("error"):
+                raise InferenceError(
+                    "BACKEND_ERROR",
+                    f"provider stream error: {str(event['error'])[:300]}",
+                    False,
+                    502,
+                )
             candidates = event.get("candidates")
             candidate = candidates[0] if isinstance(candidates, list) and candidates else {}
             if isinstance(candidate, dict):
                 finish = _FINISH_REASONS.get(str(candidate.get("finishReason") or ""), "stop")
-                saw_finish = bool(candidate.get("finishReason"))
+                saw_finish = saw_finish or bool(candidate.get("finishReason"))
                 for part in _suggested_parts(candidate):
                     if isinstance(part.get("text"), str):
                         yield emit(openai_chunk(model, {"content": part["text"]}))
@@ -303,6 +313,8 @@ class GeminiBackend(NativeRemoteBackend):
                 if not usage_emitted:
                     yield usage_chunk(model, prompt_tokens, completion_tokens)
                     usage_emitted = True
-        if not usage_emitted:
+        if not usage_emitted and (saw_finish or prompt_tokens or completion_tokens):
             yield usage_chunk(model, prompt_tokens, completion_tokens)
-        yield "[DONE]"
+            usage_emitted = True
+        if saw_finish or usage_emitted:
+            yield "[DONE]"

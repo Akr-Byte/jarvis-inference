@@ -136,6 +136,9 @@ services:
       - no-new-privileges:true
     environment:
       SD_SERVER_API_KEY: ${SD_SERVER_API_KEY:-}
+      SD_ALLOW_NO_AUTH: ${SD_ALLOW_NO_AUTH:-}
+      SD_THREADS: ${SD_THREADS:-6}
+      SD_MODEL: ${SD_MODEL:-/models/stable-diffusion/sdxl_turbo-q4_0.gguf}
     healthcheck:
       test: ["CMD-SHELL", "curl -f -H \"Authorization: Bearer $${SD_SERVER_API_KEY}\" http://127.0.0.1:8080/sdapi/v1/options || exit 1"]
       interval: 10s
@@ -173,8 +176,8 @@ services:
         max-size: 10m
         max-file: "3"
     environment:
-      BACKEND_HTTP_TIMEOUT_SECONDS: "600"
-      CHAT_TIMEOUT_SECONDS: "600"
+      BACKEND_HTTP_TIMEOUT_SECONDS: "1800"
+      CHAT_TIMEOUT_SECONDS: "1800"
       CIRCUIT_FAILURE_THRESHOLD: "3"
       CIRCUIT_RECOVERY_SECONDS: "15"
       EMBEDDING_MODEL: "nomic-embed-text"
@@ -243,6 +246,9 @@ services:
       # instead of spawning its own managed llama-server process.
       LLAMACPP_MANAGED: "false"
       LLAMACPP_URL: http://llama-server:8080
+      SD_SERVER_URL: http://sd-server:8080
+      SD_SERVER_API_KEY: ${SD_SERVER_API_KEY:-}
+      SD_TIMEOUT_SECONDS: ${SD_TIMEOUT_SECONDS:-600}
       LLAMACPP_HOST: llama-server
       LLAMACPP_PORT: "8080"
     healthcheck:

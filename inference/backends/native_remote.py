@@ -151,6 +151,7 @@ class NativeRemoteBackend:
                 safe_to_retry=True,
             ) from exc
         except httpx.HTTPStatusError as exc:
+            await exc.response.aread()
             self._raise_status(exc)
         except httpx.HTTPError as exc:
             raise InferenceError(

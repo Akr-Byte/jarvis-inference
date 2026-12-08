@@ -308,12 +308,12 @@ async def test_model_preparation_waits_until_slot_is_acquired(
     allow_prepare = asyncio.Event()
     prepare_calls = 0
 
-    async def blocked_prepare(model: str, *, chat: bool = True) -> bool:
+    async def blocked_prepare(model: str, *, chat: bool = True) -> tuple[bool, bool]:
         nonlocal prepare_calls
         prepare_calls += 1
         entered_prepare.set()
         await allow_prepare.wait()
-        return True
+        return True, False
 
     monkeypatch.setattr(scheduler, "_prepare", blocked_prepare)
     first = asyncio.create_task(scheduler.chat({"model": "qwen3:1.7b", "messages": []}))
@@ -335,7 +335,7 @@ async def test_model_preparation_waits_until_slot_is_acquired(
 async def test_model_preparation_failure_releases_slot_and_queue(
     scheduler: Scheduler, monkeypatch
 ) -> None:
-    async def fail_prepare(model: str, *, chat: bool = True) -> bool:
+    async def fail_prepare(model: str, *, chat: bool = True) -> tuple[bool, bool]:
         raise InferenceError("BACKEND_UNAVAILABLE", "backend unavailable", True, 503)
 
     monkeypatch.setattr(scheduler, "_prepare", fail_prepare)
@@ -352,7 +352,7 @@ async def test_model_preparation_failure_releases_slot_and_queue(
 async def test_stream_preparation_failure_releases_slot_and_queue(
     scheduler: Scheduler, monkeypatch
 ) -> None:
-    async def fail_prepare(model: str, *, chat: bool = True) -> bool:
+    async def fail_prepare(model: str, *, chat: bool = True) -> tuple[bool, bool]:
         raise InferenceError("BACKEND_UNAVAILABLE", "backend unavailable", True, 503)
 
     monkeypatch.setattr(scheduler, "_prepare", fail_prepare)
@@ -993,3 +993,84 @@ def test_apply_sampling_defaults_client_wins() -> None:
     legacy = SimpleNamespace(route=None)
     payload = {"temperature": 0.7}
     assert Scheduler._apply_sampling_defaults(payload, legacy) is payload  # type: ignore[arg-type]
+
+
+@pytest.mark.asyncio
+async def test_sweeper_keeps_producing_stream_regardless_of_age(scheduler: Scheduler) -> None:
+    scheduler._semaphore = asyncio.Semaphore(4)
+    key = await scheduler._acquire_slot("qwen3:1.7b", 0.0, "sweep-live", None, kind="stream")
+    entry = scheduler._active[key]
+    entry["started_monotonic"] -= 100000.0  # ancient start, but still producing
+    scheduler._note_stream_progress(key, "tok")
+    assert scheduler.sweep_stale() == []
+    assert key in scheduler._active
+    scheduler._release_slot(key, "qwen3:1.7b")
+
+
+@pytest.mark.asyncio
+async def test_sweeper_reclaims_idle_stream(scheduler: Scheduler) -> None:
+    scheduler._semaphore = asyncio.Semaphore(4)
+    key = await scheduler._acquire_slot("qwen3:1.7b", 0.0, "sweep-idle", None, kind="stream")
+    entry = scheduler._active[key]
+    entry["started_monotonic"] -= 100000.0
+    entry["last_progress_monotonic"] -= 100000.0
+    assert scheduler.sweep_stale() == [key]
+    assert key not in scheduler._active
+    assert scheduler._semaphore._value == 4
+
+
+@pytest.mark.asyncio
+async def test_usage_only_stream_records_run(scheduler: Scheduler, monkeypatch) -> None:
+    """OpenAI-style usage-only streams (no timings/done) must still record a run."""
+    from inference.runs import list_runs
+
+    monkeypatch.setattr(settings, "llamacpp_url", "http://llama")
+    scheduler._llama = OpenAIStyleBackend()
+    lease = await scheduler.prepare_stream(
+        {"model": "qwen3:1.7b", "messages": []}, request_id="usage-only-1"
+    )
+    async for _line in scheduler._stream_prepared({"model": "qwen3:1.7b"}, lease):
+        pass
+    runs = [r for r in list_runs(limit=50) if r.get("run_id") == "usage-only-1"]
+    assert runs, "usage-only stream must record a run"
+    assert runs[0]["status"] == "succeeded"
+    assert runs[0]["completion_tokens"] == 2
+
+
+class _ErrorMidStreamBackend(FakeBackend):
+    name = "llama.cpp"
+
+    async def stream(self, model: str, payload: dict):
+        yield '{"choices":[{"delta":{"content":"hi"}}]}'
+        yield '{"error":{"message":"model exploded"}}'
+        yield "[DONE]"
+
+
+@pytest.mark.asyncio
+async def test_mid_stream_error_payload_fails_stream(scheduler: Scheduler, monkeypatch) -> None:
+    monkeypatch.setattr(settings, "llamacpp_url", "http://llama")
+    scheduler._llama = _ErrorMidStreamBackend()
+    lease = await scheduler.prepare_stream({"model": "qwen3:1.7b", "messages": []})
+    with pytest.raises(InferenceError) as caught:
+        async for _line in scheduler._stream_prepared({"model": "qwen3:1.7b"}, lease):
+            pass
+    assert caught.value.code == "BACKEND_ERROR"
+
+
+@pytest.mark.asyncio
+async def test_embedding_full_cache_hit_skips_backend(scheduler: Scheduler) -> None:
+    class CountingBackend(FakeBackend):
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def embeddings(self, model: str, inputs: list[str]) -> list[list[float]]:
+            self.calls += 1
+            return await super().embeddings(model, inputs)
+
+    backend = CountingBackend()
+    scheduler._ollama = backend
+    first = await scheduler.embeddings("nomic-embed-text", ["cache me please"])
+    assert backend.calls == 1
+    second = await scheduler.embeddings("nomic-embed-text", ["cache me please"])
+    assert backend.calls == 1  # full hit: no backend call, no slot needed
+    assert second == first == [[0.1, 0.2]]
