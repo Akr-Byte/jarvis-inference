@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import time
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -43,6 +44,7 @@ class LlamaCppBackend:
         connect_timeout_seconds: float | None = None,
     ) -> None:
         self._token_count_route_supported: bool | None = None
+        self._token_count_unavailable_until: float = 0.0
         # Preserve dynamic legacy settings lookups when no explicit URL was
         # supplied by the provider registry.
         self._explicit_base_url = base_url.rstrip("/") if base_url else None
@@ -135,6 +137,8 @@ class LlamaCppBackend:
             return None
         if self._token_count_route_supported is False:
             return None
+        if time.monotonic() < self._token_count_unavailable_until:
+            return None
         body = dict(payload)
         body.pop("num_ctx", None)
         body["model"] = model
@@ -152,10 +156,16 @@ class LlamaCppBackend:
         except httpx.HTTPStatusError as exc:
             if exc.response.status_code in {404, 405, 501}:
                 self._token_count_route_supported = False
+            else:
+                # Transient server errors: negative-cache briefly instead of
+                # re-paying a 3s tokenizer timeout on every large request.
+                self._token_count_unavailable_until = time.monotonic() + 60.0
             return None
         except (httpx.HTTPError, ValueError, TypeError):
             # Older llama-server versions do not expose this route. Fall back
             # to the explicitly estimated admission path without failing chat.
+            # Negative-cache transport failures briefly (see above).
+            self._token_count_unavailable_until = time.monotonic() + 60.0
             return None
 
     async def embeddings(self, model: str, inputs: list[str]) -> list[list[float]]:
