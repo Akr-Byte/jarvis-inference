@@ -14,7 +14,7 @@ RUN git clone --recurse-submodules --shallow-submodules https://github.com/leeje
     && git checkout "${SDCPP_COMMIT}" \
     && git submodule update --init --recursive \
     && cmake -B build -DCMAKE_BUILD_TYPE=Release -DSD_BUILD_SERVER=ON \
-    && cmake --build build -j 6 --target sd-server
+    && cmake --build build -j "$(nproc)" --target sd-server
 
 FROM debian:bookworm-slim
 
