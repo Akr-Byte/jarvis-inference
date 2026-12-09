@@ -19,6 +19,8 @@ from inference.api._common import (
     _accepts_kwarg,
     _attribution,
     _attribution_headers,
+    _await_until_disconnect,
+    _ClientDisconnected,
     _correlation_id,
     _error_headers,
     _error_response,
@@ -174,10 +176,26 @@ async def chat(
             }
             if _accepts_kwarg(scheduler.prepare_stream, "source"):
                 _stream_kwargs["source"] = _request_source(request)
-            lease = await scheduler.prepare_stream(
-                body,
-                request_id=request_id,
-                **_stream_kwargs,  # type: ignore[arg-type]
+            lease = await _await_until_disconnect(
+                request,
+                scheduler.prepare_stream(
+                    body,
+                    request_id=request_id,
+                    **_stream_kwargs,  # type: ignore[arg-type]
+                ),
+            )
+        except _ClientDisconnected:
+            return JSONResponse(
+                status_code=499,
+                content={
+                    "error": {
+                        "code": "CLIENT_DISCONNECTED",
+                        "message": "client disconnected; request cancelled",
+                        "retryable": False,
+                        "request_id": request_id,
+                    }
+                },
+                headers=trace_headers,
             )
         except InferenceError as exc:
             return _error_response(exc, request_id, correlation_id, request)
@@ -192,13 +210,29 @@ async def chat(
             background=BackgroundTask(scheduler.release_stream, lease),
         )
     try:
-        result = await _chat_frontier(
-            body,
-            request_id=request_id,
-            tenant=_safe_attribution(getattr(request.state, "tenant", None))
-            or _attribution(request)[0],
-            actor=_attribution(request)[1],
-            source=_request_source(request),
+        result = await _await_until_disconnect(
+            request,
+            _chat_frontier(
+                body,
+                request_id=request_id,
+                tenant=_safe_attribution(getattr(request.state, "tenant", None))
+                or _attribution(request)[0],
+                actor=_attribution(request)[1],
+                source=_request_source(request),
+            ),
+        )
+    except _ClientDisconnected:
+        return JSONResponse(
+            status_code=499,
+            content={
+                "error": {
+                    "code": "CLIENT_DISCONNECTED",
+                    "message": "client disconnected; request cancelled",
+                    "retryable": False,
+                    "request_id": request_id,
+                }
+            },
+            headers=trace_headers,
         )
     except InferenceError as exc:
         return _error_response(exc, request_id, correlation_id, request)
