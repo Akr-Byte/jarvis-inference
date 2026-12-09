@@ -7,12 +7,10 @@ on:
   pull_request:
     paths:
       - "modules/stable-diffusion/**"
-      - ".github/workflows/sd-build.yml"
   push:
     branches: [main]
     paths:
       - "modules/stable-diffusion/**"
-      - ".github/workflows/sd-build.yml"
   schedule:
     - cron: "23 5 * * 1"
   workflow_dispatch:
