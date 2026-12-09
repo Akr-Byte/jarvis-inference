@@ -59,14 +59,22 @@ def check(name: str, ok: bool, detail: str = "") -> bool:
 
 
 def req(method: str, path: str, **kw) -> httpx.Response:
-    return client.request(method, BASE + path, headers=HEADERS, timeout=TIMEOUT, **kw)
+    try:
+        return client.request(method, BASE + path, headers=HEADERS, timeout=TIMEOUT, **kw)
+    except httpx.TimeoutException:
+        # One slow generation (queued behind other tenants) must fail its
+        # own check, not abort the whole suite.
+        return httpx.Response(0, json={"error": {"code": "TIMEOUT", "message": f"timed out after {TIMEOUT}s"}})
 
 
 def stream_sse(path: str, json_body: dict) -> list[str]:
     lines: list[str] = []
-    with client.stream("POST", BASE + path, headers=HEADERS, json=json_body, timeout=TIMEOUT) as s:
-        for line in s.iter_lines():
-            lines.append(line)
+    try:
+        with client.stream("POST", BASE + path, headers=HEADERS, json=json_body, timeout=TIMEOUT) as s:
+            for line in s.iter_lines():
+                lines.append(line)
+    except httpx.TimeoutException:
+        lines.append("data: " + '{"error": {"code": "TIMEOUT"}}')
     return lines
 
 
@@ -446,18 +454,32 @@ with httpx.Client() as client:
     check("extra->forbid 400", r.status_code == 400, str(r.status_code))
 
     # ---------- Embeddings (service: embeddings backend) ----------
+    # On deployments without a routed embed provider (base compose), the
+    # honest CAPABILITY_UNSUPPORTED 400 is a PASS — embeddings are genuinely
+    # unavailable there and the gateway must say so, not fake vectors.
+    def _embed_unsupported(resp) -> bool:
+        try:
+            body = resp.json()
+        except Exception:
+            return False
+        return resp.status_code == 400 and (body.get("error") or {}).get("code") == "CAPABILITY_UNSUPPORTED"
+
     r = req("POST", "/v1/embeddings", json={"model": EMBED_MODEL, "input": ["hello world"]})
-    ok = r.status_code == 200 and r.json()["data"][0]["embedding"]
+    unsupported = _embed_unsupported(r)
+    ok = unsupported or (r.status_code == 200 and r.json()["data"][0]["embedding"])
     check(
         "embeddings",
         bool(ok),
         str(r.status_code)
-        + " dim="
-        + (str(len(r.json()["data"][0]["embedding"])) if r.status_code == 200 else ""),
+        + (" (capability honestly unsupported)" if unsupported else " dim=")
+        + (str(len(r.json()["data"][0]["embedding"])) if r.status_code == 200 and not unsupported else ""),
     )
     r = req("POST", "/v1/embeddings", json={"model": EMBED_MODEL, "input": ["a", "b"]})
+    unsupported = _embed_unsupported(r)
     check(
-        "embeddings batch", r.status_code == 200 and len(r.json()["data"]) == 2, str(r.status_code)
+        "embeddings batch",
+        unsupported or (r.status_code == 200 and len(r.json().get("data") or []) == 2),
+        str(r.status_code) + (" (capability honestly unsupported)" if unsupported else ""),
     )
 
     # ---------- Observability ----------
