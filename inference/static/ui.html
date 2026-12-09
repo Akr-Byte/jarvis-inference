@@ -54,6 +54,13 @@ body{font-family:Inter,system-ui,sans-serif;margin:0;background:#0f1115;color:#e
   </section>
 
   <section class="card">
+    <h2>Image generation <span class="muted small">(sd-server — live status; history only for generations routed through this gateway's /sdapi/v1/txt2img proxy)</span></h2>
+    <div id="sdError"></div>
+    <div id="sdStatus"><p class="muted">Loading…</p></div>
+    <div id="sdRuns"></div>
+  </section>
+
+  <section class="card">
     <h2>Recent runs</h2>
     <div class="row" style="margin-bottom:10px">
       <label class="f">Filter model<input id="runModelFilter" placeholder="e.g. qwen" /></label>
@@ -69,13 +76,6 @@ body{font-family:Inter,system-ui,sans-serif;margin:0;background:#0f1115;color:#e
     <h2>Per-model totals</h2>
     <div id="modelsError"></div>
     <div id="models"><p class="muted">Loading…</p></div>
-  </section>
-
-  <section class="card">
-    <h2>Image generation <span class="muted small">(sd-server — live status; history only for generations routed through this gateway's /sdapi/v1/txt2img proxy)</span></h2>
-    <div id="sdError"></div>
-    <div id="sdStatus"><p class="muted">Loading…</p></div>
-    <div id="sdRuns"></div>
   </section>
 
   <section class="card">
