@@ -64,13 +64,17 @@ def req(method: str, path: str, **kw) -> httpx.Response:
     except httpx.TimeoutException:
         # One slow generation (queued behind other tenants) must fail its
         # own check, not abort the whole suite.
-        return httpx.Response(0, json={"error": {"code": "TIMEOUT", "message": f"timed out after {TIMEOUT}s"}})
+        return httpx.Response(
+            0, json={"error": {"code": "TIMEOUT", "message": f"timed out after {TIMEOUT}s"}}
+        )
 
 
 def stream_sse(path: str, json_body: dict) -> list[str]:
     lines: list[str] = []
     try:
-        with client.stream("POST", BASE + path, headers=HEADERS, json=json_body, timeout=TIMEOUT) as s:
+        with client.stream(
+            "POST", BASE + path, headers=HEADERS, json=json_body, timeout=TIMEOUT
+        ) as s:
             for line in s.iter_lines():
                 lines.append(line)
     except httpx.TimeoutException:
@@ -462,7 +466,10 @@ with httpx.Client() as client:
             body = resp.json()
         except Exception:
             return False
-        return resp.status_code == 400 and (body.get("error") or {}).get("code") == "CAPABILITY_UNSUPPORTED"
+        return (
+            resp.status_code == 400
+            and (body.get("error") or {}).get("code") == "CAPABILITY_UNSUPPORTED"
+        )
 
     r = req("POST", "/v1/embeddings", json={"model": EMBED_MODEL, "input": ["hello world"]})
     unsupported = _embed_unsupported(r)
@@ -472,7 +479,11 @@ with httpx.Client() as client:
         bool(ok),
         str(r.status_code)
         + (" (capability honestly unsupported)" if unsupported else " dim=")
-        + (str(len(r.json()["data"][0]["embedding"])) if r.status_code == 200 and not unsupported else ""),
+        + (
+            str(len(r.json()["data"][0]["embedding"]))
+            if r.status_code == 200 and not unsupported
+            else ""
+        ),
     )
     r = req("POST", "/v1/embeddings", json={"model": EMBED_MODEL, "input": ["a", "b"]})
     unsupported = _embed_unsupported(r)
