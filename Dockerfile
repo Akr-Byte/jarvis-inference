@@ -1,4 +1,4 @@
-FROM python:3.15.2-slim-trixie@sha256:65a65fc7b30b06cb6df4930fd4650697cb23f4c2698ab81fc87e4b031bc36928
+FROM python:3.15.2-slim-trixie
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -8,7 +8,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-# The pinned base image predates CVE-2026-85091; install the patched zlib1g build.
+# The base image predates CVE-2026-85091; install the patched zlib1g build.
 COPY requirements.txt ./
 RUN apt-get update \
     && apt-get install -y --no-install-recommends curl zlib1g ca-certificates \
