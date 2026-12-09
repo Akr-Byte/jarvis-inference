@@ -170,7 +170,16 @@ def test_remote_gateway_configuration_is_documented() -> None:
     gateway = compose["services"]["jarvis-inference"]
 
     assert "INFERENCE_BIND_ADDRESS=" not in env_example
-    assert any(port.startswith("0.0.0.0:8080:8080") for port in gateway["ports"])
+    ports = [str(p) for p in gateway["ports"]]
+    # Env-driven publish (`${INFERENCE_BIND_HOST:-0.0.0.0}:${INFERENCE_PORT:-8080}:8080`);
+    # default keeps the documented remote-gateway posture (LAN peer VM -> 0.0.0.0:8080).
+    assert any(p.startswith("${INFERENCE_BIND_HOST") for p in ports)
+    assert (
+        str(gateway["environment"]["INFERENCE_BIND_ADDRESS"])
+        == "${INFERENCE_BIND_ADDRESS:-0.0.0.0}"
+    )
+    assert str(gateway["environment"]["INFERENCE_BIND_HOST"]) == "${INFERENCE_BIND_HOST:-0.0.0.0}"
+    assert str(gateway["environment"]["INFERENCE_PORT"]) == "${INFERENCE_PORT:-8080}"
     assert "~/models:/models:ro" in llama["volumes"]
     assert "LLAMACPP_URL: http://llama-server:8080" in compose_text
     assert any(port.startswith("127.0.0.1:8081:8080") for port in llama["ports"])

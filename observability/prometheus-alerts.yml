@@ -1,0 +1,89 @@
+# Prometheus alert rules for the Jarvis inference gateway.
+# Scrape target: GET /metrics on the gateway (auth: INFERENCE_API_KEY or admin key).
+# Metric names/labels verified against inference/metrics.py.
+groups:
+  - name: jarvis-inference
+    rules:
+      - alert: InferenceQueueTimeoutsSpiking
+        expr: |
+          sum(rate(inference_queue_timeouts_total[5m])) > 0.05
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Inference queue timeouts spiking (gateway saturated)"
+          description: "Queue timeout rate {{ $value }}/s over 5m — raise MAX_CONCURRENT_REQUESTS or shed load."
+
+      - alert: InferenceQueueDepthHigh
+        expr: inference_queue_depth > 32
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Inference queue depth high"
+          description: "Queue depth {{ $value }} for 10m (MAX_QUEUE_SIZE=64 default)."
+
+      - alert: InferenceStaleRequestsReclaimed
+        expr: |
+          sum(rate(inference_stale_requests_total[10m])) > 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Stale inference slots being reclaimed by sweeper"
+          description: "Clients abandoning streams may be leaking slots; check disconnect handling."
+
+      - alert: InferenceProviderUnhealthy
+        expr: inference_provider_healthy == 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Inference provider unhealthy: {{ $labels.provider }}"
+          description: "Provider {{ $labels.provider }} reports unhealthy for 5m."
+
+      - alert: InferenceProviderCircuitOpen
+        expr: inference_provider_circuit_open == 1
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Inference provider circuit open: {{ $labels.provider }}"
+          description: "Backend failures tripped the circuit for {{ $labels.provider }}."
+
+      - alert: InferenceBackendErrorsHigh
+        expr: |
+          sum by (backend) (rate(inference_backend_errors_total[5m])) > 0.1
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High backend error rate: {{ $labels.backend }}"
+          description: "Backend error rate {{ $value }}/s for {{ $labels.backend }}."
+
+      - alert: InferenceActiveRequestTooOld
+        expr: inference_active_request_age_seconds > 1800
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Oldest active inference request > 30m"
+          description: "Age {{ $value }}s — check for hung streams/backends."
+
+      - alert: InferenceContainerMemoryLow
+        expr: inference_container_memory_available_gib < 0.25
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Gateway container memory nearly exhausted"
+          description: "Only {{ $value }} GiB available in the gateway container (mem_limit=1g)."
+
+      - alert: InferenceGatewayDown
+        expr: up{job=~".*jarvis-inference.*"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Jarvis inference gateway down"
+          description: "Prometheus cannot scrape the gateway /metrics endpoint."

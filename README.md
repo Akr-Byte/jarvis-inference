@@ -18,10 +18,10 @@ local model backend (Ollama, or an optional llama.cpp server) and speaks the Ope
 - Jarvis remains usable for local repository work when AI Stack is stopped, and AI Stack remains
   usable when the CLI is not installed.
 - Shared library code — environment parsing, credential comparison, redaction, error envelopes and
-  request-id validation — comes from `jarvis-agent-core==0.23.3`. The gateway owns model scheduling,
+  request-id validation — comes from `jarvis-agent-core==0.23.4`. The gateway owns model scheduling,
   provider backends and process supervision only.
 
-**Current release: `0.8.0`** — see [CHANGELOG.md](CHANGELOG.md) for release notes.
+**Current release: `0.9.0`** — see [CHANGELOG.md](CHANGELOG.md) for release notes.
 
 ## Table of contents
 

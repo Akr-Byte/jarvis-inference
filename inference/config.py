@@ -524,6 +524,31 @@ def _validate_limits() -> None:
         pass
     if settings.memory_budget_gb < 1:
         raise RuntimeError(f"MEMORY_BUDGET_GB ({settings.memory_budget_gb}) is too small")
+    # Admission bounds must be positive; `asyncio.Queue(maxsize=0)` means
+    # UNBOUNDED, so a `MAX_QUEUE_SIZE=0` (or negative concurrency/body limit)
+    # would silently disable the bounded-queue / capacity guarantees.
+    if settings.max_concurrent_requests < 1:
+        raise RuntimeError(
+            f"MAX_CONCURRENT_REQUESTS ({settings.max_concurrent_requests}) must be >= 1"
+        )
+    if settings.max_queue_size < 1:
+        raise RuntimeError(
+            f"MAX_QUEUE_SIZE ({settings.max_queue_size}) must be >= 1 (0 means unbounded)"
+        )
+    if (
+        not (settings.max_request_body_mib > 0)
+        or settings.max_request_body_mib != settings.max_request_body_mib
+    ):
+        raise RuntimeError(f"MAX_REQUEST_BODY_MIB ({settings.max_request_body_mib}) must be > 0")
+    for name, value in (
+        ("BACKEND_HTTP_TIMEOUT_SECONDS", settings.backend_http_timeout_seconds),
+        ("CHAT_TIMEOUT_SECONDS", settings.chat_timeout_seconds),
+        ("STREAM_TIMEOUT_SECONDS", settings.stream_timeout_seconds),
+        ("EMBEDDING_TIMEOUT_SECONDS", settings.embedding_timeout_seconds),
+        ("SHUTDOWN_TIMEOUT_SECONDS", settings.shutdown_timeout_seconds),
+    ):
+        if value is None or value <= 0:
+            raise RuntimeError(f"{name} must be > 0 (got {value})")
 
 
 def validate_security_config() -> None:

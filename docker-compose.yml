@@ -161,7 +161,11 @@ services:
       llama-server:
         condition: service_healthy
     ports:
-      - "0.0.0.0:8080:8080"
+      # Host publish address is env-driven (`INFERENCE_BIND_HOST`) so a LAN
+      # peer VM can reach the gateway (set to 0.0.0.0 / a specific interface IP)
+      # while local-only posture can tighten it (127.0.0.1). Container-internal
+      # bind is `INFERENCE_BIND_ADDRESS` (required to be 0.0.0.0 when publishing).
+      - "${INFERENCE_BIND_HOST:-0.0.0.0}:${INFERENCE_PORT:-8080}:8080"
     cpus: 0.4
     mem_limit: 1g
     pids_limit: 128
@@ -180,10 +184,13 @@ services:
       CHAT_TIMEOUT_SECONDS: "1800"
       CIRCUIT_FAILURE_THRESHOLD: "3"
       CIRCUIT_RECOVERY_SECONDS: "15"
+      RATE_LIMIT_REQUESTS: "${RATE_LIMIT_REQUESTS:-300}"
+      RATE_LIMIT_WINDOW_SECONDS: "${RATE_LIMIT_WINDOW_SECONDS:-60}"
       EMBEDDING_MODEL: "nomic-embed-text"
       EMBEDDING_TIMEOUT_SECONDS: "30"
       INFERENCE_ALLOW_INSECURE_NO_AUTH: "false"
-      INFERENCE_BIND_ADDRESS: "0.0.0.0"
+      INFERENCE_BIND_ADDRESS: "${INFERENCE_BIND_ADDRESS:-0.0.0.0}"
+      INFERENCE_BIND_HOST: "${INFERENCE_BIND_HOST:-0.0.0.0}"
       LLAMACPP_ALIAS: "qwen3.5-9b"
       LLAMACPP_BATCH_SIZE: "1024"
       LLAMACPP_BATCH_THREADS: "12"
@@ -241,7 +248,7 @@ services:
       STREAM_TIMEOUT_SECONDS: "600"
       INFERENCE_BACKEND: llamacpp
       INFERENCE_HOST: 0.0.0.0
-      INFERENCE_PORT: "8080"
+      INFERENCE_PORT: "${INFERENCE_PORT:-8080}"
       # llama-server runs as a separate container, so the gateway connects over HTTP
       # instead of spawning its own managed llama-server process.
       LLAMACPP_MANAGED: "false"

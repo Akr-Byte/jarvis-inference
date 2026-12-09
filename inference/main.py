@@ -22,6 +22,7 @@ from jarvis_core import (
 from starlette.datastructures import Headers
 
 from inference.api import _setup_log_file_permissions, router
+from inference.api.images import close_sd_clients
 from inference.config import (
     _validate_limits,
     settings,
@@ -76,6 +77,17 @@ def _inject_correlation(content: dict, correlation_id: str | None) -> dict:
     return content
 
 
+def _is_gateway_post_path(path: str) -> bool:
+    """True for gateway-owned POST surfaces.
+
+    Covers the OpenAI-compatible ``/v1/*`` API plus the gateway-proxied
+    image-generation surface (``/sdapi/v1/*``) so those endpoints are subject
+    to the same request-body cap and rate limiting as the chat/embeddings
+    surface. (Previously the image-gen proxy path was silently outside both.)
+    """
+    return path.startswith("/v1/") or path.startswith("/sdapi/v1")
+
+
 class BodyLimitMiddleware:
     """Reject oversized POST bodies before pydantic validation (GW-5).
 
@@ -91,7 +103,7 @@ class BodyLimitMiddleware:
         if (
             scope.get("type") != "http"
             or scope.get("method") != "POST"
-            or not str(scope.get("path", "")).startswith("/v1/")
+            or not _is_gateway_post_path(str(scope.get("path") or ""))
         ):
             await self.app(scope, receive, send)
             return
@@ -158,6 +170,10 @@ async def lifespan(_: FastAPI):
     except TimeoutError:
         pass
     await runtime.stop()
+    try:
+        await close_sd_clients()
+    except Exception:
+        pass
 
 
 def _shared_rate_store():
@@ -212,7 +228,7 @@ class RateLimitMiddleware:
     async def __call__(self, scope, receive, send) -> None:
         if (
             scope.get("type") != "http"
-            or not str(scope.get("path", "")).startswith("/v1/")
+            or not _is_gateway_post_path(str(scope.get("path") or ""))
             or settings.rate_limit_requests <= 0
         ):
             await self.app(scope, receive, send)
