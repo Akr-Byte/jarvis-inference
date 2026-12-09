@@ -27,4 +27,8 @@ USER appuser
 
 EXPOSE 8080
 
-CMD ["uvicorn", "inference.main:app", "--host", "0.0.0.0", "--port", "8080"]
+# Env-driven bind so the secure default (127.0.0.1) can be used when the
+# gateway is reached through a reverse proxy / docker-network alias, while
+# docker-compose port publishing (which requires a container-wide bind) can
+# still set INFERENCE_BIND_ADDRESS=0.0.0.0 for LAN multi-VM access.
+CMD ["sh", "-c", "exec uvicorn inference.main:app --host ${INFERENCE_BIND_ADDRESS:-0.0.0.0} --port ${INFERENCE_PORT:-8080}"]

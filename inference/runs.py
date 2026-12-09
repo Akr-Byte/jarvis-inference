@@ -8,6 +8,7 @@ from threading import Lock
 from typing import Any
 
 MAX_RUNS = 1000
+_TENANT_TOKEN_EVENTS_MAX = 4096  # bound per-tenant rolling-window event deque
 
 _runs: deque[dict[str, Any]] = deque(maxlen=MAX_RUNS)
 _lock = Lock()
@@ -44,7 +45,13 @@ def _record_tenant_tokens_locked(item: dict[str, Any]) -> None:
     if not tenant or tokens <= 0:
         return
     _tenant_token_totals[tenant] = _tenant_token_totals.get(tenant, 0) + tokens
-    _tenant_token_events.setdefault(tenant, deque()).append((_run_epoch(item), tokens))
+    dq = _tenant_token_events.setdefault(tenant, deque())
+    dq.append((_run_epoch(item), tokens))
+    # Bound per-tenant event memory: lifetime-quota accounting keeps a total
+    # counter, but the rolling-window event deque must not grow without bound.
+    if len(dq) > _TENANT_TOKEN_EVENTS_MAX:
+        for _ in range(len(dq) - _TENANT_TOKEN_EVENTS_MAX):
+            dq.popleft()
 
 
 def tenant_token_total(tenant: str) -> int:
