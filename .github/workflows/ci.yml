@@ -6,6 +6,12 @@ on:
     branches: [main]
   workflow_dispatch:
 
+# Cancel superseded runs when a newer commit lands on the same branch
+# (group key normalizes PR vs push refs to the branch name).
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
