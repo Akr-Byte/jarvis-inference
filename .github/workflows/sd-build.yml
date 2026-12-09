@@ -1,0 +1,38 @@
+name: SD Server Build
+
+# sd.cpp is a full C++ compile (~26 min on GH runners) and is NOT needed by
+# the gateway test suite (see ci.yml). Build it only when the sd module
+# changes, plus a weekly schedule to catch base-image/toolchain drift.
+on:
+  pull_request:
+    paths:
+      - "modules/stable-diffusion/**"
+      - ".github/workflows/sd-build.yml"
+  push:
+    branches: [main]
+    paths:
+      - "modules/stable-diffusion/**"
+      - ".github/workflows/sd-build.yml"
+  schedule:
+    - cron: "23 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sd-server-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: Build sd-server image
+        run: |
+          docker buildx build \
+            --cache-from type=gha \
+            --cache-to type=gha,mode=max,ignore-error=true \
+            -f modules/stable-diffusion/Dockerfile \
+            -t jarvis-sd-server:ci --load \
+            modules/stable-diffusion
+      - name: Verify sd-server binary present
+        run: docker run --rm --entrypoint /usr/local/bin/sd-server jarvis-sd-server:ci --help >/dev/null
