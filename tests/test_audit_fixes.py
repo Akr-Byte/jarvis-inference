@@ -1,3 +1,6 @@
+import pytest
+
+
 def test_run_detail_and_stats_scoped_to_caller_tenant(monkeypatch) -> None:
     import uuid
 
@@ -114,3 +117,85 @@ def test_sd_headers_present_allowlisted_origin_and_host(monkeypatch) -> None:
     assert headers["Origin"] == "http://host.docker.internal:8095"
     assert headers["Host"] == "host.docker.internal:8095"
     assert headers["Authorization"] == "Bearer secret-key"
+
+
+@pytest.mark.asyncio
+async def test_await_until_disconnect_cancels_inner_task() -> None:
+    import asyncio
+
+    from inference.api._common import _await_until_disconnect, _ClientDisconnected
+
+    class _Req:
+        polls = 0
+
+        async def is_disconnected(self) -> bool:
+            type(self).polls += 1
+            return type(self).polls >= 2
+
+    cancelled = False
+
+    async def long_work() -> str:
+        nonlocal cancelled
+        try:
+            await asyncio.sleep(60)
+            return "never"
+        except asyncio.CancelledError:
+            cancelled = True
+            raise
+
+    with pytest.raises(_ClientDisconnected):
+        await _await_until_disconnect(_Req(), long_work(), poll_interval=0.01)
+    assert cancelled is True
+
+
+@pytest.mark.asyncio
+async def test_chat_client_disconnect_cancels_scheduler_work(monkeypatch) -> None:
+    import asyncio
+    import time
+
+    from starlette.requests import Request
+
+    from inference.api.chat import chat as chat_endpoint
+    from inference.config import settings
+    from inference.schemas import ChatCompletionRequest
+
+    monkeypatch.setattr(settings, "api_key", "global-key")
+    monkeypatch.setattr(settings, "allow_insecure_no_auth", False)
+    monkeypatch.setattr(settings, "tenant_api_keys_raw", "")
+    monkeypatch.setattr(settings, "admin_api_key", "")
+
+    cancelled = False
+
+    async def fake_chat(payload, request_id=None, **kwargs):
+        nonlocal cancelled
+        try:
+            await asyncio.sleep(60)
+            return {"choices": [], "usage": {}}
+        except asyncio.CancelledError:
+            cancelled = True
+            raise
+
+    monkeypatch.setattr("inference.api.scheduler.chat", fake_chat)
+
+    async def receive():
+        return {"type": "http.disconnect"}
+
+    scope = {
+        "type": "http",
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "headers": [],
+        "query_string": b"",
+        "server": ("test", 80),
+        "client": ("testclient", 50000),
+    }
+    request = Request(scope, receive)
+    payload = ChatCompletionRequest(
+        model="qwen3:1.7b", messages=[{"role": "user", "content": "hi"}]
+    )
+    started = time.monotonic()
+    response = await chat_endpoint(payload, request, authorization="Bearer global-key")
+    elapsed = time.monotonic() - started
+    assert response.status_code == 499
+    assert cancelled is True
+    assert elapsed < 3

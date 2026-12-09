@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import logging
@@ -104,6 +105,46 @@ __all__ = [
 router = APIRouter()
 
 logger = logging.getLogger("jarvis.api")
+
+
+class _ClientDisconnected(Exception):
+    """Client went away while a non-streaming request was in flight."""
+
+
+async def _await_until_disconnect(request, awaitable, *, poll_interval: float = 0.25):
+    """Await ``awaitable`` but cancel it promptly if the client disconnects.
+
+    Non-streaming handlers otherwise keep holding gateway slots (and keep
+    the backend generating) until the full backend timeout even after the
+    client has timed out and gone away, because nothing polls the ASGI
+    disconnect signal while awaiting the scheduler. Cancelling the inner
+    task propagates into the scheduler/backend, whose cancellation paths
+    release slots/semaphores and abandon circuit trials. Raises
+    ``_ClientDisconnected`` after cleanup completes.
+    """
+    task = asyncio.create_task(awaitable)
+    try:
+        while True:
+            done, _pending = await asyncio.wait({task}, timeout=max(0.01, poll_interval))
+            if task in done:
+                return await task
+            try:
+                disconnected = await request.is_disconnected()
+            except Exception:
+                disconnected = False
+            if disconnected:
+                task.cancel()
+                await asyncio.gather(asyncio.shield(task), return_exceptions=True)
+                raise _ClientDisconnected
+    except _ClientDisconnected:
+        raise
+    except asyncio.CancelledError:
+        task.cancel()
+        raise
+    finally:
+        if not task.done():
+            task.cancel()
+
 
 # Parameters tolerated by the request schema (extra="allow") but not
 # implemented by this gateway. They are rejected with an explicit

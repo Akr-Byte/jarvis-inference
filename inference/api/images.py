@@ -21,7 +21,12 @@ import httpx
 from fastapi import Header, HTTPException, Request
 from fastapi.responses import JSONResponse
 
-from inference.api._common import _source_from_user_agent, router
+from inference.api._common import (
+    _await_until_disconnect,
+    _ClientDisconnected,
+    _source_from_user_agent,
+    router,
+)
 from inference.api.auth import _auth, _bearer
 from inference.config import settings
 from inference.runs import record_run
@@ -146,7 +151,12 @@ async def sd_txt2img(request: Request, authorization: str | None = Header(defaul
             pass
 
     try:
-        status_code, body = await _sd_post_txt2img(payload)
+        status_code, body = await _await_until_disconnect(request, _sd_post_txt2img(payload))
+    except _ClientDisconnected:
+        _record("failed", "client disconnected")
+        return JSONResponse(
+            status_code=499, content={"detail": "client disconnected; request cancelled"}
+        )
     except httpx.TimeoutException:
         _record("failed", "sd-server timed out")
         return JSONResponse(status_code=504, content={"detail": "sd-server timed out"})

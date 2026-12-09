@@ -7,6 +7,8 @@ from fastapi.responses import JSONResponse
 from inference.api._common import (
     _accepts_kwarg,
     _attribution_headers,
+    _await_until_disconnect,
+    _ClientDisconnected,
     _correlation_id,
     _encode_embedding,
     _error_response,
@@ -34,15 +36,30 @@ async def embeddings(
     model = payload.model or settings.default_embedding_model
     inputs = [payload.input] if isinstance(payload.input, str) else payload.input
     try:
-        vectors = await scheduler.embeddings(
-            model,
-            inputs,
-            request_id=request_id,
-            **(
-                {"source": _request_source(request)}
-                if _accepts_kwarg(scheduler.embeddings, "source")
-                else {}
+        vectors = await _await_until_disconnect(
+            request,
+            scheduler.embeddings(
+                model,
+                inputs,
+                request_id=request_id,
+                **(
+                    {"source": _request_source(request)}
+                    if _accepts_kwarg(scheduler.embeddings, "source")
+                    else {}
+                ),
             ),
+        )
+    except _ClientDisconnected:
+        return JSONResponse(
+            status_code=499,
+            content={
+                "error": {
+                    "code": "CLIENT_DISCONNECTED",
+                    "message": "client disconnected; request cancelled",
+                    "retryable": False,
+                    "request_id": request_id,
+                }
+            },
         )
     except InferenceError as exc:
         return _error_response(exc, request_id, correlation_id, request)
