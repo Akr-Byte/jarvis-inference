@@ -10,6 +10,23 @@
 
 - `docker-compose.forge-network.yml` attaches only the authenticated gateway to a shared `jarvis-ai` Docker network for pod-to-pod Forge consumers; the unauthenticated llama-server stays on the project network. README links the end-to-end personal-use guide.
 
+## 0.9.0
+
+### Added
+
+- Live dashboard (`/ui`) improvements: providers panel (health/circuit/active/concurrency/models), streaming playground with Stop + TTFT/usage readout + copy output, model datalist from `/v1/models`, recent-runs model/status filters, and `observability/prometheus-alerts.yml` (queue timeouts/depth, stale sweeps, provider health/circuit, backend errors, active-request age, container memory, scrape-down).
+
+### Changed
+
+- Dashboard fetches now run in parallel with per-panel errors (no silent stale data), sections re-render only when their data changes (no flicker/scroll loss at 2 s polling), and the API key defaults to session storage (local storage only on explicit "remember", with a Sign out clear action).
+- Gateway bind/publish address is env-driven (`INFERENCE_BIND_ADDRESS`/`INFERENCE_PORT` actually honored by the container CMD; compose `INFERENCE_BIND_HOST`, default `0.0.0.0:8080` so LAN peer-VM access keeps working).
+- Rate limiting enabled by default in compose (300 requests / 60 s); body-limit and rate-limit middlewares now also cover `/sdapi/v1/*`.
+
+### Fixed
+
+- Startup validation rejects unbounded/invalid admission config (`MAX_QUEUE_SIZE=0` previously meant an unbounded queue; non-positive concurrency/body/timeouts now fail fast).
+- Per-tenant rolling token-event deques capped; sd-server proxy reuses a process-wide keep-alive HTTP client instead of a new client per call.
+
 ## 0.8.0
 
 ### Changed
