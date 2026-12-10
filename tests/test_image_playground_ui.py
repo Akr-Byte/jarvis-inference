@@ -42,7 +42,9 @@ def test_animated_style_is_default_preset():
     html = _html()
     assert '<option value="animated" selected>' in html
     assert "Animated editorial illustration (cartoonized)" in html
-    # Face-safety wording travels with every preset.
-    assert "no visible faces" in html
-    assert "no portraits" in html
+    # Positive framing travels with every preset (face exclusions live
+    # only in the negative prompt; naming faces in the positive prompt
+    # primes the model to draw them).
+    assert "backs and shoulders toward camera" in html
+    assert "no visible faces, no close-up faces" not in html
     assert "Animated / cartoonized (default)" in html
