@@ -6,6 +6,7 @@
 <title>Jarvis Inference — Live</title>
 <style>
 body{font-family:Inter,system-ui,sans-serif;margin:0;background:#0f1115;color:#e8eaed}header{padding:14px 24px;border-bottom:1px solid #2a2f3a;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}main{padding:20px;display:grid;gap:16px}.card{background:#171a21;border:1px solid #2a2f3a;border-radius:12px;padding:16px}h2{margin:0 0 10px;font-size:16px}.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}input,textarea,select,button{font:inherit;background:#0f1115;color:#e8eaed;border:1px solid #3a4150;border-radius:8px;padding:6px 10px}textarea{width:100%;min-height:110px}button{cursor:pointer;background:#2563eb;border-color:#2563eb}button.secondary{background:#2a2f3a}button:disabled{opacity:.55;cursor:not-allowed}button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible,summary:focus-visible{outline:2px solid #93c5fd;outline-offset:2px}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}.stat{font-size:24px;font-weight:700}.label{color:#9aa3b2;font-size:12px;text-transform:uppercase;letter-spacing:.04em}.table-wrap{overflow-x:auto}table{width:100%;border-collapse:collapse;font-size:13px}td,th{border-bottom:1px solid #2a2f3a;padding:6px 8px;text-align:left;vertical-align:top}th{color:#9aa3b2;font-weight:600}.mono{font-family:ui-monospace,monospace}.muted{color:#9aa3b2}.small{font-size:12px}.badge{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700}.live{background:#14532d;color:#86efac}.warn{background:#713f12;color:#fde68a}.err{background:#7f1d1d;color:#fecaca}.ok{background:#1e3a5f;color:#93c5fd}pre{white-space:pre-wrap;word-break:break-word;max-height:320px;overflow:auto;background:#0f1115;padding:10px;border-radius:8px}.banner{border:1px solid #713f12;background:#29200d;border-radius:8px;padding:10px 12px}.panel-error{border:1px solid #7f1d1d;background:#2a0d0d;border-radius:8px;padding:8px 10px;margin-bottom:10px}.num{text-align:right;font-variant-numeric:tabular-nums}details summary{cursor:pointer;font-weight:600}label.f{display:grid;gap:4px;font-size:13px;color:#9aa3b2}@media(max-width:640px){td,th{white-space:normal}}
+nav a{color:#9aa3b2;text-decoration:none;padding:6px 12px;border-radius:999px;border:1px solid #2a2f3a}nav a.active{background:#2563eb;color:#fff;border-color:#2563eb}.bar{height:8px;background:#2a2f3a;border-radius:99px;overflow:hidden;margin-top:6px}.bar>div{height:100%;background:#2563eb}
 </style>
 </head>
 <body>
@@ -15,6 +16,14 @@ body{font-family:Inter,system-ui,sans-serif;margin:0;background:#0f1115;color:#e
     <span id="liveBadge" class="badge warn" aria-live="polite">connecting…</span>
     <span id="updatedAt" class="muted small" aria-live="polite"></span>
   </div>
+  <nav class="row" id="pageNav" aria-label="Pages" style="flex-basis:100%">
+    <a href="#/dashboard" data-page-link="dashboard">Dashboard</a>
+    <a href="#/runs" data-page-link="runs">Runs</a>
+    <a href="#/models" data-page-link="models">Models</a>
+    <a href="#/images" data-page-link="images">Images</a>
+    <a href="#/playground" data-page-link="playground">Playground</a>
+    <a href="#/system" data-page-link="system">System</a>
+  </nav>
   <div class="row">
     <label class="small"><input id="autoRefresh" type="checkbox" checked /> auto-refresh</label>
     <label class="small">every <select id="interval" aria-label="Refresh interval">
@@ -37,8 +46,14 @@ body{font-family:Inter,system-ui,sans-serif;margin:0;background:#0f1115;color:#e
     <div id="authBanner" class="banner" style="display:none;margin-top:10px" role="alert">Enter a valid inference API key above to see live data (401 Unauthorized).</div>
   </section>
 
+  <div data-page="dashboard">
   <section>
     <div class="grid" id="cards"></div>
+  </section>
+
+  <section class="card">
+    <h2>System snapshot <span class="muted small">(<a href="#/system">full system page</a>)</span></h2>
+    <div id="sysStrip"><p class="muted">Loading…</p></div>
   </section>
 
   <section class="card">
@@ -53,6 +68,8 @@ body{font-family:Inter,system-ui,sans-serif;margin:0;background:#0f1115;color:#e
     <div id="active"><p class="muted">Loading…</p></div>
   </section>
 
+  </div>
+  <div data-page="images" style="display:none">
   <section class="card">
     <h2>Image generation <span class="muted small">(sd-server — live status; history only for generations routed through this gateway's /sdapi/v1/txt2img proxy)</span></h2>
     <div id="sdError"></div>
@@ -89,6 +106,8 @@ body{font-family:Inter,system-ui,sans-serif;margin:0;background:#0f1115;color:#e
     <div id="imgResult" style="margin-top:12px"><p class="muted">No image generated yet in this tab.</p></div>
   </section>
 
+  </div>
+  <div data-page="runs" style="display:none">
   <section class="card">
     <h2>Recent runs</h2>
     <div class="row" style="margin-bottom:10px">
@@ -97,10 +116,19 @@ body{font-family:Inter,system-ui,sans-serif;margin:0;background:#0f1115;color:#e
         <select id="runStatusFilter"><option value="">any</option><option>succeeded</option><option>failed</option><option>dead</option></select>
       </label>
     </div>
+    <div class="row" style="margin-bottom:10px">
+      <button class="secondary" id="runsPrev" type="button" onclick="runsPage(-1)">← Prev</button>
+      <button class="secondary" id="runsNext" type="button" onclick="runsPage(1)">Next →</button>
+      <span id="runsPageInfo" class="muted small"></span>
+      <span class="muted small">click a row for detail</span>
+    </div>
     <div id="runsError"></div>
     <div id="runs"><p class="muted">Loading…</p></div>
+    <div id="runDetail" style="margin-top:10px"></div>
   </section>
 
+  </div>
+  <div data-page="models" style="display:none">
   <section class="card">
     <h2>Per-model totals</h2>
     <div id="modelsError"></div>
@@ -108,7 +136,22 @@ body{font-family:Inter,system-ui,sans-serif;margin:0;background:#0f1115;color:#e
   </section>
 
   <section class="card">
-    <details>
+    <h2>Model catalog</h2>
+    <div id="modelCatalog"><p class="muted">Loading…</p></div>
+  </section>
+  </div>
+  <div data-page="system" style="display:none">
+  <section class="card">
+    <h2>System resources</h2>
+    <div id="sysError"></div>
+    <div class="grid" id="sysTiles"><p class="muted">Loading…</p></div>
+    <h2 style="margin-top:16px">LLM context fill <span class="muted small">(llama.cpp slots)</span></h2>
+    <div id="sysContext"><p class="muted">Loading…</p></div>
+  </section>
+  </div>
+  <div data-page="playground" style="display:none">
+  <section class="card">
+    <details open>
       <summary>Playground — run a one-off inference (streaming)</summary>
       <div class="row" style="margin-top:10px">
         <label class="f">Model<input id="model" placeholder="model" value="qwen3.5-9b" list="modelList" /></label>
@@ -126,6 +169,7 @@ body{font-family:Inter,system-ui,sans-serif;margin:0;background:#0f1115;color:#e
       <pre id="output">No run yet.</pre>
     </details>
   </section>
+  </div>
 </main>
 <script>
 const $ = (id) => document.getElementById(id);
@@ -238,6 +282,14 @@ function renderActive(status) {
   }).join('');
   setHtmlIfChanged('active', $('active'), table(head, body));
 }
+let _runsOffset = 0;
+const _runsLimit = 25;
+let _runsTotal = null;
+function runsPage(dir) {
+  const maxOffset = _runsTotal != null ? Math.max(0, Math.floor((_runsTotal - 1) / _runsLimit) * _runsLimit) : _runsOffset + _runsLimit;
+  _runsOffset = Math.min(Math.max(0, _runsOffset + dir * _runsLimit), maxOffset);
+  refresh();
+}
 let _lastRuns = [];
 function filteredRuns() {
   const mf = $('runModelFilter').value.trim().toLowerCase();
@@ -253,7 +305,7 @@ function renderRuns(items) {
     const tps = r.total_tokens_per_second ?? r.tokens_per_second;
     const dur = r.wall_seconds ?? (r.latency_ms!=null ? r.latency_ms/1000 : null);
     const badge = r.status==='succeeded' ? 'ok' : (r.status==='failed'||r.status==='dead') ? 'err' : 'warn';
-    return '<tr>' +
+    return '<tr data-run-id="' + esc(r.run_id || r.request_id || '') + '" onclick="showRunDetail(this.dataset.runId)" style="cursor:pointer">' +
       `<td>${esc(clockTime(r.created_at))}</td><td>${esc(r.model)}</td>` +
       `<td><span class="badge ${badge}">${esc(r.status||'-')}</span></td><td>${esc(r.source||'unknown')}</td>` +
       `<td class="num">${fmtInt(r.prompt_tokens)}</td><td class="num">${fmtInt(r.completion_tokens)}</td>` +
@@ -322,17 +374,18 @@ async function refresh() {
   if (_pollInFlight) return;
   _pollInFlight = true;
   try {
-    const [statusR, statsR, runsR, sdR, imgR, provR, modelsR] = await Promise.allSettled([
+    const [statusR, statsR, runsR, sdR, imgR, provR, modelsR, sysR] = await Promise.allSettled([
       api('/v1/inference/status'),
       api('/stats'),
-      api('/runs?limit=25'),
+      api(`/runs?limit=${_runsLimit}&offset=${_runsOffset}`),
       api('/v1/inference/sd-status'),
       api('/runs?limit=5&kind=images'),
       api('/v1/providers'),
       api('/v1/models'),
+      api('/v1/inference/system-stats'),
     ]);
     const pick = (r) => r.status === 'fulfilled' ? r.value : null;
-    const unauthorized = [statusR, statsR, runsR, sdR, imgR, provR, modelsR]
+    const unauthorized = [statusR, statsR, runsR, sdR, imgR, provR, modelsR, sysR]
       .some(r => r.status === 'rejected' && r.reason && r.reason.status === 401);
     const errMsg = (r) => (r.status === 'rejected' && r.reason) ? (r.reason.message || String(r.reason)) : null;
     showPanelError('activeError', errMsg(statusR));
@@ -340,9 +393,10 @@ async function refresh() {
     showPanelError('runsError', errMsg(runsR));
     showPanelError('sdError', errMsg(sdR));
     showPanelError('providerError', errMsg(provR));
+    showPanelError('sysError', errMsg(sysR));
     $('authBanner').style.display = unauthorized ? 'block' : 'none';
     const status = pick(statusR); const stats = pick(statsR); const runs = pick(runsR);
-    const sd = pick(sdR); const imgRuns = pick(imgR); const providers = pick(provR); const models = pick(modelsR);
+    const sd = pick(sdR); const imgRuns = pick(imgR); const providers = pick(provR); const models = pick(modelsR); const sys = pick(sysR);
     const badge = $('liveBadge');
     if (unauthorized) { badge.className='badge err'; badge.textContent='API key needed'; }
     else if (status || stats) { badge.className='badge live'; badge.textContent='live'; }
@@ -350,10 +404,11 @@ async function refresh() {
     if (status || stats) renderCards(status ? status.runtime : null, stats);
     if (providers) renderProviders(providers.providers || providers);
     if (status) renderActive(status.runtime);
-    if (runs) { _lastRuns = runs.items || []; renderRuns(_lastRuns); }
+    if (runs) { _lastRuns = runs.items || []; _runsTotal = runs.total ?? null; renderRuns(_lastRuns); updateRunsPageInfo(); }
     if (stats) renderModels(stats);
     if (sd || imgRuns) renderSd(sd, imgRuns ? imgRuns.items || [] : []);
-    if (models) renderModelList(models);
+    if (models) { renderModelList(models); renderModelCatalog(models); }
+    if (sys) renderSystem(sys);
     $('updatedAt').textContent = 'updated ' + new Date().toLocaleTimeString();
   } finally { _pollInFlight = false; }
 }
@@ -549,6 +604,111 @@ async function runImageGeneration() {
     _imgAbort = null;
   }
 }
+
+
+// ---- multi-page routing ----
+const PAGES = ['dashboard', 'runs', 'models', 'images', 'playground', 'system'];
+function currentPage() {
+  const p = (location.hash || '#/dashboard').replace('#/', '').split('?')[0];
+  return PAGES.includes(p) ? p : 'dashboard';
+}
+function showPage(page) {
+  if (!PAGES.includes(page)) page = 'dashboard';
+  document.querySelectorAll('[data-page]').forEach(el => {
+    el.style.display = el.dataset.page === page ? '' : 'none';
+  });
+  document.querySelectorAll('[data-page-link]').forEach(a => {
+    const on = a.dataset.pageLink === page;
+    a.classList.toggle('active', on);
+    if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
+  });
+}
+function route() { showPage(currentPage()); }
+window.addEventListener('hashchange', route);
+function updateRunsPageInfo() {
+  const info = $('runsPageInfo');
+  if (info) info.textContent = _runsTotal != null
+    ? 'showing ' + (_runsTotal ? _runsOffset + 1 : 0) + '–' + Math.min(_runsOffset + _runsLimit, _runsTotal) + ' of ' + _runsTotal : '';
+  if ($('runsPrev')) $('runsPrev').disabled = _runsOffset <= 0;
+  if ($('runsNext')) $('runsNext').disabled = _runsTotal != null && _runsOffset + _runsLimit >= _runsTotal;
+}
+async function showRunDetail(id) {
+  const el = $('runDetail');
+  if (!el || !id) return;
+  el.innerHTML = '<p class="muted small">Loading run…</p>';
+  try {
+    const d = await api('/runs/' + encodeURIComponent(id));
+    el.innerHTML = '<h3 style="margin:6px 0">Run ' + esc(id) + '</h3><pre>' + esc(JSON.stringify(d, null, 2)) + '</pre>';
+  } catch(e) {
+    el.innerHTML = '<div class="panel-error small" role="alert">Could not load run: ' + esc(e.message) + '</div>';
+  }
+}
+function fmtBytes(b) {
+  if (b == null) return '-';
+  if (b >= 1e9) return (b / 1e9).toFixed(2) + ' GB';
+  if (b >= 1e6) return (b / 1e6).toFixed(1) + ' MB';
+  if (b >= 1e3) return (b / 1e3).toFixed(1) + ' KB';
+  return Math.round(b) + ' B';
+}
+function fmtBps(v) {
+  if (v == null) return '-';
+  if (v >= 1e6) return (v / 1e6).toFixed(2) + ' MB/s';
+  if (v >= 1e3) return (v / 1e3).toFixed(1) + ' KB/s';
+  return Math.round(v) + ' B/s';
+}
+function sysTile(label, value, pct) {
+  const bar = pct != null && !Number.isNaN(pct)
+    ? '<div class="bar"><div style="width:' + Math.max(0, Math.min(100, pct)) + '%"></div></div>' : '';
+  return '<div class="card" style="padding:12px"><div class="label">' + esc(label) + '</div><div style="font-size:20px;font-weight:700;margin-top:4px">' + value + '</div>' + bar + '</div>';
+}
+function renderSystem(sys) {
+  if (!sys) return;
+  const cpu = sys.cpu || {}, mem = sys.memory || {}, gpu = sys.gpu, ctx = sys.context || {};
+  const gpuMemPct = gpu && gpu.memory_total_mb ? gpu.memory_used_mb / gpu.memory_total_mb * 100 : null;
+  const tiles = [
+    sysTile('CPU', (cpu.percent != null ? cpu.percent + '%' : '-'), cpu.percent),
+    sysTile('Load avg 1/5/15m', (cpu.loadavg || []).join(' / ') || '-', cpu.count ? Math.min(100, (cpu.loadavg && cpu.loadavg[0] || 0) / cpu.count * 100) : null),
+    sysTile('CPU temp', cpu.temp_c != null ? cpu.temp_c + ' °C' : 'n/a', cpu.temp_c != null ? Math.min(100, cpu.temp_c) : null),
+    sysTile('RAM', fmtBytes((mem.used_mb || 0) * 1024 * 1024) + ' / ' + fmtBytes((mem.total_mb || 0) * 1024 * 1024), mem.percent),
+    sysTile('Container RAM', mem.container_limit_mb ? fmtBytes((mem.container_used_mb || 0) * 1024 * 1024) + ' / ' + fmtBytes(mem.container_limit_mb * 1024 * 1024) : 'no cgroup limit', mem.container_limit_mb && mem.container_used_mb != null ? mem.container_used_mb / mem.container_limit_mb * 100 : null),
+    sysTile('Process RSS', sys.process ? fmtBytes(sys.process.rss_mb * 1024 * 1024) : '-', null),
+    gpu ? sysTile('GPU util', gpu.utilization_pct + '%', gpu.utilization_pct) : sysTile('GPU', 'n/a (no nvidia-smi)', null),
+    gpu ? sysTile('VRAM', fmtBytes(gpu.memory_used_mb * 1024 * 1024) + ' / ' + fmtBytes(gpu.memory_total_mb * 1024 * 1024), gpuMemPct) : sysTile('VRAM', 'n/a', null),
+    gpu ? sysTile('GPU temp', gpu.temperature_c + ' °C', Math.min(100, gpu.temperature_c)) : sysTile('GPU temp', 'n/a', null),
+    gpu ? sysTile('GPU power', gpu.power_w + ' W / ' + gpu.power_limit_w + ' W', gpu.power_limit_w ? gpu.power_w / gpu.power_limit_w * 100 : null) : sysTile('Power', 'n/a', null),
+    gpu ? sysTile('PCIe TX / RX', (gpu.pcie_tx_mb_s ?? '-') + ' / ' + (gpu.pcie_rx_mb_s ?? '-') + ' MB/s', null) : sysTile('PCIe', 'n/a', null),
+    sysTile('Disk read', fmtBps(sys.disk && sys.disk.disk_read_bps), null),
+    sysTile('Disk write', fmtBps(sys.disk && sys.disk.disk_write_bps), null),
+    sysTile('Network RX', fmtBps(sys.network && sys.network.net_rx_bps), null),
+    sysTile('Network TX', fmtBps(sys.network && sys.network.net_tx_bps), null),
+    sysTile('Context fill (all slots)', ctx.fill_pct != null ? ctx.fill_pct + '%' : '-', ctx.fill_pct),
+  ];
+  setHtmlIfChanged('sysTiles', $('sysTiles'), tiles.join(''));
+  const strip = 'CPU <strong>' + (cpu.percent ?? '-') + '%</strong> · RAM ' + (mem.percent ?? '-') + '% · '
+    + (gpu ? 'GPU ' + gpu.utilization_pct + '% · VRAM ' + fmtBytes(gpu.memory_used_mb * 1024 * 1024) : 'no GPU metrics')
+    + ' · ctx ' + (ctx.fill_pct ?? '-') + '%';
+  setHtmlIfChanged('sysStrip', $('sysStrip'), '<p class="small">' + strip + '</p>');
+  const slots = ctx.slots || [];
+  if (!ctx.available || !slots.length) {
+    setHtmlIfChanged('sysContext', $('sysContext'), '<p class="muted small">llama.cpp slots unavailable.</p>');
+  } else {
+    const head = ['Slot', 'State', 'n_ctx', 'Used tokens', 'Fill'];
+    const body = slots.map(s => '<tr><td class="num">' + esc(s.slot_id ?? '-') + '</td><td>' + (s.is_processing ? 'processing' : 'idle') + '</td><td class="num">' + fmtInt(s.n_ctx) + '</td><td class="num">' + fmtInt(s.used_tokens) + '</td><td><div class="bar" style="min-width:120px"><div style="width:' + (s.fill_pct || 0) + '%"></div></div> <span class="small">' + (s.fill_pct ?? '-') + '%</span></td></tr>').join('');
+    setHtmlIfChanged('sysContext', $('sysContext'), table(head, body));
+  }
+}
+function renderModelCatalog(modelsBody) {
+  const items = (modelsBody && modelsBody.data) || [];
+  if (!items.length) { setHtmlIfChanged('modelCatalog', $('modelCatalog'), '<p class="muted">No models reported.</p>'); return; }
+  const head = ['Model', 'Provider', 'Capabilities', 'Sampling'];
+  const body = items.map(m => '<tr>' +
+    `<td class="mono">${esc(m.id)}</td><td>${esc(m.provider || '-')}</td>` +
+    `<td class="small">${esc((m.capabilities || []).join(', '))}</td>` +
+    `<td class="small mono">${esc(JSON.stringify(m.sampling || {}))}</td></tr>`).join('');
+  setHtmlIfChanged('modelCatalog', $('modelCatalog'), table(head, body));
+}
+
+route();
 
 refresh();
 </script>
