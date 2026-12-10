@@ -48,3 +48,25 @@ def test_animated_style_is_default_preset():
     assert "backs and shoulders toward camera" in html
     assert "no visible faces, no close-up faces" not in html
     assert "Animated / cartoonized (default)" in html
+
+
+def test_dashboard_pages_and_system_stats_present():
+    html = _html()
+    for page in ("dashboard", "runs", "models", "images", "playground", "system"):
+        assert f'data-page="{page}"' in html, page
+        assert f'href="#/{page}"' in html, page
+    for element_id in (
+        "pageNav",
+        "sysStrip",
+        "sysTiles",
+        "sysContext",
+        "modelCatalog",
+        "runsPrev",
+        "runsNext",
+        "runsPageInfo",
+        "runDetail",
+    ):
+        assert f'id="{element_id}"' in html, element_id
+    assert "/v1/inference/system-stats" in html
+    assert "renderSystem" in html
+    assert "showRunDetail" in html

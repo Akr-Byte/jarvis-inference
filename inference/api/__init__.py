@@ -41,7 +41,15 @@ from inference.scheduler import scheduler
 # Route registration order must match the pre-split module (health,
 # embeddings, models, metrics, chat); importlib sequencing is immune to
 # import sorting.
-for _route_module in ("health", "embeddings", "models", "metrics", "chat", "images"):
+for _route_module in (
+    "health",
+    "embeddings",
+    "models",
+    "metrics",
+    "chat",
+    "images",
+    "system_stats",
+):
     _importlib.import_module(f"inference.api.{_route_module}")
 del _importlib, _route_module
 
