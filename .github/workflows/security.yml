@@ -1,7 +1,9 @@
 name: Security
 
+# Tier 2: pip-audit + Trivy verdicts track the CVE database, not the diff,
+# so they run post-merge (push), nightly (schedule) and on demand — not as
+# per-PR gates that go red on unrelated upstream advisories.
 on:
-  pull_request:
   push:
     branches: [main]
   schedule:
@@ -21,6 +23,7 @@ permissions:
 jobs:
   python-audit:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: actions/setup-python@v7.1.0
@@ -31,6 +34,7 @@ jobs:
 
   filesystem-scan:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: aquasecurity/trivy-action@v0.36.0

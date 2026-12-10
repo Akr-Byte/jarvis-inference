@@ -43,9 +43,16 @@ jobs:
           python-version: "3.11"
       - run: python -m pip install --upgrade pip
       - run: bash ${{ github.workspace }}/scripts/ci_pip_install.sh -e '.[dev]'
+      # Tier 2 (container builds are the expensive step): post-merge/manual
+      # only. PRs gate on lint + the pytest suite below; sd-server has its
+      # own path-triggered build in sd-build.yml. Locally:
+      # `docker compose build jarvis-inference llama-server &&
+      #  bash scripts/test_provider_container.sh`.
       - name: Build container images (sd-server builds in sd-build.yml when its module changes)
+        if: github.event_name != 'pull_request'
         run: docker compose build jarvis-inference llama-server
       - name: Provider-config container startup smoke test
+        if: github.event_name != 'pull_request'
         run: bash scripts/test_provider_container.sh
       - run: python -m pytest -q --cov=inference --cov-report=term-missing --cov-fail-under=70
       - name: Write commit-bound certification manifest
