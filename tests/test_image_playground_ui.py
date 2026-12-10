@@ -1,0 +1,48 @@
+"""Static contract for the Image Playground in the gateway UI (ui.html)."""
+
+from pathlib import Path
+
+UI = Path(__file__).resolve().parents[1] / "inference" / "static" / "ui.html"
+
+
+def _html() -> str:
+    return UI.read_text(encoding="utf-8")
+
+
+def test_image_playground_controls_present():
+    html = _html()
+    for element_id in (
+        "imgPrompt",
+        "imgNegative",
+        "imgStyle",
+        "imgWidth",
+        "imgHeight",
+        "imgSteps",
+        "imgCfg",
+        "imgSeed",
+        "imgGenBtn",
+        "imgStopBtn",
+        "imgDownloadBtn",
+        "imgResult",
+    ):
+        assert f'id="{element_id}"' in html, element_id
+    assert "runImageGeneration()" in html
+    assert "stopImageGeneration()" in html
+
+
+def test_image_playground_uses_gateway_txt2img_proxy():
+    html = _html()
+    # Same-origin proxy route (auth + run recording live in
+    # inference/api/images.py), never a direct sd-server call.
+    assert "fetch('/sdapi/v1/txt2img'" in html
+    assert "sdapi/v1/txt2img" in html
+
+
+def test_animated_style_is_default_preset():
+    html = _html()
+    assert '<option value="animated" selected>' in html
+    assert "Animated editorial illustration (cartoonized)" in html
+    # Face-safety wording travels with every preset.
+    assert "no visible faces" in html
+    assert "no portraits" in html
+    assert "Animated / cartoonized (default)" in html
