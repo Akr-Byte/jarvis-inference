@@ -66,7 +66,8 @@ class ModelManager:
         return ModelSpec(model, thinking=supports_thinking(model))
 
     def validate(self, model: str) -> ModelSpec:
-        return self._spec(model, settings.inference_models)
+        resolved = settings.model_aliases.get(model, model)
+        return self._spec(resolved, settings.inference_models)
 
     def validate_chat(self, model: str) -> ModelSpec:
         # Role aliases (providers.yaml `aliases:`) resolve to their concrete

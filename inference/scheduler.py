@@ -828,7 +828,7 @@ class Scheduler:
                     400,
                 )
             model_manager.validate(model)
-            if model != settings.embedding_model:
+            if settings.model_aliases.get(model, model) != settings.embedding_model:
                 raise InferenceError(
                     "INVALID_EMBEDDING_MODEL",
                     f"Model '{model}' is not configured as the embedding model",

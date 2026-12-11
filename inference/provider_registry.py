@@ -189,7 +189,7 @@ class ProviderRegistry:
         return self.routes.get(target) if target else None
 
     def embedding_route(self, model: str) -> ModelRoute | None:
-        route = self.routes.get(model)
+        route = self.route(model)
         if route is not None and route.supports("embeddings"):
             return route
         return None

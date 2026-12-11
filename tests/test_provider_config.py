@@ -256,7 +256,7 @@ def test_parse_role_aliases() -> None:
     assert parsed.aliases == {"default": "qwen3:1.7b", "coding": "gpt-4o-mini"}
 
 
-def test_alias_validation_rejects_unknown_collision_and_non_chat_targets() -> None:
+def test_alias_validation_rejects_unknown_and_colliding_targets() -> None:
     doc = _document()
     doc["aliases"] = {"coding": "no-such-model"}
     with pytest.raises(ProviderConfigError, match="references unknown model"):
@@ -267,7 +267,18 @@ def test_alias_validation_rejects_unknown_collision_and_non_chat_targets() -> No
     with pytest.raises(ProviderConfigError, match="collides with a concrete model id"):
         parse_provider_document(doc)
 
+    # Embeddings-only targets are valid alias targets (embeddings role).
     doc = _document()
-    doc["aliases"] = {"coding": "nomic-embed-text"}
-    with pytest.raises(ProviderConfigError, match="must support the chat capability"):
-        parse_provider_document(doc)
+    doc["aliases"] = {"embeddings": "nomic-embed-text"}
+    parsed = parse_provider_document(doc)
+    assert parsed.aliases == {"embeddings": "nomic-embed-text"}
+
+    # Image-generation targets are valid alias targets (image role).
+    doc = _document()
+    doc["models"]["sdxl-turbo"] = {
+        "provider": "local",
+        "capabilities": ["image_generation"],
+    }
+    doc["aliases"] = {"image": "sdxl-turbo"}
+    parsed = parse_provider_document(doc)
+    assert parsed.aliases == {"image": "sdxl-turbo"}

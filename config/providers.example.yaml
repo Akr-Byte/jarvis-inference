@@ -23,6 +23,13 @@ providers:
     # circuit_failure_threshold: 3
     # circuit_recovery_seconds: 15
 
+  # Optional sd-server image passthrough (single loaded checkpoint).
+  sd:
+    type: llamacpp
+    base_url: http://sd-server:8080
+    required: false
+    max_concurrency: 1
+
   # Optional remote OpenAI-compatible provider. An unhealthy optional provider
   # degrades health reporting but does not make /ready return 503.
   remote:
@@ -60,6 +67,11 @@ models:
     # Capability enforcement is honored: declare what the upstream supports.
     capabilities: [chat, streaming, structured_output, tools, reasoning, vision]
 
+  sd-image:
+    provider: sd
+    upstream_model: sdxl-turbo
+    capabilities: [image_generation]
+
   remote-chat:
     provider: remote
     upstream_model: gpt-4o-mini
@@ -84,6 +96,9 @@ models:
 # Repointing a role is a gateway-only change (see providers.yaml).
 aliases:
   default: local-chat
+  automation: local-chat
   coding: claude-chat
+  embeddings: text-embedding-3-small
+  image: sd-image
 
 embedding_model: text-embedding-3-small

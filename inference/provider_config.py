@@ -33,7 +33,16 @@ PROVIDER_TYPES = {
     "google": "gemini",
 }
 CAPABILITIES = frozenset(
-    {"chat", "streaming", "embeddings", "tools", "structured_output", "vision", "reasoning"}
+    {
+        "chat",
+        "streaming",
+        "embeddings",
+        "tools",
+        "structured_output",
+        "vision",
+        "reasoning",
+        "image_generation",
+    }
 )
 # Provider-specific names are normalized at parse time so routing, fallbacks
 # and /v1/capabilities all advertise the same canonical vocabulary.
@@ -454,10 +463,14 @@ def _validate_aliases(
         route = models.get(target)
         if route is None:
             raise _error(source, f"aliases.{alias} references unknown model '{target}'")
-        if not route.supports("chat"):
+        if not (
+            route.supports("chat")
+            or route.supports("embeddings")
+            or route.supports("image_generation")
+        ):
             raise _error(
                 source,
-                f"aliases.{alias} target '{target}' must support the chat capability",
+                f"aliases.{alias} target '{target}' must support chat, embeddings, or image_generation",
             )
 
 
