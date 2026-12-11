@@ -4,6 +4,10 @@
 
 ### Changed
 
+- llama.cpp bumped `b13146` → `b13171` (latest continuous build). All engine images rebuilt and redeployed; verified live (alias chats, tool calls, gateway `/ready`). Note: Qwen3.8-Flash-Next (qwen4exp PLE variant) still fails to load on b13171 (`ple_key` tensor shape) and needs a newer-than-release build; not deployed.
+
+### Changed
+
 - Coding role now resolves to **Qwen3-Coder-Next** (IQ3_M) instead of Nemotron-3.5-Lightning-30B-A3B: purpose-trained for coding agents (80B-A3B hybrid MoE, 3B active/token, 256K native context). Solo benchmark on this host: hard-code bench 3/3 (same as Nemotron) with more token-efficient code (134 vs 188 tokens on the parse_duration fix) and clean tool-call discipline (correct tool call, zero narration chars), at lower raw speed (9-12 vs 14-19 tok/s). Accuracy and token economy prioritized over decode speed. Nemotron GGUF remains on disk for rollback (repoint the `coding` alias + moe LLAMA_MODEL). Prompt-cache RAM 8192 MiB (hybrid KV is far cheaper per token; stays within the 44g limit alongside streamed weights). Consumers unaffected: they reference the `coding` role.
 
 ### Changed

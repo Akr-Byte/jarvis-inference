@@ -6,7 +6,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONOPTIMIZE=2
 
 # llama.cpp release binary version to install
-ARG LLAMA_CPP_RELEASE=b13146
+ARG LLAMA_CPP_RELEASE=b13171
 ARG LLAMA_CPP_URL=https://github.com/ggml-org/llama.cpp/releases/download/${LLAMA_CPP_RELEASE}/llama-${LLAMA_CPP_RELEASE}-bin-ubuntu-x64.tar.gz
 
 # Install runtime deps and download/extract the official prebuilt llama.cpp binary.
