@@ -194,7 +194,7 @@ def test_remote_gateway_configuration_is_documented() -> None:
 
 def test_two_chat_engine_topology_small_plus_coding() -> None:
     """Exactly two chat engines: always-on qwen3.5-4b (automation/Newsroom)
-    and profile-gated Nemotron coding (moe). The former 9B default engine
+    and profile-gated Qwen3-Coder-Next coding (moe). The former 9B default engine
     and the evaluated Qwen4 coding candidate are not deployed services."""
     compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf-8"))
     services = compose["services"]
@@ -218,11 +218,11 @@ def test_two_chat_engine_topology_small_plus_coding() -> None:
     # discipline lives in client harnesses (instructions/compaction).
     assert "LLAMACPP_REASONING=off" in moe["environment"]
     assert "LLAMACPP_REASONING_FORMAT=none" in moe["environment"]
-    assert "LLAMACPP_CACHE_RAM_MIB=16384" in moe["environment"]
+    assert "LLAMACPP_CACHE_RAM_MIB=8192" in moe["environment"]
     assert moe["mem_limit"] == "44g"
     assert "LLAMACPP_CACHE_RAM_MIB=8192" in small["environment"]
     assert "LLAMACPP_REASONING=off" in small["environment"]
-    assert "nemotron-30b-a3b" in str(moe["environment"])
+    assert "qwen3-coder-next" in str(moe["environment"])
 
     # config/providers.yaml is gitignored deployment config (host-mounted);
     # the tracked example carries the same topology for fresh checkouts.

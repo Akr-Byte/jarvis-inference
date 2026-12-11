@@ -4,7 +4,11 @@
 
 ### Changed
 
-- Coding (MoE) engine sampling default is temperature 0.2; adaptive engine reasoning was evaluated and rejected (even budgeted at 1024 thinking tokens it overthinks trivial prompts into empty answers at ~10x latency — deliberation discipline belongs in client harnesses: compaction + verify-before-claim instructions). Reasoning stays off on both engines. Prompt-cache RAM enabled (16384 MiB coding / 8192 MiB small; MoE mem_limit 44g) so multi-turn sessions reuse prefill instead of reprocessing the transcript every turn (measured 4x warm-prefix latency reduction).
+- Coding role now resolves to **Qwen3-Coder-Next** (IQ3_M) instead of Nemotron-3.5-Lightning-30B-A3B: purpose-trained for coding agents (80B-A3B hybrid MoE, 3B active/token, 256K native context). Solo benchmark on this host: hard-code bench 3/3 (same as Nemotron) with more token-efficient code (134 vs 188 tokens on the parse_duration fix) and clean tool-call discipline (correct tool call, zero narration chars), at lower raw speed (9-12 vs 14-19 tok/s). Accuracy and token economy prioritized over decode speed. Nemotron GGUF remains on disk for rollback (repoint the `coding` alias + moe LLAMA_MODEL). Prompt-cache RAM 8192 MiB (hybrid KV is far cheaper per token; stays within the 44g limit alongside streamed weights). Consumers unaffected: they reference the `coding` role.
+
+### Changed
+
+- Coding (MoE) engine sampling default is temperature 0.2; adaptive engine reasoning was evaluated and rejected (even budgeted at 1024 thinking tokens it overthinks trivial prompts into empty answers at ~10x latency — deliberation discipline belongs in client harnesses: compaction + verify-before-claim instructions). Reasoning stays off on both engines. Prompt-cache RAM enabled (8192 MiB coding / 8192 MiB small; MoE mem_limit 44g) so multi-turn sessions reuse prefill instead of reprocessing the transcript every turn (measured 4x warm-prefix latency reduction).
 
 ### Changed
 
