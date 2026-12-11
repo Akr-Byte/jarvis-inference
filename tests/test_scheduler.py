@@ -651,6 +651,32 @@ async def test_context_admission_skips_tokenizer_far_below_window(
 
 
 @pytest.mark.asyncio
+async def test_oversized_max_tokens_is_clamped_not_rejected(
+    monkeypatch, scheduler: Scheduler
+) -> None:
+    """Agentic clients request huge output budgets; clamp to the configured
+    cap instead of 400ing (clients misclassify that as context overflow)."""
+    monkeypatch.setattr(settings, "max_context_length", 131072)
+    monkeypatch.setattr(settings, "max_output_tokens", 32768)
+    seen: dict = {}
+
+    class CaptureBackend(FakeBackend):
+        async def chat(self, model, payload):
+            seen.update(payload)
+            return await super().chat(model, payload)
+
+    scheduler._ollama = CaptureBackend()
+    await scheduler.chat(
+        {
+            "model": "qwen3:1.7b",
+            "messages": [{"role": "user", "content": "hello"}],
+            "max_tokens": 65536,
+        }
+    )
+    assert seen["max_tokens"] == 32768
+
+
+@pytest.mark.asyncio
 async def test_context_admission_uses_tokenizer_near_window(
     monkeypatch, scheduler: Scheduler
 ) -> None:
