@@ -212,12 +212,12 @@ def test_two_chat_engine_topology_small_plus_coding() -> None:
 
     moe = services["llama-moe-server"]
     assert moe["profiles"] == ["moe"]
-    # Coding engine reasons adaptively but with a hard thinking budget:
-    # unbounded auto-reasoning was measured to burn the whole output cap
-    # with empty final content. The small automation engine stays off.
-    assert "LLAMACPP_REASONING=auto" in moe["environment"]
-    assert "LLAMACPP_REASONING_FORMAT=deepseek" in moe["environment"]
-    assert "--reasoning-budget 1024" in " ".join(moe["environment"])
+    # Both engines keep reasoning off: adaptive thinking was measured to
+    # burn the whole output budget with empty final content (even budgeted
+    # at 1024 tokens it overthinks trivial coding prompts); deliberation
+    # discipline lives in client harnesses (instructions/compaction).
+    assert "LLAMACPP_REASONING=off" in moe["environment"]
+    assert "LLAMACPP_REASONING_FORMAT=none" in moe["environment"]
     assert "LLAMACPP_CACHE_RAM_MIB=8192" in moe["environment"]
     assert moe["mem_limit"] == "36g"
     assert "LLAMACPP_CACHE_RAM_MIB=4096" in small["environment"]

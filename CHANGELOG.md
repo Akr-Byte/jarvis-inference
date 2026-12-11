@@ -4,7 +4,7 @@
 
 ### Changed
 
-- Coding (MoE) engine runs adaptive reasoning with a hard budget (`reasoning=auto`, `deepseek` format, `--reasoning-budget 1024`) and temperature 0.2: unbounded auto-reasoning was measured to burn the full output cap with empty final content, so thinking is capped and the answer reserve is preserved. Prompt-cache RAM enabled on both engines (8192 MiB coding / 4096 MiB small) so multi-turn coding sessions reuse prefill instead of reprocessing the growing transcript every turn. The small automation engine keeps reasoning off for deterministic, low-latency planning/rewrites.
+- Coding (MoE) engine sampling default is temperature 0.2; adaptive engine reasoning was evaluated and rejected (even budgeted at 1024 thinking tokens it overthinks trivial prompts into empty answers at ~10x latency — deliberation discipline belongs in client harnesses: compaction + verify-before-claim instructions). Reasoning stays off on both engines. Prompt-cache RAM enabled (8192 MiB coding / 4096 MiB small) so multi-turn sessions reuse prefill instead of reprocessing the transcript every turn (measured 4x warm-prefix latency reduction).
 
 ### Changed
 

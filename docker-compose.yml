@@ -95,10 +95,10 @@ services:
       - LLAMACPP_JINJA=true
       - LLAMACPP_METRICS=true
       - LLAMACPP_MLOCK=false
-      - LLAMACPP_REASONING_FORMAT=deepseek
-      - LLAMACPP_REASONING=auto
+      - LLAMACPP_REASONING_FORMAT=none
+      - LLAMACPP_REASONING=off
       - LLAMACPP_SPEC_TYPE=ngram-cache
-      - LLAMA_EXTRA_ARGS=--reasoning-budget 1024
+      - LLAMA_EXTRA_ARGS=
     healthcheck:
       test: ["CMD-SHELL", "curl -f http://127.0.0.1:8080/health || exit 1"]
       interval: 10s
