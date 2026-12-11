@@ -219,7 +219,8 @@ def test_two_chat_engine_topology_small_plus_coding() -> None:
     assert "LLAMACPP_REASONING=off" in moe["environment"]
     assert "LLAMACPP_REASONING_FORMAT=none" in moe["environment"]
     assert "LLAMACPP_CACHE_RAM_MIB=8192" in moe["environment"]
-    assert moe["mem_limit"] == "44g"
+    assert moe["mem_limit"] == "48g"
+    assert "LLAMA_CTX_SIZE=262144" in moe["environment"]
     assert "LLAMACPP_CACHE_RAM_MIB=8192" in small["environment"]
     assert "LLAMACPP_REASONING=off" in small["environment"]
     assert "qwen3-coder-30b-a3b" in str(moe["environment"])

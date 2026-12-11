@@ -4,6 +4,14 @@
 
 ### Changed
 
+- Coding engine context raised to the model's native **262,144** (`LLAMA_CTX_SIZE`, gateway `MAX_CONTEXT_LENGTH`, providers `context_length`): Qwen3-Coder-30B-A3B native context is 262144; KV is ~24KB/token at q8_0 (4 KV heads), so doubling adds ~3.2GB — moe `mem_limit` raised 44g → 48g for headroom. Halves compaction frequency in long OpenCode sessions (trigger ~111k → ~222k). Automation engine unchanged at 131072.
+
+### Fixed
+
+- CI container-build step referenced the removed `llama-server` service (retired in the two-engine topology), failing every main-branch push since PR #117 while PR jobs stayed green (step is push-only). Now builds `llama-small-server` and `llama-moe-server`.
+
+### Changed
+
 - Coding role now resolves to **Qwen3-Coder-30B-A3B-Instruct** (Q4_K_M) instead of Qwen3-Coder-Next IQ3_M. Solo benchmark on this host across six candidates (hard-code bench + tool-use + 16k-context probe): Qwen3-Coder-30B scored 3/3 at 17-20 tok/s (fastest), correct tool call with zero narration, 58 tok/s long-context prefill, and its 18.6G weights stay fully resident (23.6G container) — unlike Coder-Next, whose streamed experts collapsed decode to 1.8 tok/s in long live sessions. GLM-4.7-Flash scored 2/3 with slow prefill; Qwen4-35B and general Qwen3-30B-A3B also 3/3-class but streamed/think-tagged. Coder-Next GGUF retained on disk for rollback. Consumers unaffected (they reference the `coding` role).
 
 ### Changed

@@ -46,11 +46,11 @@ jobs:
       # Tier 2 (container builds are the expensive step): post-merge/manual
       # only. PRs gate on lint + the pytest suite below; sd-server has its
       # own path-triggered build in sd-build.yml. Locally:
-      # `docker compose build jarvis-inference llama-server &&
+      # `docker compose build jarvis-inference llama-small-server llama-moe-server &&
       #  bash scripts/test_provider_container.sh`.
       - name: Build container images (sd-server builds in sd-build.yml when its module changes)
         if: github.event_name != 'pull_request'
-        run: docker compose build jarvis-inference llama-server
+        run: docker compose build jarvis-inference llama-small-server llama-moe-server
       - name: Provider-config container startup smoke test
         if: github.event_name != 'pull_request'
         run: bash scripts/test_provider_container.sh
