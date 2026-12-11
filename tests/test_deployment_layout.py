@@ -221,6 +221,12 @@ def test_two_chat_engine_topology_small_plus_coding() -> None:
     assert set(providers["models"]) == {"qwen3.5-4b", "nemotron-30b-a3b", "nomic-embed-text"}
     assert providers["models"]["qwen3.5-4b"]["provider"] == "local"
     assert providers["models"]["nemotron-30b-a3b"]["provider"] == "moe"
+    # Gateway-owned role vocabulary: consumers reference roles, not engines.
+    assert providers["aliases"] == {
+        "default": "qwen3.5-4b",
+        "automation": "qwen3.5-4b",
+        "coding": "nemotron-30b-a3b",
+    }
 
     dockerfile = (ROOT / "modules" / "llama" / "Dockerfile").read_text(encoding="utf-8")
     # b13146+ is required for Qwen4 GGUFs (qwen4 tokenizer); b12671 fails load.
