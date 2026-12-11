@@ -82,7 +82,9 @@ _PROVIDER_KEYS = frozenset(
         "required",
     }
 )
-_MODEL_KEYS = frozenset({"provider", "upstream_model", "capabilities", "fallback", "sampling"})
+_MODEL_KEYS = frozenset(
+    {"provider", "upstream_model", "capabilities", "fallback", "sampling", "context_length"}
+)
 _TOP_LEVEL_KEYS = frozenset({"providers", "models", "embedding_model", "aliases"})
 
 
@@ -113,6 +115,9 @@ class ModelRoute:
     capabilities: tuple[str, ...] = ("chat", "streaming")
     fallback: tuple[str, ...] = ()
     sampling: tuple[tuple[str, float], ...] = ()
+    # Advertised context window for discovery clients (Hermes/Forge/OpenCode
+    # size their windows from /v1/models). None = gateway-wide default.
+    context_length: int | None = None
 
     def supports(self, capability: str) -> bool:
         return capability in self.capabilities
@@ -395,10 +400,16 @@ def _parse_model(model_id: str, raw: Any, source: str | None) -> ModelRoute:
         source,
         required=False,
     )
+    context_length = _positive_int(
+        data.get("context_length"), f"models.{model_id}.context_length", source
+    )
+    if "context_length" in data and context_length is None:
+        raise _error(source, f"models.{model_id}.context_length must be a positive integer")
     return ModelRoute(
         id=model_id,
         provider=provider,
         upstream_model=upstream or model_id,
+        context_length=context_length,
         capabilities=_parse_capabilities(
             data.get("capabilities"), f"models.{model_id}.capabilities", source
         ),
