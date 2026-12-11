@@ -64,7 +64,7 @@ def test_model_directory_can_point_at_host_home() -> None:
     env_example = (ROOT / ".env.example").read_text(encoding="utf-8")
     assert "MODEL_DIRECTORY=" not in env_example
     compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf-8"))
-    volumes = compose["services"]["llama-server"]["volumes"]
+    volumes = compose["services"]["llama-small-server"]["volumes"]
     assert "~/models:/models:ro" in volumes
     installer = (ROOT / "scripts" / "install.sh").read_text(encoding="utf-8")
     assert 'model_dir="$HOME/models"' in installer
@@ -119,7 +119,7 @@ def test_optional_nomic_embedding_profile_is_valid_and_opt_in() -> None:
 
     assert document.providers["local"].required is True
     assert document.providers["embed"].required is False
-    assert document.models["qwen3.5-9b"].supports("chat")
+    assert document.models["qwen3.5-4b"].supports("chat")
     assert document.models["nomic-embed-text"].capabilities == ("embeddings",)
     assert document.default_embedding_model == "nomic-embed-text"
 
@@ -166,7 +166,7 @@ def test_remote_gateway_configuration_is_documented() -> None:
     env_example = (ROOT / ".env.example").read_text(encoding="utf-8")
     compose_text = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
     compose = yaml.safe_load(compose_text)
-    llama = compose["services"]["llama-server"]
+    llama = compose["services"]["llama-small-server"]
     gateway = compose["services"]["jarvis-inference"]
 
     assert "INFERENCE_BIND_ADDRESS=" not in env_example
@@ -181,12 +181,51 @@ def test_remote_gateway_configuration_is_documented() -> None:
     assert str(gateway["environment"]["INFERENCE_BIND_HOST"]) == "${INFERENCE_BIND_HOST:-0.0.0.0}"
     assert str(gateway["environment"]["INFERENCE_PORT"]) == "${INFERENCE_PORT:-8080}"
     assert "~/models:/models:ro" in llama["volumes"]
-    assert "LLAMACPP_URL: http://llama-server:8080" in compose_text
-    assert any(port.startswith("127.0.0.1:8081:8080") for port in llama["ports"])
-    assert "LLAMACPP_THREADS=12" in llama["environment"]
-    assert "LLAMACPP_BATCH_THREADS=12" in llama["environment"]
-    assert llama["mem_limit"] == "56g"
-    assert "LLAMA_CTX_SIZE=262144" in llama["environment"]
+    assert "LLAMACPP_URL: http://llama-small-server:8080" in compose_text
+    assert any(port.startswith("127.0.0.1:8085:8080") for port in llama["ports"])
+    assert "LLAMACPP_THREADS=8" in llama["environment"]
+    assert "LLAMACPP_BATCH_THREADS=8" in llama["environment"]
+    assert llama["mem_limit"] == "16g"
+    assert "LLAMA_CTX_SIZE=131072" in llama["environment"]
     assert llama["pids_limit"] == 256
-    assert llama["healthcheck"]["start_period"] == "300s"
+    assert llama["healthcheck"]["start_period"] == "120s"
     assert gateway["environment"]["MAX_LOADED_MODELS"] == "1"
+
+
+def test_two_chat_engine_topology_small_plus_coding() -> None:
+    """Exactly two chat engines: always-on qwen3.5-4b (automation/Newsroom)
+    and profile-gated Nemotron coding (moe). The former 9B default engine
+    and the evaluated Qwen4 coding candidate are not deployed services."""
+    compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf-8"))
+    services = compose["services"]
+    assert "llama-server" not in services
+    assert "llama-coding-server" not in services
+
+    small = services["llama-small-server"]
+    assert small["container_name"] == "jarvis-llama-small-server"
+    assert "profiles" not in small or not small.get("profiles")
+    assert any(port.startswith("127.0.0.1:8085:8080") for port in small["ports"])
+    assert "LLAMA_ALIAS=qwen3.5-4b" in small["environment"]
+    assert "LLAMA_MODEL=/models/qwen3.5-4b/Qwen3.5-4B-Q4_K_M.gguf" in small["environment"]
+    assert "LLAMACPP_REASONING=off" in small["environment"]
+    assert small["mem_limit"] == "16g"
+
+    moe = services["llama-moe-server"]
+    assert moe["profiles"] == ["moe"]
+    assert "nemotron-30b-a3b" in str(moe["environment"])
+
+    # config/providers.yaml is gitignored deployment config (host-mounted);
+    # the tracked example carries the same topology for fresh checkouts.
+    providers = yaml.safe_load(
+        (ROOT / "config" / "providers.example.yaml").read_text(encoding="utf-8")
+    )
+    assert providers["providers"]["local"]["base_url"] == "http://llama-small-server:8080"
+    assert providers["models"]["local-chat"]["upstream_model"] == "qwen3.5-4b"
+    # Gateway-owned role vocabulary: consumers reference roles, not engines.
+    assert set(providers["aliases"]) >= {"default", "automation", "coding", "embeddings", "image"}
+    for target in providers["aliases"].values():
+        assert target in providers["models"]
+
+    dockerfile = (ROOT / "modules" / "llama" / "Dockerfile").read_text(encoding="utf-8")
+    # b13146+ is required for Qwen4 GGUFs (qwen4 tokenizer); b12671 fails load.
+    assert "ARG LLAMA_CPP_RELEASE=b13146" in dockerfile

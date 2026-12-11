@@ -247,3 +247,38 @@ def test_parse_sampling_defaults_and_validation() -> None:
         doc["models"]["qwen3:1.7b"]["sampling"] = bad
         with pytest.raises(ProviderConfigError):
             parse_provider_document(doc)
+
+
+def test_parse_role_aliases() -> None:
+    doc = _document()
+    doc["aliases"] = {"default": "qwen3:1.7b", "coding": "gpt-4o-mini"}
+    parsed = parse_provider_document(doc)
+    assert parsed.aliases == {"default": "qwen3:1.7b", "coding": "gpt-4o-mini"}
+
+
+def test_alias_validation_rejects_unknown_and_colliding_targets() -> None:
+    doc = _document()
+    doc["aliases"] = {"coding": "no-such-model"}
+    with pytest.raises(ProviderConfigError, match="references unknown model"):
+        parse_provider_document(doc)
+
+    doc = _document()
+    doc["aliases"] = {"qwen3:1.7b": "gpt-4o-mini"}
+    with pytest.raises(ProviderConfigError, match="collides with a concrete model id"):
+        parse_provider_document(doc)
+
+    # Embeddings-only targets are valid alias targets (embeddings role).
+    doc = _document()
+    doc["aliases"] = {"embeddings": "nomic-embed-text"}
+    parsed = parse_provider_document(doc)
+    assert parsed.aliases == {"embeddings": "nomic-embed-text"}
+
+    # Image-generation targets are valid alias targets (image role).
+    doc = _document()
+    doc["models"]["sdxl-turbo"] = {
+        "provider": "local",
+        "capabilities": ["image_generation"],
+    }
+    doc["aliases"] = {"image": "sdxl-turbo"}
+    parsed = parse_provider_document(doc)
+    assert parsed.aliases == {"image": "sdxl-turbo"}

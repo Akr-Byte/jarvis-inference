@@ -1,5 +1,6 @@
 import pytest
 
+from inference.config import Settings
 from inference.errors import InferenceError
 from inference.models import ModelManager
 
@@ -103,3 +104,12 @@ async def test_llamacpp_refresh_reuses_available_model_catalog() -> None:
     assert backend.available_calls == 1
     assert backend.loaded_calls == 0
     assert manager.status()["loaded_models"] == ["qwen3:1.7b"]
+
+
+def test_validate_chat_resolves_role_aliases(monkeypatch) -> None:
+    """Role aliases (providers.yaml) validate against their concrete target."""
+    monkeypatch.setattr(Settings, "model_aliases", property(lambda self: {"coding": "qwen3.5-4b"}))
+    monkeypatch.setattr(Settings, "models", property(lambda self: ("qwen3.5-4b",)))
+    manager = ModelManager()
+    assert manager.validate_chat("coding").id == "qwen3.5-4b"
+    assert manager.validate_chat("qwen3.5-4b").id == "qwen3.5-4b"

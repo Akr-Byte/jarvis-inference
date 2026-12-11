@@ -38,7 +38,7 @@ def test_models() -> None:
     ids = [item["id"] for item in response.json()["data"]]
     assert ids
     assert all(item["object"] == "model" for item in response.json()["data"])
-    assert "qwen3.5-9b" in ids
+    assert "qwen3.5-4b" in ids
 
 
 def test_success_preserves_request_id(monkeypatch) -> None:
@@ -991,7 +991,7 @@ def test_record_run_preserves_source() -> None:
     item = record_run(
         {
             "run_id": "src-probe-1",
-            "model": "qwen3.5-9b",
+            "model": "qwen3.5-4b",
             "status": "succeeded",
             "source": "newsroom",
             "prompt_tokens": 3,

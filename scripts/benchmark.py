@@ -30,7 +30,7 @@ from typing import Any
 
 BASE_URL = os.getenv("INFERENCE_BASE_URL", "http://127.0.0.1:8080/v1").rstrip("/")
 API_KEY = os.getenv("INFERENCE_API_KEY", "")
-MODEL = os.getenv("MODEL", os.getenv("LLAMACPP_ALIAS", "qwen3.5-9b"))
+MODEL = os.getenv("MODEL", os.getenv("LLAMACPP_ALIAS", "automation"))
 PROMPT_CHARS = max(1, int(os.getenv("PROMPT_CHARS", "512")))
 MAX_TOKENS = max(1, int(os.getenv("MAX_TOKENS", "128")))
 REQUESTS = max(1, int(os.getenv("REQUESTS", "3")))

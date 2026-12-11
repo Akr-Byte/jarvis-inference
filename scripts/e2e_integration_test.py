@@ -9,7 +9,7 @@ Usage:
     INFERENCE_API_KEY=... .venv/bin/python e2e_integration_test.py
 
     # point at a different base URL / model:
-    BASE_URL=http://127.0.0.1:8080 MODEL=qwen3.5-9b \
+    BASE_URL=http://127.0.0.1:8080 MODEL=automation \
         INFERENCE_API_KEY=... python e2e_integration_test.py
 
 Reads INFERENCE_API_KEY from env, or from .env at repo root. Never prints the key.
@@ -29,7 +29,7 @@ import httpx
 ROOT = Path(__file__).resolve().parents[1]  # repo root (script lives in scripts/)
 
 BASE = os.environ.get("BASE_URL", "http://127.0.0.1:8080").rstrip("/")
-MODEL = os.environ.get("MODEL", "qwen3.5-9b")
+MODEL = os.environ.get("MODEL", "automation")
 EMBED_MODEL = os.environ.get("EMBED_MODEL", "nomic-embed-text")
 TIMEOUT = float(os.environ.get("E2E_TIMEOUT", "120"))
 

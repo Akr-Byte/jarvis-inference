@@ -135,4 +135,4 @@ def test_models_endpoint_contains_concrete_ids() -> None:
     assert response.status_code == 200
     ids = [item["id"] for item in response.json()["data"]]
     assert ids
-    assert "qwen3.5-9b" in ids
+    assert "qwen3.5-4b" in ids

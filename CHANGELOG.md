@@ -4,11 +4,14 @@
 
 ### Changed
 
-- Default local model is now `qwen3.5-9b`, served from `~/models/qwen3.5-9b/Qwen3.5-9B-Q4_K_M.gguf` (container path `/models/qwen3.5-9b/Qwen3.5-9B-Q4_K_M.gguf`) with its native 262144-token context; no YaRN/RoPE scaling is applied. Tracked defaults, Compose, provider examples, manifest digest, docs and tests match. `EMBEDDING_MODEL` defaults to `qwen3.5-9b`.
+- Default local chat model is now `qwen3.5-4b` on `llama-small-server` (128K context, reasoning off); `qwen3.5-9b` is no longer a deployed engine (GGUF kept on disk for manual swap-in). Clients must request `qwen3.5-4b` (automation) or `nemotron-30b-a3b` (coding, profile `moe`) explicitly. In providers mode `EMBEDDING_MODEL` remains `nomic-embed-text`.
 
 ### Added
 
 - `docker-compose.forge-network.yml` attaches only the authenticated gateway to a shared `jarvis-ai` Docker network for pod-to-pod Forge consumers; the unauthenticated llama-server stays on the project network. README links the end-to-end personal-use guide.
+- Gateway-owned role aliases (`default`/`automation` → `qwen3.5-4b`, `coding` → `nemotron-30b-a3b`, `embeddings` → `nomic-embed-text`, `image` → `sdxl-turbo`) in `providers.yaml`, validated at load and advertised in `/v1/models`; consumers reference roles so engine swaps are gateway-only changes.
+- Two-engine chat topology: always-on small engine (`llama-small-server`, `qwen3.5-4b` Q4_K_M, reasoning off) for automation workloads such as Newsroom rewrites and image-prompt planning, queue-isolated from coding traffic; the profile-gated `llama-moe-server` (Nemotron-30B-A3B) is the single on-demand coding model. The former default `llama-server` (9B) service is removed and `config/providers.yaml` `local` provider now routes to the small engine. Benchmarked on this host: 4B passes Newsroom planner/translation checks at much lower latency than 9B; Nemotron beats Qwen4-35B-A3B on coding tok/s (14–19 vs 11–13 solo) at half the RAM — Qwen4-35B-A3B (downloaded, loads on b13146+) remains a swap-in candidate, not a deployed service.
+- llama.cpp bumped `b12671` → `b13146` (adds Qwen4 tokenizer/architecture support; b12671 fails to load Qwen4 GGUFs with `unknown pre-tokenizer type: 'qwen4'`).
 
 ## 0.9.0
 

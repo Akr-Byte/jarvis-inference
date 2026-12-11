@@ -5,8 +5,8 @@
 #   docker compose -f docker-compose.yml -f docker-compose.forge-network.yml up -d --build
 #
 # Only the authenticated gateway joins the shared network. The unauthenticated
-# llama-server stays on the project network and is reached by the gateway at
-# http://llama-server:8080.
+# llama engines stay on the project network and are reached by the gateway at
+# http://llama-small-server:8080 (small/default) and http://llama-moe-server:8080 (MoE coding).
 services:
   jarvis-inference:
     networks:

@@ -1,10 +1,10 @@
 version: 1
 models:
-  - name: qwen3.5-9b
+  - name: qwen3.5-4b
     role: default
     required: true
-    digest: "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8"
-    max_context: 262144
+    digest: "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4"
+    max_context: 131072
   - name: qwen3:1.7b
     role: fallback
     required: false

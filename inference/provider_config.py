@@ -14,7 +14,7 @@ from __future__ import annotations
 import re
 import threading
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -33,7 +33,16 @@ PROVIDER_TYPES = {
     "google": "gemini",
 }
 CAPABILITIES = frozenset(
-    {"chat", "streaming", "embeddings", "tools", "structured_output", "vision", "reasoning"}
+    {
+        "chat",
+        "streaming",
+        "embeddings",
+        "tools",
+        "structured_output",
+        "vision",
+        "reasoning",
+        "image_generation",
+    }
 )
 # Provider-specific names are normalized at parse time so routing, fallbacks
 # and /v1/capabilities all advertise the same canonical vocabulary.
@@ -74,7 +83,7 @@ _PROVIDER_KEYS = frozenset(
     }
 )
 _MODEL_KEYS = frozenset({"provider", "upstream_model", "capabilities", "fallback", "sampling"})
-_TOP_LEVEL_KEYS = frozenset({"providers", "models", "embedding_model"})
+_TOP_LEVEL_KEYS = frozenset({"providers", "models", "embedding_model", "aliases"})
 
 
 class ProviderConfigError(ValueError):
@@ -119,6 +128,10 @@ class ProviderDocument:
     models: Mapping[str, ModelRoute]
     embedding_model: str | None = None
     source: str | None = None
+    # Stable role names (e.g. "coding", "automation") -> concrete model id.
+    # Consumers reference roles; the gateway owns which engine/model serves
+    # each role, so model swaps never require consumer changes.
+    aliases: Mapping[str, str] = field(default_factory=dict)
 
     @property
     def chat_models(self) -> tuple[str, ...]:
@@ -436,6 +449,31 @@ def _validate_fallbacks(models: Mapping[str, ModelRoute], source: str | None) ->
         visit(model_id, [])
 
 
+def _validate_aliases(
+    models: Mapping[str, ModelRoute], aliases: Mapping[str, str], source: str | None
+) -> None:
+    for alias, target in aliases.items():
+        if not _SAFE_NAME.fullmatch(alias):
+            raise _error(source, f"alias '{alias}' is not a safe identifier")
+        if alias in models:
+            raise _error(
+                source,
+                f"alias '{alias}' collides with a concrete model id; choose a distinct role name",
+            )
+        route = models.get(target)
+        if route is None:
+            raise _error(source, f"aliases.{alias} references unknown model '{target}'")
+        if not (
+            route.supports("chat")
+            or route.supports("embeddings")
+            or route.supports("image_generation")
+        ):
+            raise _error(
+                source,
+                f"aliases.{alias} target '{target}' must support chat, embeddings, or image_generation",
+            )
+
+
 def parse_provider_document(raw: Any, *, source: str | None = None) -> ProviderDocument:
     data = _mapping(raw, "document", source)
     unknown = sorted(set(data) - _TOP_LEVEL_KEYS)
@@ -460,6 +498,11 @@ def parse_provider_document(raw: Any, *, source: str | None = None) -> ProviderD
                 f"models.{route.id}.provider '{route.provider}' is not defined",
             )
     _validate_fallbacks(models, source)
+    aliases_raw = _mapping(data.get("aliases"), "aliases", source)
+    aliases = {
+        name: _string(target, f"aliases.{name}", source) for name, target in aliases_raw.items()
+    }
+    _validate_aliases(models, aliases, source)
 
     embedding_model = data.get("embedding_model")
     if embedding_model is not None:
@@ -478,6 +521,7 @@ def parse_provider_document(raw: Any, *, source: str | None = None) -> ProviderD
     return ProviderDocument(
         providers=providers,
         models=models,
+        aliases=aliases,
         embedding_model=embedding_model,
         source=source,
     )

@@ -148,6 +148,12 @@ async def sd_txt2img(request: Request, authorization: str | None = Header(defaul
     source = _source_from_user_agent(request.headers.get("user-agent"))
     run_id = f"sd-{uuid.uuid4().hex[:12]}"
     started = time.perf_counter()
+    # Role aliases (e.g. model="image") are gateway vocabulary: sd.cpp serves
+    # its single loaded checkpoint, so strip the alias before forwarding
+    # (recorded below under the requested name).
+    recorded_model = str(payload.get("model") or "sd-server")
+    if recorded_model in settings.model_aliases:
+        payload.pop("model", None)
 
     def _record(status: str, error: str | None = None) -> None:
         try:
@@ -155,7 +161,7 @@ async def sd_txt2img(request: Request, authorization: str | None = Header(defaul
                 {
                     "run_id": run_id,
                     "request_id": run_id,
-                    "model": str(payload.get("model") or "sd-server"),
+                    "model": recorded_model,
                     "provider": "sd-server",
                     "status": status,
                     "stream": False,

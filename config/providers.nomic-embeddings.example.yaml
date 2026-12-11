@@ -1,6 +1,6 @@
 # Optional high-throughput embeddings profile.
 #
-# Keep the default qwen3.5-9b engine for chat and route embeddings to a
+# Keep the default qwen3.5-4b small engine for chat and route embeddings to a
 # small dedicated nomic-embed-text llama.cpp engine started by
 # docker-compose.nomic-embeddings.yml. The shared-model default stays in place
 # when INFERENCE_PROVIDERS_CONFIG is unset.
@@ -17,7 +17,7 @@
 providers:
   local:
     type: llamacpp
-    base_url: http://llama-server:8080
+    base_url: http://llama-small-server:8080
     # Chat is mandatory; the dedicated embedding engine is optional so a
     # temporary embedding outage degrades /ready instead of taking chat down.
     required: true
@@ -32,10 +32,10 @@ providers:
     circuit_recovery_seconds: 15
 
 models:
-  qwen3.5-9b:
+  qwen3.5-4b:
     provider: local
-    upstream_model: qwen3.5-9b
-    capabilities: [chat, streaming, structured_output, tools, reasoning, vision]
+    upstream_model: qwen3.5-4b
+    capabilities: [chat, streaming, structured_output, tools]
 
   nomic-embed-text:
     provider: embed
