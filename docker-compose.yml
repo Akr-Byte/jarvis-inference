@@ -35,7 +35,7 @@ services:
       - LLAMACPP_UBATCH_SIZE=512
       - LLAMACPP_GPU_LAYERS=0
       - LLAMACPP_CACHE_PROMPT=true
-      - LLAMACPP_CACHE_RAM_MIB=0
+      - LLAMACPP_CACHE_RAM_MIB=4096
       - LLAMACPP_CACHE_REUSE=256
       - LLAMACPP_CACHE_TYPE_K=q8_0
       - LLAMACPP_CACHE_TYPE_V=q8_0
@@ -71,7 +71,7 @@ services:
     volumes:
       - ~/models:/models:ro
     cpus: 12
-    mem_limit: 28g
+    mem_limit: 36g
     pids_limit: 256
     security_opt:
       - no-new-privileges:true
@@ -87,7 +87,7 @@ services:
       - LLAMACPP_UBATCH_SIZE=1024
       - LLAMACPP_GPU_LAYERS=0
       - LLAMACPP_CACHE_PROMPT=true
-      - LLAMACPP_CACHE_RAM_MIB=0
+      - LLAMACPP_CACHE_RAM_MIB=8192
       - LLAMACPP_CACHE_REUSE=256
       - LLAMACPP_CACHE_TYPE_K=q8_0
       - LLAMACPP_CACHE_TYPE_V=q8_0
@@ -95,10 +95,10 @@ services:
       - LLAMACPP_JINJA=true
       - LLAMACPP_METRICS=true
       - LLAMACPP_MLOCK=false
-      - LLAMACPP_REASONING_FORMAT=none
-      - LLAMACPP_REASONING=off
+      - LLAMACPP_REASONING_FORMAT=deepseek
+      - LLAMACPP_REASONING=auto
       - LLAMACPP_SPEC_TYPE=ngram-cache
-      - LLAMA_EXTRA_ARGS=
+      - LLAMA_EXTRA_ARGS=--reasoning-budget 1024
     healthcheck:
       test: ["CMD-SHELL", "curl -f http://127.0.0.1:8080/health || exit 1"]
       interval: 10s

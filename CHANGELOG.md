@@ -4,6 +4,10 @@
 
 ### Changed
 
+- Coding (MoE) engine runs adaptive reasoning with a hard budget (`reasoning=auto`, `deepseek` format, `--reasoning-budget 1024`) and temperature 0.2: unbounded auto-reasoning was measured to burn the full output cap with empty final content, so thinking is capped and the answer reserve is preserved. Prompt-cache RAM enabled on both engines (8192 MiB coding / 4096 MiB small) so multi-turn coding sessions reuse prefill instead of reprocessing the growing transcript every turn. The small automation engine keeps reasoning off for deterministic, low-latency planning/rewrites.
+
+### Changed
+
 - Default local chat model is now `qwen3.5-4b` on `llama-small-server` (128K context, reasoning off); `qwen3.5-9b` is no longer a deployed engine (GGUF kept on disk for manual swap-in). Clients must request `qwen3.5-4b` (automation) or `nemotron-30b-a3b` (coding, profile `moe`) explicitly. In providers mode `EMBEDDING_MODEL` remains `nomic-embed-text`.
 
 ### Added

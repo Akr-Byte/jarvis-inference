@@ -212,6 +212,16 @@ def test_two_chat_engine_topology_small_plus_coding() -> None:
 
     moe = services["llama-moe-server"]
     assert moe["profiles"] == ["moe"]
+    # Coding engine reasons adaptively but with a hard thinking budget:
+    # unbounded auto-reasoning was measured to burn the whole output cap
+    # with empty final content. The small automation engine stays off.
+    assert "LLAMACPP_REASONING=auto" in moe["environment"]
+    assert "LLAMACPP_REASONING_FORMAT=deepseek" in moe["environment"]
+    assert "--reasoning-budget 1024" in " ".join(moe["environment"])
+    assert "LLAMACPP_CACHE_RAM_MIB=8192" in moe["environment"]
+    assert moe["mem_limit"] == "36g"
+    assert "LLAMACPP_CACHE_RAM_MIB=4096" in small["environment"]
+    assert "LLAMACPP_REASONING=off" in small["environment"]
     assert "nemotron-30b-a3b" in str(moe["environment"])
 
     # config/providers.yaml is gitignored deployment config (host-mounted);
