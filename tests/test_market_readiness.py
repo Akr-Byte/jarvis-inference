@@ -258,7 +258,7 @@ def test_per_tenant_request_quota(monkeypatch) -> None:
     monkeypatch.setattr(_sched, "chat", fake_chat)
     client = TestClient(app)
     h = {"Authorization": "Bearer tenant-key-acme", "Content-Type": "application/json"}
-    body = {"model": "qwen3.5-9b", "messages": [{"role": "user", "content": "hi"}]}
+    body = {"model": "qwen3.5-4b", "messages": [{"role": "user", "content": "hi"}]}
     assert client.post("/v1/chat/completions", headers=h, json=body).status_code == 200
     assert client.post("/v1/chat/completions", headers=h, json=body).status_code == 429
 

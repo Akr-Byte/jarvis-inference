@@ -1,40 +1,38 @@
 name: jarvis-inference
 services:
-  llama-server:
+  # Always-on small-model engine for automation workloads (Newsroom
+  # rewrites, image-prompt planning, bulk generation). Qwen3.5-4B Q4_K_M
+  # (~2.7GB weights): roughly 2x the dense 9B's per-token speed on this CPU
+  # host, and queue-isolated from the 9B engine. Reasoning OFF (entrypoint
+  # default, stated explicitly): thinking tokens must not consume the
+  # caller's max_tokens budget and return empty final content.
+  llama-small-server:
     build:
       context: ./modules/llama
       dockerfile: Dockerfile
-    container_name: jarvis-llama-server
+    container_name: jarvis-llama-small-server
     restart: unless-stopped
     init: true
     stop_grace_period: 30s
     ports:
-      # The engine has no authentication. Keep it on loopback; clients use the
-      # authenticated gateway on 8080.
-      - "127.0.0.1:8081:8080"
+      - "127.0.0.1:8085:8080"
     volumes:
-      # MODEL_DIRECTORY may be an absolute path or ~/...; Compose expands ~ to the host home.
       - ~/models:/models:ro
-    # Personal-host sizing: 12 of 28 threads (host has other stacks);
-    # raise only with headroom to spare.
-    cpus: 12
-    mem_limit: 56g
+    cpus: 8
+    mem_limit: 16g
     pids_limit: 256
     security_opt:
       - no-new-privileges:true
     environment:
       - LLAMA_MODEL_PATH=/models
-      # Set LLAMA_MODEL in the environment to pin a specific mounted GGUF.
-      - LLAMA_MODEL=/models/qwen3.5-9b/Qwen3.5-9B-Q4_K_M.gguf
-      - LLAMA_ALIAS=qwen3.5-9b
-      - LLAMA_CTX_SIZE=262144
-      - LLAMACPP_PARALLEL=4
-      # Match the engine container's CPU quota so llama.cpp does not spawn
-      # threads for host cores the container cannot use.
-      - LLAMACPP_THREADS=12
-      - LLAMACPP_BATCH_THREADS=12
+      - LLAMA_MODEL=/models/qwen3.5-4b/Qwen3.5-4B-Q4_K_M.gguf
+      - LLAMA_ALIAS=qwen3.5-4b
+      - LLAMA_CTX_SIZE=131072
+      - LLAMACPP_PARALLEL=2
+      - LLAMACPP_THREADS=8
+      - LLAMACPP_BATCH_THREADS=8
       - LLAMACPP_BATCH_SIZE=1024
-      - LLAMACPP_UBATCH_SIZE=1024
+      - LLAMACPP_UBATCH_SIZE=512
       - LLAMACPP_GPU_LAYERS=0
       - LLAMACPP_CACHE_PROMPT=true
       - LLAMACPP_CACHE_RAM_MIB=0
@@ -47,19 +45,14 @@ services:
       - LLAMACPP_MLOCK=false
       - LLAMACPP_REASONING_FORMAT=none
       - LLAMACPP_REASONING=off
-      - LLAMACPP_DRAFT_MODEL=
-      - LLAMACPP_DRAFT_MAX_LEN=6
-      - LLAMACPP_DRAFT_MIN_LEN=2
-      - LLAMACPP_DRAFT_CTX_SIZE=0
       - LLAMACPP_SPEC_TYPE=ngram-cache
-      - LLAMACPP_MMPROJ=/models/qwen3.5-9b/mmproj-F16.gguf
       - LLAMA_EXTRA_ARGS=--embedding --pooling mean
     healthcheck:
       test: ["CMD-SHELL", "curl -f http://127.0.0.1:8080/health || exit 1"]
       interval: 10s
       timeout: 5s
       retries: 30
-      start_period: 300s
+      start_period: 120s
 
   # Optional MoE quality route (profile-gated, OFF by default on personal
   # hosts): start with `docker compose --profile moe up -d llama-moe-server`.
@@ -158,7 +151,7 @@ services:
     env_file:
       - .env
     depends_on:
-      llama-server:
+      llama-small-server:
         condition: service_healthy
     ports:
       # Host publish address is env-driven (`INFERENCE_BIND_HOST`) so a LAN
@@ -191,7 +184,7 @@ services:
       INFERENCE_ALLOW_INSECURE_NO_AUTH: "false"
       INFERENCE_BIND_ADDRESS: "${INFERENCE_BIND_ADDRESS:-0.0.0.0}"
       INFERENCE_BIND_HOST: "${INFERENCE_BIND_HOST:-0.0.0.0}"
-      LLAMACPP_ALIAS: "qwen3.5-9b"
+      LLAMACPP_ALIAS: "qwen3.5-4b"
       LLAMACPP_BATCH_SIZE: "1024"
       LLAMACPP_BATCH_THREADS: "12"
       LLAMACPP_CACHE_PROMPT: "true"
@@ -212,8 +205,8 @@ services:
       LLAMACPP_MAX_RESTARTS: "5"
       LLAMACPP_METRICS: "true"
       LLAMACPP_MLOCK: "false"
-      LLAMACPP_MMPROJ: "/models/qwen3.5-9b/mmproj-F16.gguf"
-      LLAMACPP_MODEL: "~/models/qwen3.5-9b/Qwen3.5-9B-Q4_K_M.gguf"
+      LLAMACPP_MMPROJ: ""
+      LLAMACPP_MODEL: "~/models/qwen3.5-4b/Qwen3.5-4B-Q4_K_M.gguf"
       LLAMACPP_PARALLEL: "4"
       LLAMACPP_REASONING: "off"
       LLAMACPP_REASONING_FORMAT: "none"
@@ -225,9 +218,9 @@ services:
       LLAMACPP_THREADS: "12"
       LLAMACPP_UBATCH_SIZE: "1024"
       LLAMA_EXTRA_ARGS: "--embedding --pooling mean"
-      LLAMA_MODEL: "/models/qwen3.5-9b/Qwen3.5-9B-Q4_K_M.gguf"
+      LLAMA_MODEL: "/models/qwen3.5-4b/Qwen3.5-4B-Q4_K_M.gguf"
       MAX_CONCURRENT_REQUESTS: "4"
-      MAX_CONTEXT_LENGTH: "262144"
+      MAX_CONTEXT_LENGTH: "131072"
       MAX_EMBEDDING_BATCH_SIZE: "64"
       MAX_LOADED_MODELS: "1"
       MAX_OUTPUT_TOKENS: "8192"
@@ -252,12 +245,12 @@ services:
       # llama-server runs as a separate container, so the gateway connects over HTTP
       # instead of spawning its own managed llama-server process.
       LLAMACPP_MANAGED: "false"
-      LLAMACPP_URL: http://llama-server:8080
+      LLAMACPP_URL: http://llama-small-server:8080
       SD_SERVER_URL: http://sd-server:8080
       SD_SERVER_API_KEY: ${SD_SERVER_API_KEY:-}
       SD_TIMEOUT_SECONDS: ${SD_TIMEOUT_SECONDS:-600}
       SD_CORS_ORIGIN: ${SD_CORS_ORIGIN:-http://host.docker.internal:8095}
-      LLAMACPP_HOST: llama-server
+      LLAMACPP_HOST: llama-small-server
       LLAMACPP_PORT: "8080"
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/ready', timeout=3)"]

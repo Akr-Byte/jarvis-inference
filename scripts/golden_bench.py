@@ -10,7 +10,7 @@ before promoting a change.
 Environment:
   INFERENCE_BASE_URL  Base URL including /v1 (default: http://127.0.0.1:8080/v1)
   INFERENCE_API_KEY   Bearer token (default: empty)
-  MODEL               Model id to bench (default: qwen3.5-9b)
+  MODEL               Model id to bench (default: qwen3.5-4b)
   OUTPUT_JSON         Optional path to write the complete JSON report
 """
 
@@ -28,7 +28,7 @@ from scripts.benchmark import summarize  # noqa: E402
 
 BASE_URL = os.getenv("INFERENCE_BASE_URL", "http://127.0.0.1:8080/v1").rstrip("/")
 API_KEY = os.getenv("INFERENCE_API_KEY", "")
-MODEL = os.getenv("MODEL", "qwen3.5-9b")
+MODEL = os.getenv("MODEL", "qwen3.5-4b")
 OUTPUT_JSON = os.getenv("OUTPUT_JSON", "")
 
 

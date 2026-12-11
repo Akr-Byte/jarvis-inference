@@ -100,7 +100,7 @@ def _split_csv(value: str) -> tuple[str, ...]:
     return tuple(item.strip() for item in value.split(",") if item.strip())
 
 
-DEFAULT_MODEL = "qwen3.5-9b"
+DEFAULT_MODEL = "qwen3.5-4b"
 EMBEDDING_MODEL = "nomic-embed-text"
 INFERENCE_HOST = "0.0.0.0"
 INFERENCE_PORT = 8080
@@ -136,10 +136,10 @@ OLLAMA_URL = "http://ollama:11434"
 LLAMACPP_URL = os.getenv("LLAMACPP_URL", "")
 LLAMACPP_MANAGED = False
 LLAMACPP_SERVER = "/usr/local/bin/llama-server"
-LLAMACPP_MODEL = "~/models/qwen3.5-9B-Q4_K_M.gguf"
+LLAMACPP_MODEL = "~/models/qwen3.5-4b/Qwen3.5-4B-Q4_K_M.gguf"
 LLAMACPP_MODEL_MAP_RAW = ""
 MODEL_DIRECTORY = Path("~/models").expanduser()
-LLAMACPP_ALIAS = "qwen3.5-9b"
+LLAMACPP_ALIAS = "qwen3.5-4b"
 LLAMACPP_HOST = "127.0.0.1"
 LLAMACPP_PORT = 8081
 LLAMACPP_THREADS = 12
@@ -157,7 +157,7 @@ LLAMACPP_REASONING = "off"
 LLAMACPP_ROPE_SCALING = ""
 LLAMACPP_ROPE_SCALE = 0.0
 LLAMACPP_POOLING = ""
-LLAMACPP_MMPROJ = "/models/qwen3.5-9b/mmproj-F16.gguf"
+LLAMACPP_MMPROJ = ""
 LLAMACPP_DRAFT_MODEL = ""
 LLAMACPP_DRAFT_MAX_LEN = 6
 LLAMACPP_DRAFT_MIN_LEN = 2
@@ -417,7 +417,7 @@ class Settings:
         fallback = ",".join(self.llamacpp_model_map) or self.llamacpp_alias
         if not fallback and self.llamacpp_model:
             fallback = _model_id_from_path(self.llamacpp_model)
-        fallback = fallback or "qwen3.5-9b"
+        fallback = fallback or "qwen3.5-4b"
         return _split_csv(MODEL_REGISTRY or fallback)
 
     @property

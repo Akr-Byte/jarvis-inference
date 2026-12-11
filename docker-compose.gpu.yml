@@ -1,8 +1,8 @@
-# Optional GPU acceleration overlay for jarvis-inference llama-server.
+# Optional GPU acceleration overlay for jarvis-inference engines (default: llama-small-server).
 #
 # Requires: NVIDIA GPU + NVIDIA Container Toolkit, and a CUDA llama.cpp build.
 # The base image ships a CPU build; point LLAMA_CPP_URL at a CUDA release
-# tarball and rebuild llama-server, e.g.:
+# tarball and rebuild the engine service, e.g.:
 #   LLAMA_CPP_URL=https://github.com/ggml-org/llama.cpp/releases/download/<rel>/llama-<rel>-bin-linux-x64-cuda-cu12.4-x64.tar.gz
 #   docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d --build
 #
@@ -10,7 +10,7 @@
 # --mmproj vision in upstream llama.cpp.
 
 services:
-  llama-server:
+  llama-small-server:
     devices:
       - nvidia.com/gpu=all
     environment:
