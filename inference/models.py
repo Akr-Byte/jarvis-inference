@@ -69,7 +69,11 @@ class ModelManager:
         return self._spec(model, settings.inference_models)
 
     def validate_chat(self, model: str) -> ModelSpec:
-        return self._spec(model, settings.models)
+        # Role aliases (providers.yaml `aliases:`) resolve to their concrete
+        # target here — the single gate every chat path funnels through —
+        # so alias requests validate against the target's concrete id.
+        resolved = settings.model_aliases.get(model, model)
+        return self._spec(resolved, settings.models)
 
     async def _fetch_models(self, backend: Any) -> tuple[set[str], set[str]]:
         available = set(await backend.available_models())

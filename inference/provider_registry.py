@@ -91,6 +91,7 @@ class ProviderRegistry:
         self.document = document
         self.source = document.source
         self.routes: dict[str, ModelRoute] = dict(document.models)
+        self.aliases: dict[str, str] = dict(getattr(document, "aliases", {}) or {})
         self.providers: dict[str, ProviderRuntime] = {}
         self.embedding_model = document.default_embedding_model
         self._settings = settings
@@ -181,7 +182,11 @@ class ProviderRegistry:
         return self.providers.get(name)
 
     def route(self, model: str) -> ModelRoute | None:
-        return self.routes.get(model)
+        direct = self.routes.get(model)
+        if direct is not None:
+            return direct
+        target = self.aliases.get(model)
+        return self.routes.get(target) if target else None
 
     def embedding_route(self, model: str) -> ModelRoute | None:
         route = self.routes.get(model)

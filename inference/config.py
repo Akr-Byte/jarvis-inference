@@ -407,6 +407,12 @@ class Settings:
         return dict(document.models) if document is not None else {}
 
     @property
+    def model_aliases(self) -> dict[str, str]:
+        """Role aliases (alias -> concrete model id) from the provider document."""
+        document = self.provider_document
+        return dict(document.aliases) if document is not None else {}
+
+    @property
     def models(self) -> tuple[str, ...]:
         document = self.provider_document
         if document is not None and document.models:

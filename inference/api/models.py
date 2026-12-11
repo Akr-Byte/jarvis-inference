@@ -49,6 +49,21 @@ async def models(
                     "provider": route.provider,
                 }
             )
+        for alias, target_id in settings.model_aliases.items():
+            target = routes.get(target_id)
+            if target is None:
+                continue
+            data.append(
+                {
+                    "id": alias,
+                    "object": "model",
+                    "owned_by": "jarvis-inference",
+                    "capabilities": list(target.capabilities),
+                    "sampling": dict(target.sampling),
+                    "provider": target.provider,
+                    "alias_of": target_id,
+                }
+            )
     else:
         for model in settings.models:
             data.append(
@@ -91,6 +106,19 @@ async def capabilities(
                     "capabilities": list(route.capabilities),
                     "sampling": dict(route.sampling),
                     "provider": route.provider,
+                }
+            )
+        for alias, target_id in settings.model_aliases.items():
+            target = routes.get(target_id)
+            if target is None:
+                continue
+            models.append(
+                {
+                    "id": alias,
+                    "capabilities": list(target.capabilities),
+                    "sampling": dict(target.sampling),
+                    "provider": target.provider,
+                    "alias_of": target_id,
                 }
             )
         embeddings_enabled = bool(settings.embedding_models)
@@ -234,7 +262,10 @@ async def model_metadata(
     model_id: str, request: Request, authorization: str | None = Header(default=None)
 ) -> object:
     _auth(_bearer(authorization), request)
-    details = model_details(model_id)
+    resolved_id = settings.model_aliases.get(model_id, model_id)
+    details = model_details(resolved_id)
+    if details is not None and resolved_id != model_id:
+        details = {**details, "id": model_id, "alias_of": resolved_id}
     if details is None:
         return _error_response(
             InferenceError("UNKNOWN_MODEL", f"Unknown model '{model_id}'", False, 404),
@@ -250,7 +281,10 @@ async def model_runtime_status(
     model_id: str, request: Request, authorization: str | None = Header(default=None)
 ) -> object:
     _auth(_bearer(authorization), request)
-    details = model_details(model_id)
+    resolved_id = settings.model_aliases.get(model_id, model_id)
+    details = model_details(resolved_id)
+    if details is not None and resolved_id != model_id:
+        details = {**details, "id": model_id, "alias_of": resolved_id}
     if details is None:
         return _error_response(
             InferenceError("UNKNOWN_MODEL", f"Unknown model '{model_id}'", False, 404),

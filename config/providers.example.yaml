@@ -80,4 +80,10 @@ models:
     provider: gemini
     upstream_model: gemini-2.5-flash
 
+# Stable role names consumers reference instead of concrete ids.
+# Repointing a role is a gateway-only change (see providers.yaml).
+aliases:
+  default: local-chat
+  coding: claude-chat
+
 embedding_model: text-embedding-3-small

@@ -56,6 +56,23 @@ def _write(tmp_path: Path) -> Path:
     return path
 
 
+def test_registry_resolves_role_aliases(tmp_path: Path, monkeypatch) -> None:
+    """Aliases resolve to their target route; concrete ids still win."""
+    monkeypatch.setenv("REMOTE_API_KEY", "sk-test")
+    path = tmp_path / "providers.yaml"
+    path.write_text(
+        CONFIG + "\naliases:\n  coding: local-model\n  automation: qwen3:1.7b\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(settings, "providers_config_file", path)
+    registry = ProviderRegistry.from_settings(settings)
+    assert registry is not None
+    assert registry.route("coding") is registry.route("local-model")
+    assert registry.route("automation") is registry.route("qwen3:1.7b")
+    assert registry.route("local-model") is not None
+    assert registry.route("no-such-model") is None
+
+
 def test_registry_builds_typed_backends(tmp_path: Path, monkeypatch) -> None:
     path = _write(tmp_path)
     monkeypatch.setattr(settings, "providers_config_file", path)

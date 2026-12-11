@@ -247,3 +247,27 @@ def test_parse_sampling_defaults_and_validation() -> None:
         doc["models"]["qwen3:1.7b"]["sampling"] = bad
         with pytest.raises(ProviderConfigError):
             parse_provider_document(doc)
+
+
+def test_parse_role_aliases() -> None:
+    doc = _document()
+    doc["aliases"] = {"default": "qwen3:1.7b", "coding": "gpt-4o-mini"}
+    parsed = parse_provider_document(doc)
+    assert parsed.aliases == {"default": "qwen3:1.7b", "coding": "gpt-4o-mini"}
+
+
+def test_alias_validation_rejects_unknown_collision_and_non_chat_targets() -> None:
+    doc = _document()
+    doc["aliases"] = {"coding": "no-such-model"}
+    with pytest.raises(ProviderConfigError, match="references unknown model"):
+        parse_provider_document(doc)
+
+    doc = _document()
+    doc["aliases"] = {"qwen3:1.7b": "gpt-4o-mini"}
+    with pytest.raises(ProviderConfigError, match="collides with a concrete model id"):
+        parse_provider_document(doc)
+
+    doc = _document()
+    doc["aliases"] = {"coding": "nomic-embed-text"}
+    with pytest.raises(ProviderConfigError, match="must support the chat capability"):
+        parse_provider_document(doc)
