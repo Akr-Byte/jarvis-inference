@@ -77,8 +77,8 @@ services:
       - no-new-privileges:true
     environment:
       - LLAMA_MODEL_PATH=/models
-      - LLAMA_MODEL=/models/Qwen3-Coder-Next-IQ3_M/Qwen_Qwen3-Coder-Next-IQ3_M.gguf
-      - LLAMA_ALIAS=qwen3-coder-next
+      - LLAMA_MODEL=/models/qwen3-coder-30b-a3b-instruct/Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf
+      - LLAMA_ALIAS=qwen3-coder-30b-a3b
       - LLAMA_CTX_SIZE=131072
       - LLAMACPP_PARALLEL=1
       - LLAMACPP_THREADS=12
