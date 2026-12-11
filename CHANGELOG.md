@@ -4,7 +4,7 @@
 
 ### Changed
 
-- Coding (MoE) engine sampling default is temperature 0.2; adaptive engine reasoning was evaluated and rejected (even budgeted at 1024 thinking tokens it overthinks trivial prompts into empty answers at ~10x latency — deliberation discipline belongs in client harnesses: compaction + verify-before-claim instructions). Reasoning stays off on both engines. Prompt-cache RAM enabled (8192 MiB coding / 4096 MiB small) so multi-turn sessions reuse prefill instead of reprocessing the transcript every turn (measured 4x warm-prefix latency reduction).
+- Coding (MoE) engine sampling default is temperature 0.2; adaptive engine reasoning was evaluated and rejected (even budgeted at 1024 thinking tokens it overthinks trivial prompts into empty answers at ~10x latency — deliberation discipline belongs in client harnesses: compaction + verify-before-claim instructions). Reasoning stays off on both engines. Prompt-cache RAM enabled (16384 MiB coding / 8192 MiB small; MoE mem_limit 44g) so multi-turn sessions reuse prefill instead of reprocessing the transcript every turn (measured 4x warm-prefix latency reduction).
 
 ### Changed
 

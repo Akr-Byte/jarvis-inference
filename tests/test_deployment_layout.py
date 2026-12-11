@@ -218,9 +218,9 @@ def test_two_chat_engine_topology_small_plus_coding() -> None:
     # discipline lives in client harnesses (instructions/compaction).
     assert "LLAMACPP_REASONING=off" in moe["environment"]
     assert "LLAMACPP_REASONING_FORMAT=none" in moe["environment"]
-    assert "LLAMACPP_CACHE_RAM_MIB=8192" in moe["environment"]
-    assert moe["mem_limit"] == "36g"
-    assert "LLAMACPP_CACHE_RAM_MIB=4096" in small["environment"]
+    assert "LLAMACPP_CACHE_RAM_MIB=16384" in moe["environment"]
+    assert moe["mem_limit"] == "44g"
+    assert "LLAMACPP_CACHE_RAM_MIB=8192" in small["environment"]
     assert "LLAMACPP_REASONING=off" in small["environment"]
     assert "nemotron-30b-a3b" in str(moe["environment"])
 

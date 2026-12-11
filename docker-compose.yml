@@ -35,7 +35,7 @@ services:
       - LLAMACPP_UBATCH_SIZE=512
       - LLAMACPP_GPU_LAYERS=0
       - LLAMACPP_CACHE_PROMPT=true
-      - LLAMACPP_CACHE_RAM_MIB=4096
+      - LLAMACPP_CACHE_RAM_MIB=8192
       - LLAMACPP_CACHE_REUSE=256
       - LLAMACPP_CACHE_TYPE_K=q8_0
       - LLAMACPP_CACHE_TYPE_V=q8_0
@@ -71,7 +71,7 @@ services:
     volumes:
       - ~/models:/models:ro
     cpus: 12
-    mem_limit: 36g
+    mem_limit: 44g
     pids_limit: 256
     security_opt:
       - no-new-privileges:true
@@ -87,7 +87,7 @@ services:
       - LLAMACPP_UBATCH_SIZE=1024
       - LLAMACPP_GPU_LAYERS=0
       - LLAMACPP_CACHE_PROMPT=true
-      - LLAMACPP_CACHE_RAM_MIB=8192
+      - LLAMACPP_CACHE_RAM_MIB=16384
       - LLAMACPP_CACHE_REUSE=256
       - LLAMACPP_CACHE_TYPE_K=q8_0
       - LLAMACPP_CACHE_TYPE_V=q8_0
