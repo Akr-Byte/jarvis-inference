@@ -4,6 +4,10 @@
 
 ### Changed
 
+- Coding role now resolves to **Qwen3-Coder-30B-A3B-Instruct** (Q4_K_M) instead of Qwen3-Coder-Next IQ3_M. Solo benchmark on this host across six candidates (hard-code bench + tool-use + 16k-context probe): Qwen3-Coder-30B scored 3/3 at 17-20 tok/s (fastest), correct tool call with zero narration, 58 tok/s long-context prefill, and its 18.6G weights stay fully resident (23.6G container) — unlike Coder-Next, whose streamed experts collapsed decode to 1.8 tok/s in long live sessions. GLM-4.7-Flash scored 2/3 with slow prefill; Qwen4-35B and general Qwen3-30B-A3B also 3/3-class but streamed/think-tagged. Coder-Next GGUF retained on disk for rollback. Consumers unaffected (they reference the `coding` role).
+
+### Changed
+
 - llama.cpp bumped `b13146` → `b13171` (latest continuous build). All engine images rebuilt and redeployed; verified live (alias chats, tool calls, gateway `/ready`). Note: Qwen3.8-Flash-Next (qwen4exp PLE variant) still fails to load on b13171 (`ple_key` tensor shape) and needs a newer-than-release build; not deployed.
 
 ### Changed
