@@ -238,4 +238,5 @@ def test_two_chat_engine_topology_small_plus_coding() -> None:
 
     dockerfile = (ROOT / "modules" / "llama" / "Dockerfile").read_text(encoding="utf-8")
     # b13146+ is required for Qwen4 GGUFs (qwen4 tokenizer); b12671 fails load.
-    assert "ARG LLAMA_CPP_RELEASE=b13146" in dockerfile
+    # b13171 is the latest continuous build at bump time (Dec 2026).
+    assert "ARG LLAMA_CPP_RELEASE=b13171" in dockerfile
