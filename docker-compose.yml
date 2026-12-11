@@ -77,8 +77,8 @@ services:
       - no-new-privileges:true
     environment:
       - LLAMA_MODEL_PATH=/models
-      - LLAMA_MODEL=/models/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-Q4_0.gguf
-      - LLAMA_ALIAS=nemotron-30b-a3b
+      - LLAMA_MODEL=/models/Qwen3-Coder-Next-IQ3_M/Qwen_Qwen3-Coder-Next-IQ3_M.gguf
+      - LLAMA_ALIAS=qwen3-coder-next
       - LLAMA_CTX_SIZE=131072
       - LLAMACPP_PARALLEL=1
       - LLAMACPP_THREADS=12
@@ -87,7 +87,7 @@ services:
       - LLAMACPP_UBATCH_SIZE=1024
       - LLAMACPP_GPU_LAYERS=0
       - LLAMACPP_CACHE_PROMPT=true
-      - LLAMACPP_CACHE_RAM_MIB=16384
+      - LLAMACPP_CACHE_RAM_MIB=8192
       - LLAMACPP_CACHE_REUSE=256
       - LLAMACPP_CACHE_TYPE_K=q8_0
       - LLAMACPP_CACHE_TYPE_V=q8_0
