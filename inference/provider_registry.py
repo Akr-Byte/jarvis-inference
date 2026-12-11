@@ -88,6 +88,14 @@ class ProviderRuntime:
 
 class ProviderRegistry:
     def __init__(self, document: ProviderDocument, settings: Any) -> None:
+        max_context = int(getattr(settings, "max_context_length", 0) or 0)
+        if max_context > 0:
+            for route in document.models.values():
+                if route.context_length is not None and route.context_length > max_context:
+                    raise ProviderConfigError(
+                        f"models.{route.id}.context_length ({route.context_length}) exceeds "
+                        f"MAX_CONTEXT_LENGTH ({max_context})"
+                    )
         self.document = document
         self.source = document.source
         self.routes: dict[str, ModelRoute] = dict(document.models)

@@ -381,18 +381,14 @@ def test_capabilities_reflect_configured_routes(tmp_path, monkeypatch) -> None:
     body = capabilities.json()
     assert "provider_routing" in body["features"]
     assert body["providers"] == ["alpha", "beta"]
-    assert {
-        "id": "embed-a",
-        "capabilities": ["embeddings"],
-        "sampling": {},
-        "provider": "beta",
-    } in body["models"]
-    assert {
-        "id": "chat-a",
-        "capabilities": ["chat", "streaming"],
-        "sampling": {},
-        "provider": "alpha",
-    } in body["models"]
+    by_id = {m["id"]: m for m in body["models"]}
+    assert by_id["embed-a"]["capabilities"] == ["embeddings"]
+    assert by_id["embed-a"]["provider"] == "beta"
+    assert by_id["chat-a"]["capabilities"] == ["chat", "streaming"]
+    assert by_id["chat-a"]["provider"] == "alpha"
+    # Advertised context windows (explicit or gateway default) for discovery clients.
+    for entry in (by_id["embed-a"], by_id["chat-a"]):
+        assert entry["context_length"] == entry["max_model_len"] > 0
 
     models = client.get("/v1/models")
     assert models.status_code == 200

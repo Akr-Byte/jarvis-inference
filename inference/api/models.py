@@ -39,6 +39,7 @@ async def models(
     data: list[dict[str, object]] = []
     if routes:
         for model_id, route in routes.items():
+            ctx = route.context_length or settings.max_context_length
             data.append(
                 {
                     "id": model_id,
@@ -47,12 +48,15 @@ async def models(
                     "capabilities": list(route.capabilities),
                     "sampling": dict(route.sampling),
                     "provider": route.provider,
+                    "context_length": ctx,
+                    "max_model_len": ctx,
                 }
             )
         for alias, target_id in settings.model_aliases.items():
             target = routes.get(target_id)
             if target is None:
                 continue
+            actx = target.context_length or settings.max_context_length
             data.append(
                 {
                     "id": alias,
@@ -62,6 +66,8 @@ async def models(
                     "sampling": dict(target.sampling),
                     "provider": target.provider,
                     "alias_of": target_id,
+                    "context_length": actx,
+                    "max_model_len": actx,
                 }
             )
     else:
@@ -100,18 +106,22 @@ async def capabilities(
     models: list[dict[str, object]] = []
     if routes:
         for model_id, route in routes.items():
+            ctx = route.context_length or settings.max_context_length
             models.append(
                 {
                     "id": model_id,
                     "capabilities": list(route.capabilities),
                     "sampling": dict(route.sampling),
                     "provider": route.provider,
+                    "context_length": ctx,
+                    "max_model_len": ctx,
                 }
             )
         for alias, target_id in settings.model_aliases.items():
             target = routes.get(target_id)
             if target is None:
                 continue
+            actx = target.context_length or settings.max_context_length
             models.append(
                 {
                     "id": alias,
@@ -119,6 +129,8 @@ async def capabilities(
                     "sampling": dict(target.sampling),
                     "provider": target.provider,
                     "alias_of": target_id,
+                    "context_length": actx,
+                    "max_model_len": actx,
                 }
             )
         embeddings_enabled = bool(settings.embedding_models)

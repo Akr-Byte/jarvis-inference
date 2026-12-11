@@ -64,6 +64,7 @@ models:
   local-chat:
     provider: local
     upstream_model: qwen3.5-4b
+    context_length: 131072
     # Capability enforcement is honored: declare what the upstream supports.
     capabilities: [chat, streaming, structured_output, tools, reasoning, vision]
 

@@ -98,13 +98,12 @@ def _context_limits(payload: dict[str, Any]) -> tuple[int, int]:
         output_budget = _as_int_limit(requested_output, "max_tokens")
         if output_budget < 1:
             raise InferenceError("OUTPUT_LIMIT_EXCEEDED", "max_tokens must be >= 1", False, 400)
+    # Clamp rather than reject: agentic clients (Hermes/OpenCode) routinely
+    # request very large output budgets; generation simply stops at the cap
+    # (finish_reason=length) instead of failing the whole turn with a 400
+    # that clients misclassify as a context-overflow error.
     if output_budget > settings.max_output_tokens:
-        raise InferenceError(
-            "OUTPUT_LIMIT_EXCEEDED",
-            f"max_tokens cannot exceed the configured limit of {settings.max_output_tokens}",
-            False,
-            400,
-        )
+        output_budget = settings.max_output_tokens
     return effective, output_budget
 
 

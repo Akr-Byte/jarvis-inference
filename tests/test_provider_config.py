@@ -282,3 +282,17 @@ def test_alias_validation_rejects_unknown_and_colliding_targets() -> None:
     doc["aliases"] = {"image": "sdxl-turbo"}
     parsed = parse_provider_document(doc)
     assert parsed.aliases == {"image": "sdxl-turbo"}
+
+
+def test_parse_context_length_and_validation() -> None:
+    doc = _document()
+    doc["models"]["qwen3:1.7b"]["context_length"] = 131072
+    parsed = parse_provider_document(doc)
+    assert parsed.models["qwen3:1.7b"].context_length == 131072
+    assert parsed.models["gpt-4o-mini"].context_length is None
+
+    for bad in (0, -5, "big", 1.5):
+        doc = _document()
+        doc["models"]["qwen3:1.7b"]["context_length"] = bad
+        with pytest.raises(ProviderConfigError, match="positive integer"):
+            parse_provider_document(doc)
