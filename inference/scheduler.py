@@ -208,9 +208,12 @@ class Scheduler:
     def _legacy_route(self, model: str) -> ResolvedRoute:
         backend = self._llama if settings.llamacpp_base_url else self._ollama
         provider = backend.name
+        # Legacy mode has no provider document, so aliases normally resolve
+        # to themselves; if one is configured, map it upstream to its target.
+        upstream_model = settings.model_aliases.get(model, model)
         return ResolvedRoute(
             model=model,
-            upstream_model=model,
+            upstream_model=upstream_model,
             provider=provider,
             backend=backend,
             circuit=self._circuit_for(provider),
