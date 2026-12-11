@@ -212,6 +212,16 @@ def test_two_chat_engine_topology_small_plus_coding() -> None:
 
     moe = services["llama-moe-server"]
     assert moe["profiles"] == ["moe"]
+    # Both engines keep reasoning off: adaptive thinking was measured to
+    # burn the whole output budget with empty final content (even budgeted
+    # at 1024 tokens it overthinks trivial coding prompts); deliberation
+    # discipline lives in client harnesses (instructions/compaction).
+    assert "LLAMACPP_REASONING=off" in moe["environment"]
+    assert "LLAMACPP_REASONING_FORMAT=none" in moe["environment"]
+    assert "LLAMACPP_CACHE_RAM_MIB=16384" in moe["environment"]
+    assert moe["mem_limit"] == "44g"
+    assert "LLAMACPP_CACHE_RAM_MIB=8192" in small["environment"]
+    assert "LLAMACPP_REASONING=off" in small["environment"]
     assert "nemotron-30b-a3b" in str(moe["environment"])
 
     # config/providers.yaml is gitignored deployment config (host-mounted);
