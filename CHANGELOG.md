@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Fixed
+
+- Streaming requests no longer fail with `MODEL_TIMEOUT` ("No upstream streaming chunk received for 600.0s") when CPU prefill / first-token latency exceeds the per-chunk idle timeout: the first-chunk wait now uses the chat timeout budget (matching the non-streaming path), while mid-stream idle stall detection keeps the stream timeout. The stale-slot sweeper applies the same TTFT allowance to streams that have emitted no chunk yet.
+
 ### Changed
 
 - Coding engine context raised to the model's native **262,144** (`LLAMA_CTX_SIZE`, gateway `MAX_CONTEXT_LENGTH`, providers `context_length`): Qwen3-Coder-30B-A3B native context is 262144; KV is ~24KB/token at q8_0 (4 KV heads), so doubling adds ~3.2GB — moe `mem_limit` raised 44g → 48g for headroom. Halves compaction frequency in long OpenCode sessions (trigger ~111k → ~222k). Automation engine unchanged at 131072.
