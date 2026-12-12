@@ -524,7 +524,13 @@ class Scheduler:
             started = entry["started_monotonic"]
             if kind == "stream":
                 last = entry.get("last_progress_monotonic") or started
-                if now - last <= 1.1 * settings.stream_timeout_seconds:
+                # No chunk yet -> the read loop allows the chat-timeout
+                # TTFT budget (prefill); only idle AFTER the first chunk
+                # is bounded by the stream timeout.
+                idle_limit = settings.stream_timeout_seconds
+                if last == started:
+                    idle_limit = max(idle_limit, settings.chat_timeout_seconds)
+                if now - last <= 1.1 * idle_limit:
                     continue
             elif kind == "embeddings":
                 if now - started <= 1.1 * settings.embedding_timeout_seconds:
@@ -1474,6 +1480,7 @@ class Scheduler:
         stream_total: int | None = None
         generation = 0.0
         upstream: Any = None
+        chunk_timeout = settings.stream_timeout_seconds
         try:
             started = time.perf_counter()
             saw_done = False
@@ -1485,7 +1492,18 @@ class Scheduler:
                         # total generation. Long CPU-bound generations may run
                         # longer than this as long as the backend keeps producing
                         # chunks; a stalled backend still fails promptly.
-                        async with asyncio.timeout(settings.stream_timeout_seconds):
+                        # The FIRST chunk additionally waits through engine-side
+                        # queueing and full prompt prefill, which on CPU engines
+                        # routinely exceeds the idle budget for long contexts
+                        # (measured >600s TTFT at ~100k tokens); give it the
+                        # (larger) chat timeout, matching the non-streaming
+                        # path's total budget.
+                        chunk_timeout = (
+                            settings.chat_timeout_seconds
+                            if first_token is None
+                            else settings.stream_timeout_seconds
+                        )
+                        async with asyncio.timeout(chunk_timeout):
                             line = await anext(upstream)
                     except StopAsyncIteration:
                         break
@@ -1632,7 +1650,7 @@ class Scheduler:
             except TimeoutError as exc:
                 error = InferenceError(
                     "MODEL_TIMEOUT",
-                    f"No upstream streaming chunk received for {settings.stream_timeout_seconds:.1f}s",
+                    f"No upstream streaming chunk received for {chunk_timeout:.1f}s",
                     True,
                     504,
                 )

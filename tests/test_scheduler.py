@@ -882,6 +882,9 @@ async def test_stream_timeout_fails_when_backend_stops_emitting_chunks(
 
     class StalledBackend(FakeBackend):
         async def stream(self, model: str, payload: dict):
+            # First chunk arrives promptly (within the TTFT budget); the
+            # stall happens mid-stream, where the idle timeout applies.
+            yield '{"message":{"role":"assistant","content":"x"},"done":false}'
             await asyncio.sleep(0.05)
             yield '{"done":true}'
 
@@ -893,6 +896,30 @@ async def test_stream_timeout_fails_when_backend_stops_emitting_chunks(
             pass
 
     assert exc.value.code == "MODEL_TIMEOUT"
+    assert scheduler.status()["queue_depth"] == 0
+
+
+@pytest.mark.asyncio
+async def test_stream_first_chunk_uses_chat_timeout_budget(
+    scheduler: Scheduler, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """TTFT (prefill) may exceed the stream idle timeout up to the chat
+    timeout: a first chunk slower than stream_timeout but faster than
+    chat_timeout must still complete the stream."""
+    monkeypatch.setattr(settings, "stream_timeout_seconds", 0.01)
+    monkeypatch.setattr(settings, "chat_timeout_seconds", 0.2)
+
+    class SlowPrefillBackend(FakeBackend):
+        async def stream(self, model: str, payload: dict):
+            await asyncio.sleep(0.05)  # > stream idle, < chat budget
+            yield '{"message":{"role":"assistant","content":"x"},"done":false}'
+            yield '{"done":true}'
+
+    scheduler._ollama = SlowPrefillBackend()
+    stream = await scheduler.stream({"model": "qwen3:1.7b", "messages": []})
+    chunks = [chunk async for chunk in stream]
+
+    assert len(chunks) == 2
     assert scheduler.status()["queue_depth"] == 0
 
 
