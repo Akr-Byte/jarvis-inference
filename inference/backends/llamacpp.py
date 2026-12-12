@@ -98,6 +98,14 @@ class LlamaCppBackend:
             return False
         try:
             response = await self._client.get(f"{self.base_url}/health", timeout=3)
+            if 200 <= response.status_code < 300:
+                return True
+            if response.status_code != 404:
+                return False
+            # Some OpenAI-compatible servers behind this backend (e.g.
+            # stable-diffusion.cpp) have no /health route; fall back to
+            # the model catalog, which they do serve.
+            response = await self._client.get(f"{self.base_url}/v1/models", timeout=3)
             return 200 <= response.status_code < 300
         except httpx.HTTPError:
             return False
