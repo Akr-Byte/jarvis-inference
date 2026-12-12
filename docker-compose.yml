@@ -129,6 +129,7 @@ services:
       - no-new-privileges:true
     environment:
       SD_SERVER_API_KEY: ${SD_SERVER_API_KEY:-}
+      SD_CORS_ORIGINS: "${SD_CORS_ORIGINS:-http://host.docker.internal:8095,http://sd-server:8080}"
       SD_ALLOW_NO_AUTH: ${SD_ALLOW_NO_AUTH:-}
       SD_THREADS: ${SD_THREADS:-6}
       SD_MODEL: ${SD_MODEL:-/models/stable-diffusion/sdxl_turbo-q4_0.gguf}

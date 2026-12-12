@@ -148,6 +148,27 @@ async def test_llamacpp_health_rejects_error_status(monkeypatch) -> None:
     assert await backend.health() is False
 
 
+@pytest.mark.asyncio
+async def test_llamacpp_health_falls_back_to_models_on_404(monkeypatch) -> None:
+    """Backends without a /health route (e.g. stable-diffusion.cpp)
+    are healthy when /v1/models answers."""
+
+    class CatalogClient:
+        async def get(self, url: str, timeout: float = 0):
+            class Resp:
+                pass
+
+            resp = Resp()
+            resp.status_code = 404 if url.endswith("/health") else 200
+            return resp
+
+    monkeypatch.setattr("inference.backends.llamacpp.settings.llamacpp_url", "http://llama")
+    backend = LlamaCppBackend()
+    backend._client = CatalogClient()
+
+    assert await backend.health() is True
+
+
 def test_llamacpp_available_models_degrades_on_transport_error(monkeypatch) -> None:
     import asyncio
 

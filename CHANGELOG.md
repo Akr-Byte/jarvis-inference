@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- sd provider no longer permanently `unhealthy`: sd-server's CORS origin check (Host-based) rejected the gateway's `sd-server:8080` host with 403, and stable-diffusion.cpp has no `/health` route (404) for the llamacpp health probe. `sd-server` compose now allows `http://sd-server:8080` in `SD_CORS_ORIGINS`, the llamacpp backend health check falls back to `/v1/models` on a `/health` 404, and the sd provider example/live configs carry `api_key_env: SD_SERVER_API_KEY` so probes authenticate.
 - Streaming requests no longer fail with `MODEL_TIMEOUT` ("No upstream streaming chunk received for 600.0s") when CPU prefill / first-token latency exceeds the per-chunk idle timeout: the first-chunk wait now uses the chat timeout budget (matching the non-streaming path), while mid-stream idle stall detection keeps the stream timeout. The stale-slot sweeper applies the same TTFT allowance to streams that have emitted no chunk yet.
 
 ### Changed

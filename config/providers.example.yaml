@@ -29,6 +29,10 @@ providers:
     base_url: http://sd-server:8080
     required: false
     max_concurrency: 1
+    # sd-server rejects unauthenticated calls (incl. the gateway's
+    # /health probe) when SD_SERVER_API_KEY is set on it; without this
+    # the provider shows unhealthy forever in /ready and the UI.
+    api_key_env: SD_SERVER_API_KEY
 
   # Optional remote OpenAI-compatible provider. An unhealthy optional provider
   # degrades health reporting but does not make /ready return 503.
