@@ -28,7 +28,7 @@ services:
       - LLAMA_MODEL=/models/qwen3.5-4b/Qwen3.5-4B-Q4_K_M.gguf
       - LLAMA_ALIAS=qwen3.5-4b
       - LLAMA_CTX_SIZE=131072
-      - LLAMACPP_PARALLEL=2
+      - LLAMACPP_PARALLEL=4
       - LLAMACPP_THREADS=8
       - LLAMACPP_BATCH_THREADS=8
       - LLAMACPP_BATCH_SIZE=1024
@@ -80,7 +80,7 @@ services:
       - LLAMA_MODEL=/models/qwen3-coder-30b-a3b-instruct/Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf
       - LLAMA_ALIAS=qwen3-coder-30b-a3b
       - LLAMA_CTX_SIZE=262144
-      - LLAMACPP_PARALLEL=1
+      - LLAMACPP_PARALLEL=4
       - LLAMACPP_THREADS=12
       - LLAMACPP_BATCH_THREADS=12
       - LLAMACPP_BATCH_SIZE=1024
