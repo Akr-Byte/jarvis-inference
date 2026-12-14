@@ -37,6 +37,7 @@ def test_collect_system_stats_shape_and_rates(monkeypatch):
     monkeypatch.setattr(ss.psutil, "disk_io_counters", lambda: counters["disk"])
     monkeypatch.setattr(ss.psutil, "net_io_counters", lambda: counters["net"])
     monkeypatch.setattr(ss, "_gpu_stats", lambda: None)
+    monkeypatch.setattr(ss, "_provider_context_slots", lambda: [])
     monkeypatch.setattr(
         ss,
         "_context_slots",
@@ -90,3 +91,117 @@ def test_system_stats_endpoint_requires_auth(monkeypatch):
     assert ok.status_code == 200, ok.text
     body = ok.json()
     assert "cpu" in body and "memory" in body and "context" in body
+
+
+class _FakeSlotsResponse:
+    def __init__(self, slots):
+        self._slots = slots
+
+    def raise_for_status(self):
+        return None
+
+    def json(self):
+        return self._slots
+
+
+def _slot(i, processing=False):
+    return {
+        "id": i,
+        "n_ctx": 131072,
+        "n_prompt_tokens": 1000 if processing else 0,
+        "is_processing": processing,
+    }
+
+
+def test_provider_context_slots_effective_limits(monkeypatch):
+    """Per-model view: backend slots (llama --parallel) vs admission cap
+    (providers.yaml) vs effective limit = min(cap, backend slots)."""
+    from inference.api import system_stats as ss
+    from inference.scheduler import scheduler
+
+    ss._SLOTS_CACHE.clear()
+    monkeypatch.setattr(
+        scheduler,
+        "providers_status",
+        lambda: {
+            "local": {
+                "type": "llamacpp",
+                "base_url": "http://small:8080",
+                "max_concurrency": 2,
+                "models": ["qwen3.5-4b"],
+            },
+            "moe": {
+                "type": "llamacpp",
+                "base_url": "http://moe:8080",
+                "max_concurrency": 3,
+                "models": ["qwen3-coder-30b-a3b-instruct"],
+            },
+            "embed": {
+                "type": "llamacpp",
+                "base_url": "http://embed:8080",
+                "max_concurrency": 4,
+                "models": ["nomic-embed-text"],
+            },
+            "sd": {
+                "type": "llamacpp",
+                "base_url": "http://sd:8080",
+                "max_concurrency": 1,
+                "models": ["sd"],
+            },
+            "remote": {
+                "type": "openai-compatible",
+                "base_url": "http://remote:9000",
+                "max_concurrency": 5,
+                "models": ["x"],
+            },
+        },
+    )
+    slots_by_url = {
+        "http://small:8080/slots": [_slot(0, True), _slot(1)],
+        "http://moe:8080/slots": [_slot(0, True), _slot(1, True), _slot(2), _slot(3)],
+        "http://embed:8080/slots": [_slot(0)],
+    }
+
+    def fake_get(url, timeout=None):
+        if url not in slots_by_url:
+            raise RuntimeError("connection refused")
+        return _FakeSlotsResponse(slots_by_url[url])
+
+    monkeypatch.setattr(ss.httpx, "get", fake_get)
+
+    by_provider = {c["provider"]: c for c in ss._provider_context_slots()}
+    # Non-llamacpp providers have no backend /slots and are excluded.
+    assert set(by_provider) == {"local", "moe", "embed", "sd"}
+
+    local = by_provider["local"]
+    assert local["backend_slots"] == 2
+    assert local["processing_count"] == 1
+    assert local["max_concurrency"] == 2
+    assert local["effective_limit"] == 2
+
+    moe = by_provider["moe"]
+    assert moe["backend_slots"] == 4  # raised parallel for the big model
+    assert moe["processing_count"] == 2
+    assert moe["effective_limit"] == 3  # admission cap 3 binds, not backend 4
+
+    embed = by_provider["embed"]
+    assert embed["effective_limit"] == 1  # backend slots bind
+
+    sd = by_provider["sd"]
+    assert sd["available"] is False
+    assert sd["effective_limit"] == 1  # cap only, backend unreachable
+
+
+def test_ui_shows_per_model_slot_limits():
+    """Static contract: UI distinguishes gateway slots, provider caps and
+    per-model backend slots (and reads max_concurrency correctly)."""
+    from pathlib import Path
+
+    html = (Path(__file__).resolve().parents[1] / "inference" / "static" / "ui.html").read_text(
+        encoding="utf-8"
+    )
+    assert "gateway slots busy" in html
+    assert "context_by_provider" in html
+    assert "effective_limit" in html
+    assert "admission cap" in html
+    assert "p.max_concurrency" in html  # registry field name (was concurrency_limit only)

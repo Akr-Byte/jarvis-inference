@@ -75,6 +75,7 @@ class ProviderRuntime:
             "base_url": self.config.base_url or None,
             "models": list(self.models),
             "max_concurrency": self.config.max_concurrency,
+            "concurrency_limit": self.config.max_concurrency,
             "required": self.required,
             "health": self.last_health,
             "health_checked_seconds_ago": (

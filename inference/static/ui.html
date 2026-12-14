@@ -145,7 +145,7 @@ nav a{color:#9aa3b2;text-decoration:none;padding:6px 12px;border-radius:999px;bo
     <h2>System resources</h2>
     <div id="sysError"></div>
     <div class="grid" id="sysTiles"><p class="muted">Loading…</p></div>
-    <h2 style="margin-top:16px">LLM context fill <span class="muted small">(llama.cpp slots)</span></h2>
+    <h2 style="margin-top:16px">LLM context fill <span class="muted small">(per-model backend slots; admission is capped per provider)</span></h2>
     <div id="sysContext"><p class="muted">Loading…</p></div>
   </section>
   </div>
@@ -239,7 +239,7 @@ function renderCards(status, stats) {
   const conc = status ? status.concurrency : null;
   const busy = (conc!=null && slotsFree!=null) ? conc - slotsFree : active.length;
   const cards = [
-    [busy, 'running slots' + (conc!=null ? ' / ' + conc : '')],
+    [busy, 'gateway slots busy' + (conc!=null ? ' / ' + conc + ' global' : '')],
     [status ? status.queue_depth : '-', 'queued' + (status ? ' / ' + status.queue_limit : '')],
     [stats ? fmtInt(stats.total_tokens) : '-', 'total tokens (recorded)'],
     [stats ? fmtInt(stats.runs) : '-', 'recorded runs'],
@@ -249,18 +249,26 @@ function renderCards(status, stats) {
   setHtmlIfChanged('cards', $('cards'), cards.map(([v,l]) =>
     `<div class="card"><div class="stat num" style="text-align:left">${esc(v)}</div><div class="label">${esc(l)}</div></div>`).join(''));
 }
-function renderProviders(providers) {
+function renderProviders(providers, sys) {
   const entries = Object.entries(providers || {});
   if (!entries.length) { setHtmlIfChanged('providers', $('providers'), '<p class="muted">No providers reported.</p>'); return; }
-  const head = ['Provider','Health','Circuit','Active','Concurrency limit','Models'];
+  const ctxByProvider = {};
+  for (const c of (sys && sys.context_by_provider) || []) ctxByProvider[c.provider] = c;
+  const head = ['Provider','Health','Circuit','Active','Concurrency limit','Backend slots','Models'];
   const body = entries.map(([name,p]) => {
     const circuit = p.circuit ? (p.circuit.state || (p.circuit.open ? 'open' : 'closed')) : '-';
     const models = Array.isArray(p.models) ? p.models.join(', ') : '-';
+    const limit = p.concurrency_limit ?? p.max_concurrency;
+    const ctx = ctxByProvider[name];
+    const backendSlots = ctx
+      ? `${ctx.processing_count}/${ctx.backend_slots} busy · effective ${ctx.effective_limit != null ? ctx.effective_limit : '-'}`
+      : '-';
     return '<tr>' +
       `<td>${esc(name)}</td>` +
       `<td><span class="badge ${p.health ? 'live' : 'err'}">${p.health ? 'healthy' : 'unhealthy'}</span></td>` +
       `<td>${esc(circuit)}</td><td class="num">${fmtInt(p.active_requests)}</td>` +
-      `<td class="num">${p.concurrency_limit!=null ? fmtInt(p.concurrency_limit) : '-'}</td>` +
+      `<td class="num">${limit!=null ? fmtInt(limit) : '-'}</td>` +
+      `<td class="small">${esc(backendSlots)}</td>` +
       `<td class="small">${esc(models)}</td></tr>`;
   }).join('');
   setHtmlIfChanged('providers', $('providers'), table(head, body));
@@ -402,7 +410,7 @@ async function refresh() {
     else if (status || stats) { badge.className='badge live'; badge.textContent='live'; }
     else { badge.className='badge warn'; badge.textContent='unreachable'; }
     if (status || stats) renderCards(status ? status.runtime : null, stats);
-    if (providers) renderProviders(providers.providers || providers);
+    if (providers) renderProviders(providers.providers || providers, sys);
     if (status) renderActive(status.runtime);
     if (runs) { _lastRuns = runs.items || []; _runsTotal = runs.total ?? null; renderRuns(_lastRuns); updateRunsPageInfo(); }
     if (stats) renderModels(stats);
@@ -664,6 +672,10 @@ function sysTile(label, value, pct) {
 function renderSystem(sys) {
   if (!sys) return;
   const cpu = sys.cpu || {}, mem = sys.memory || {}, gpu = sys.gpu, ctx = sys.context || {};
+  const byProvider = Array.isArray(sys.context_by_provider) ? sys.context_by_provider : [];
+  const aggTotalCtx = byProvider.length ? byProvider.reduce((a, c) => a + (c.total_ctx || 0), 0) : (ctx.total_ctx || 0);
+  const aggUsedCtx = byProvider.length ? byProvider.reduce((a, c) => a + (c.used_ctx || 0), 0) : (ctx.used_ctx || 0);
+  const aggFillPct = aggTotalCtx ? Math.round(aggUsedCtx / aggTotalCtx * 10000) / 100 : ctx.fill_pct;
   const gpuMemPct = gpu && gpu.memory_total_mb ? gpu.memory_used_mb / gpu.memory_total_mb * 100 : null;
   const tiles = [
     sysTile('CPU', (cpu.percent != null ? cpu.percent + '%' : '-'), cpu.percent),
@@ -681,20 +693,35 @@ function renderSystem(sys) {
     sysTile('Disk write', fmtBps(sys.disk && sys.disk.disk_write_bps), null),
     sysTile('Network RX', fmtBps(sys.network && sys.network.net_rx_bps), null),
     sysTile('Network TX', fmtBps(sys.network && sys.network.net_tx_bps), null),
-    sysTile('Context fill (all slots)', ctx.fill_pct != null ? ctx.fill_pct + '%' : '-', ctx.fill_pct),
+    sysTile('Context fill (all slots)', aggFillPct != null ? aggFillPct + '%' : '-', aggFillPct),
   ];
   setHtmlIfChanged('sysTiles', $('sysTiles'), tiles.join(''));
   const strip = 'CPU <strong>' + (cpu.percent ?? '-') + '%</strong> · RAM ' + (mem.percent ?? '-') + '% · '
     + (gpu ? 'GPU ' + gpu.utilization_pct + '% · VRAM ' + fmtBytes(gpu.memory_used_mb * 1024 * 1024) : 'no GPU metrics')
-    + ' · ctx ' + (ctx.fill_pct ?? '-') + '%';
+    + ' · ctx ' + (aggFillPct ?? '-') + '%';
   setHtmlIfChanged('sysStrip', $('sysStrip'), '<p class="small">' + strip + '</p>');
-  const slots = ctx.slots || [];
-  if (!ctx.available || !slots.length) {
-    setHtmlIfChanged('sysContext', $('sysContext'), '<p class="muted small">llama.cpp slots unavailable.</p>');
+  const slotHead = ['Slot', 'State', 'n_ctx', 'Used tokens', 'Fill'];
+  const slotRows = (slots) => slots.map(s => '<tr><td class="num">' + esc(s.slot_id ?? '-') + '</td><td>' + (s.is_processing ? 'processing' : 'idle') + '</td><td class="num">' + fmtInt(s.n_ctx) + '</td><td class="num">' + fmtInt(s.used_tokens) + '</td><td><div class="bar" style="min-width:120px"><div style="width:' + (s.fill_pct || 0) + '%"></div></div> <span class="small">' + (s.fill_pct ?? '-') + '%</span></td></tr>').join('');
+  if (byProvider.length) {
+    // Per-model view: backend parallel slots are capacity; the provider's
+    // admission cap (providers.yaml) is what actually limits concurrent
+    // tasks. Effective limit = min(cap, backend slots).
+    const html = byProvider.map(c => {
+      const models = Array.isArray(c.models) ? c.models.join(', ') : '-';
+      const heading = '<h3 style="margin-top:12px">' + esc(c.provider) + ' <span class="muted small">(' + esc(models) + ') — backend ' + esc(c.processing_count ?? 0) + '/' + esc(c.backend_slots ?? 0) + ' processing · admission cap ' + esc(c.max_concurrency ?? '-') + ' · effective ' + esc(c.effective_limit ?? '-') + '</span></h3>';
+      if (!c.available || !(c.slots || []).length) {
+        return heading + '<p class="muted small">llama.cpp slots unavailable for this provider.</p>';
+      }
+      return heading + table(slotHead, slotRows(c.slots));
+    }).join('');
+    setHtmlIfChanged('sysContext', $('sysContext'), html);
   } else {
-    const head = ['Slot', 'State', 'n_ctx', 'Used tokens', 'Fill'];
-    const body = slots.map(s => '<tr><td class="num">' + esc(s.slot_id ?? '-') + '</td><td>' + (s.is_processing ? 'processing' : 'idle') + '</td><td class="num">' + fmtInt(s.n_ctx) + '</td><td class="num">' + fmtInt(s.used_tokens) + '</td><td><div class="bar" style="min-width:120px"><div style="width:' + (s.fill_pct || 0) + '%"></div></div> <span class="small">' + (s.fill_pct ?? '-') + '%</span></td></tr>').join('');
-    setHtmlIfChanged('sysContext', $('sysContext'), table(head, body));
+    const slots = ctx.slots || [];
+    if (!ctx.available || !slots.length) {
+      setHtmlIfChanged('sysContext', $('sysContext'), '<p class="muted small">llama.cpp slots unavailable.</p>');
+    } else {
+      setHtmlIfChanged('sysContext', $('sysContext'), table(slotHead, slotRows(slots)));
+    }
   }
 }
 function renderModelCatalog(modelsBody) {

@@ -125,11 +125,13 @@ def _llama_base_url() -> str:
     )
 
 
-def _context_slots() -> dict:
+def _slots_for_url(base_url: str) -> dict:
+    """One backend's ``/slots`` payload (cached 3s per URL)."""
     now = time.monotonic()
-    cached_at = _SLOTS_CACHE.get("at") or 0.0
-    if now - cached_at < _SLOTS_TTL_SECONDS and _SLOTS_CACHE.get("value") is not None:
-        return _SLOTS_CACHE["value"]
+    cached = _SLOTS_CACHE.get(base_url) or {}
+    cached_at = cached.get("at") or 0.0
+    if now - cached_at < _SLOTS_TTL_SECONDS and cached.get("value") is not None:
+        return cached["value"]
     result: dict = {
         "available": False,
         "slots": [],
@@ -138,11 +140,11 @@ def _context_slots() -> dict:
         "fill_pct": None,
     }
     try:
-        resp = httpx.get(f"{_llama_base_url()}/slots", timeout=2.0)
+        resp = httpx.get(f"{base_url}/slots", timeout=2.0)
         resp.raise_for_status()
         raw = resp.json()
     except Exception:
-        _SLOTS_CACHE.update(at=now, value=result)
+        _SLOTS_CACHE[base_url] = {"at": now, "value": result}
         return result
     slots = []
     if isinstance(raw, list):
@@ -169,8 +171,62 @@ def _context_slots() -> dict:
         "used_ctx": used_ctx,
         "fill_pct": round(used_ctx / total_ctx * 100, 2) if total_ctx else None,
     }
-    _SLOTS_CACHE.update(at=now, value=result)
+    _SLOTS_CACHE[base_url] = {"at": now, "value": result}
     return result
+
+
+def _context_slots() -> dict:
+    """Legacy single-server view (default llama URL), kept for compat."""
+    return _slots_for_url(_llama_base_url())
+
+
+def _provider_context_slots() -> list[dict]:
+    """Per-provider backend slots with admission caps and effective limits.
+
+    Three distinct numbers are conflated under "slots" in the UI:
+    backend parallel capacity (llama.cpp `/slots` count), the provider's
+    admission cap (`max_concurrency` in providers.yaml), and the gateway
+    global semaphore. The effective concurrent-task ceiling for a
+    provider is `min(admission cap, backend slots)` — e.g. the small
+    automation model: 4 backend slots but cap 2 → effective 2, while the
+    big coding model gets its raised parallel capacity.
+    """
+    try:
+        from inference.scheduler import scheduler
+
+        providers = scheduler.providers_status()
+    except Exception:
+        return []
+    out: list[dict] = []
+    for name, item in providers.items():
+        if not isinstance(item, dict) or item.get("type") != "llamacpp":
+            continue
+        base_url = (item.get("base_url") or "").rstrip("/")
+        if not base_url:
+            continue
+        ctx = _slots_for_url(base_url)
+        slots = ctx["slots"]
+        cap = item.get("max_concurrency")
+        candidates = [v for v in (cap, len(slots) or None) if v]
+        out.append(
+            {
+                "provider": name,
+                "models": item.get("models") or [],
+                "type": item.get("type"),
+                "base_url": base_url,
+                "max_concurrency": cap,
+                "concurrency_limit": cap,
+                "backend_slots": len(slots),
+                "processing_count": sum(1 for s in slots if s["is_processing"]),
+                "effective_limit": min(candidates) if candidates else None,
+                "available": ctx["available"],
+                "slots": slots,
+                "total_ctx": ctx["total_ctx"],
+                "used_ctx": ctx["used_ctx"],
+                "fill_pct": ctx["fill_pct"],
+            }
+        )
+    return out
 
 
 def _rates(current: dict) -> dict:
@@ -260,6 +316,7 @@ def collect_system_stats() -> dict:
         },
         "gpu": _gpu_stats(),
         "context": _context_slots(),
+        "context_by_provider": _provider_context_slots(),
     }
 
 
