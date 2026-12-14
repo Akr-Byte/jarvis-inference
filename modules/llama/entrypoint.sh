@@ -215,7 +215,6 @@ if [ -n "$spec_type" ]; then
     # llama.cpp does not support speculative decoding across multiple server
     # slots, so a speculative mode runs single-slot.
     [ "$parallel" -gt 1 ] && parallel=1
-    add_valued --parallel "$parallel"
 fi
 add_valued --ctx-size "$((context * parallel))"
 add_valued --parallel "$parallel"

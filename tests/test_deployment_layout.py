@@ -220,7 +220,17 @@ def test_two_chat_engine_topology_small_plus_coding() -> None:
     assert "LLAMACPP_REASONING_FORMAT=none" in moe["environment"]
     assert "LLAMACPP_CACHE_RAM_MIB=8192" in moe["environment"]
     assert moe["mem_limit"] == "48g"
-    assert "LLAMA_CTX_SIZE=262144" in moe["environment"]
+    # Per-slot context with parallel=4: entrypoint passes
+    # --ctx-size = CTX_SIZE x PARALLEL, so 65536 x 4 keeps total KV at the
+    # previous single-slot budget (262144 tokens) while giving coding
+    # subagents 4 parallel slots. 262144 x 4 (~1M KV tokens) OOMs the 48g
+    # limit at load. Speculative decoding is off for both engines
+    # (ngram-cache forces single-slot in the entrypoint).
+    assert "LLAMA_CTX_SIZE=65536" in moe["environment"]
+    assert "LLAMACPP_PARALLEL=4" in moe["environment"]
+    assert not any("LLAMACPP_SPEC_TYPE" in e for e in moe["environment"])
+    assert not any("LLAMACPP_SPEC_TYPE" in e for e in small["environment"])
+    assert "LLAMACPP_PARALLEL=2" in small["environment"]
     assert "LLAMACPP_CACHE_RAM_MIB=8192" in small["environment"]
     assert "LLAMACPP_REASONING=off" in small["environment"]
     assert "qwen3-coder-30b-a3b" in str(moe["environment"])

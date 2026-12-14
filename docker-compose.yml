@@ -45,7 +45,6 @@ services:
       - LLAMACPP_MLOCK=false
       - LLAMACPP_REASONING_FORMAT=none
       - LLAMACPP_REASONING=off
-      - LLAMACPP_SPEC_TYPE=ngram-cache
       - LLAMA_EXTRA_ARGS=--embedding --pooling mean
     healthcheck:
       test: ["CMD-SHELL", "curl -f http://127.0.0.1:8080/health || exit 1"]
@@ -79,7 +78,11 @@ services:
       - LLAMA_MODEL_PATH=/models
       - LLAMA_MODEL=/models/qwen3-coder-30b-a3b-instruct/Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf
       - LLAMA_ALIAS=qwen3-coder-30b-a3b
-      - LLAMA_CTX_SIZE=262144
+      # Per-slot context: entrypoint passes --ctx-size = CTX_SIZE x PARALLEL,
+      # so 65536 x 4 keeps total KV at the previous single-slot budget
+      # (262144 tokens) while giving coding subagents 4 parallel slots.
+      # 262144 x 4 (~1M KV tokens) OOMs against the 48g limit at load.
+      - LLAMA_CTX_SIZE=65536
       - LLAMACPP_PARALLEL=4
       - LLAMACPP_THREADS=12
       - LLAMACPP_BATCH_THREADS=12
@@ -97,7 +100,6 @@ services:
       - LLAMACPP_MLOCK=false
       - LLAMACPP_REASONING_FORMAT=none
       - LLAMACPP_REASONING=off
-      - LLAMACPP_SPEC_TYPE=ngram-cache
       - LLAMA_EXTRA_ARGS=
     healthcheck:
       test: ["CMD-SHELL", "curl -f http://127.0.0.1:8080/health || exit 1"]
