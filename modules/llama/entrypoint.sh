@@ -163,6 +163,13 @@ fi
 if is_true "${LLAMACPP_MLOCK:-false}"; then
     add_valued --load-mode mlock
 fi
+# Unified KV: one shared KV pool across slots (total governed by
+# --ctx-size = CTX_SIZE x PARALLEL below). A lone long-context request
+# (main coding thread) can grow into the whole pool while parallel
+# subagent slots share it dynamically — same total KV memory.
+if is_true "${LLAMACPP_KV_UNIFIED:-false}"; then
+    add_switch --kv-unified
+fi
 
 reasoning="${LLAMACPP_REASONING_FORMAT:-}"
 case "$reasoning" in

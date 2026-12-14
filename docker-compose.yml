@@ -82,8 +82,12 @@ services:
       # so 65536 x 4 keeps total KV at the previous single-slot budget
       # (262144 tokens) while giving coding subagents 4 parallel slots.
       # 262144 x 4 (~1M KV tokens) OOMs against the 48g limit at load.
+      # KV-unified shares that 262144 pool dynamically: the main coding
+      # thread can grow to the full pool when subagents are idle, and
+      # parallel subagent slots share it (same total KV memory).
       - LLAMA_CTX_SIZE=65536
       - LLAMACPP_PARALLEL=4
+      - LLAMACPP_KV_UNIFIED=true
       - LLAMACPP_THREADS=12
       - LLAMACPP_BATCH_THREADS=12
       - LLAMACPP_BATCH_SIZE=1024

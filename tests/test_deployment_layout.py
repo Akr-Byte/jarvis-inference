@@ -228,6 +228,9 @@ def test_two_chat_engine_topology_small_plus_coding() -> None:
     # (ngram-cache forces single-slot in the entrypoint).
     assert "LLAMA_CTX_SIZE=65536" in moe["environment"]
     assert "LLAMACPP_PARALLEL=4" in moe["environment"]
+    # Unified KV pool: main thread can use the full 262144 pool when
+    # subagent slots are idle (same total KV budget, shared dynamically).
+    assert "LLAMACPP_KV_UNIFIED=true" in moe["environment"]
     assert not any("LLAMACPP_SPEC_TYPE" in e for e in moe["environment"])
     assert not any("LLAMACPP_SPEC_TYPE" in e for e in small["environment"])
     assert "LLAMACPP_PARALLEL=2" in small["environment"]
