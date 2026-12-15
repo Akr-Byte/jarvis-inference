@@ -151,7 +151,7 @@ jobs:
       - name: Build and publish container
         if: steps.release.outputs.needed == 'true'
         id: image
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           file: Dockerfile
