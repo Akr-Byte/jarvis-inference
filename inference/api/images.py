@@ -181,8 +181,20 @@ async def sd_txt2img(request: Request, authorization: str | None = Header(defaul
         except Exception:
             pass
 
+    # Admit through the scheduler so the render is visible as an active
+    # request (kind="image") and respects the sd provider's admission cap.
+    from inference.scheduler import scheduler
+
+    admission_model = recorded_model if recorded_model != "sd-server" else "image"
     try:
-        status_code, body = await _await_until_disconnect(request, _sd_post_txt2img(payload))
+        async with scheduler.admit_service_task(
+            model=admission_model,
+            request_id=run_id,
+            kind="image",
+            tenant=tenant,
+            source=source or "unknown",
+        ):
+            status_code, body = await _await_until_disconnect(request, _sd_post_txt2img(payload))
     except _ClientDisconnected:
         _record("failed", "client disconnected")
         return JSONResponse(

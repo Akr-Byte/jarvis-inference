@@ -9,6 +9,7 @@ import time
 import uuid
 from collections import OrderedDict
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -327,21 +328,10 @@ class Scheduler:
         # queue_timeout budget, so worst-case queueing was 2x the configured
         # limit despite the error message.
         deadline = asyncio.get_running_loop().time() + settings.queue_timeout_seconds
-        try:
-            await asyncio.wait_for(
-                self._semaphore.acquire(),
-                timeout=max(0.0, deadline - asyncio.get_running_loop().time()),
-            )
-        except TimeoutError as exc:
-            QUEUE_WAIT.labels(model=model).observe(time.perf_counter() - enqueued)
-            QUEUE_TIMEOUTS.inc()
-            REQUESTS.labels(model=model, status="error").inc()
-            raise InferenceError(
-                "QUEUE_TIMEOUT",
-                f"Inference queue wait exceeded {settings.queue_timeout_seconds:.1f}s",
-                True,
-                429,
-            ) from exc
+        # Provider slot FIRST, global second: a request waiting on a busy
+        # provider must not hold a global permit and starve other providers
+        # (head-of-line blocking). It also keeps "global slots in use" equal
+        # to admitted requests instead of inflating it with provider waiters.
         provider_semaphore = route.semaphore if route is not None else None
         if provider_semaphore is not None:
             try:
@@ -350,7 +340,6 @@ class Scheduler:
                     timeout=max(0.0, deadline - asyncio.get_running_loop().time()),
                 )
             except TimeoutError as exc:
-                self._semaphore.release()
                 QUEUE_WAIT.labels(model=model).observe(time.perf_counter() - enqueued)
                 QUEUE_TIMEOUTS.inc()
                 REQUESTS.labels(model=model, status="error").inc()
@@ -360,9 +349,27 @@ class Scheduler:
                     True,
                     429,
                 ) from exc
-            except asyncio.CancelledError:
-                self._semaphore.release()
-                raise
+        try:
+            await asyncio.wait_for(
+                self._semaphore.acquire(),
+                timeout=max(0.0, deadline - asyncio.get_running_loop().time()),
+            )
+        except TimeoutError as exc:
+            if provider_semaphore is not None:
+                provider_semaphore.release()
+            QUEUE_WAIT.labels(model=model).observe(time.perf_counter() - enqueued)
+            QUEUE_TIMEOUTS.inc()
+            REQUESTS.labels(model=model, status="error").inc()
+            raise InferenceError(
+                "QUEUE_TIMEOUT",
+                f"Inference queue wait exceeded {settings.queue_timeout_seconds:.1f}s",
+                True,
+                429,
+            ) from exc
+        except asyncio.CancelledError:
+            if provider_semaphore is not None:
+                provider_semaphore.release()
+            raise
         provider = route.provider if route is not None else self.backend.name
         QUEUE_WAIT.labels(model=model).observe(time.perf_counter() - enqueued)
         # Unique internal slot key: a caller-supplied `request_id` may collide
@@ -1285,6 +1292,58 @@ class Scheduler:
                 if trial_started:
                     route.circuit.abandon_trial()
                 raise
+        finally:
+            if acquired:
+                self._release_slot(slot_key, model)
+            if queued:
+                await self._release()
+
+    @asynccontextmanager
+    async def admit_service_task(
+        self,
+        *,
+        model: str,
+        request_id: str,
+        kind: str = "image",
+        tenant: str | None = None,
+        actor: str | None = None,
+        source: str | None = None,
+    ) -> AsyncIterator[None]:
+        """Admit a non-backend task (e.g. an sd-server render) through the slots.
+
+        Service passthroughs bypass the chat/stream paths, so without this
+        they are invisible on the dashboard and uncapped by the provider's
+        admission limit. The task holds the provider slot (when the model is
+        registered) plus a global slot for its duration, appears in
+        ``active_requests`` with ``kind``, and is released exactly once.
+        Route resolution is best-effort: an unregistered model still gets
+        global admission.
+        """
+        route = None
+        if self._registry is not None:
+            base = self._registry.route(model)
+            runtime = self._registry.provider(base.provider) if base is not None else None
+            if base is not None and runtime is not None:
+                route = self._route_for_runtime(base, runtime)
+        self._enqueue()
+        enqueued = time.perf_counter()
+        acquired = False
+        queued = True
+        try:
+            slot_key = await self._acquire_slot(
+                model,
+                enqueued,
+                request_id,
+                route,
+                kind=kind,
+                tenant=tenant,
+                actor=actor,
+                source=source,
+            )
+            acquired = True
+            self._dequeue()
+            queued = False
+            yield
         finally:
             if acquired:
                 self._release_slot(slot_key, model)

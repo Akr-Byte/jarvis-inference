@@ -200,7 +200,8 @@ def test_ui_shows_per_model_slot_limits():
     html = (Path(__file__).resolve().parents[1] / "inference" / "static" / "ui.html").read_text(
         encoding="utf-8"
     )
-    assert "gateway slots busy" in html
+    assert "global slots in use" in html
+    assert "running requests" in html
     assert "context_by_provider" in html
     assert "effective_limit" in html
     assert "admission cap" in html
