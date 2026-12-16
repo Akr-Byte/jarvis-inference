@@ -210,10 +210,11 @@ async def capabilities(
 
 @router.get("/v1/providers")
 async def providers(
+    request: Request,
     authorization: str | None = Header(default=None),
 ) -> dict[str, object]:
     """Authenticated provider health, circuit and routing status."""
-    _auth(_bearer(authorization))
+    _auth(_bearer(authorization), request)
     return {
         "providers": scheduler.providers_status(),
         "models": {
@@ -231,9 +232,10 @@ async def providers(
 
 @router.get("/v1/inference/status")
 async def inference_status(
+    request: Request,
     authorization: str | None = Header(default=None),
 ) -> dict[str, object]:
-    _auth(_bearer(authorization))
+    _auth(_bearer(authorization), request)
     return {
         "runtime": scheduler.status(),
         "engine_runtime": runtime.status(),
@@ -244,8 +246,10 @@ async def inference_status(
 
 
 @router.get("/v1/runtime/status")
-async def runtime_status(authorization: str | None = Header(default=None)) -> dict[str, object]:
-    _auth(_bearer(authorization))
+async def runtime_status(
+    request: Request, authorization: str | None = Header(default=None)
+) -> dict[str, object]:
+    _auth(_bearer(authorization), request)
     return {
         "runtime": runtime.status(),
         "scheduler": scheduler.status(),
@@ -255,17 +259,19 @@ async def runtime_status(authorization: str | None = Header(default=None)) -> di
 
 @router.get("/v1/runtime/capabilities")
 async def runtime_capabilities(
+    request: Request,
     authorization: str | None = Header(default=None),
 ) -> dict[str, object]:
-    _auth(_bearer(authorization))
+    _auth(_bearer(authorization), request)
     return runtime.capabilities()
 
 
 @router.get("/v1/model-registry")
 async def model_registry_status(
+    request: Request,
     authorization: str | None = Header(default=None),
 ) -> dict[str, object]:
-    _auth(_bearer(authorization))
+    _auth(_bearer(authorization), request)
     return registry_status()
 
 
@@ -390,7 +396,7 @@ async def _model_lifecycle(model_id: str, load: bool, request: Request | None = 
 async def load_model(
     model_id: str, request: Request, authorization: str | None = Header(default=None)
 ) -> object:
-    _auth(_bearer(authorization))
+    _auth(_bearer(authorization), request)
     return await _model_lifecycle(model_id, load=True, request=request)
 
 
@@ -398,5 +404,5 @@ async def load_model(
 async def unload_model(
     model_id: str, request: Request, authorization: str | None = Header(default=None)
 ) -> object:
-    _auth(_bearer(authorization))
+    _auth(_bearer(authorization), request)
     return await _model_lifecycle(model_id, load=False, request=request)

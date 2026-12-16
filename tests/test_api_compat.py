@@ -71,3 +71,26 @@ def test_tools_and_structured_output_are_openai_compatible(monkeypatch) -> None:
     assert captured["request_id"]
     assert "_inference" not in response.json()
     assert response.json()["choices"][0]["message"]["tool_calls"]
+
+
+def test_streamed_tool_call_fragments_are_merged_by_index() -> None:
+    from inference.api.chat import _merge_tool_call_deltas
+
+    merged = _merge_tool_call_deltas(
+        [],
+        [
+            {
+                "index": 0,
+                "id": "call_1",
+                "type": "function",
+                "function": {"name": "f", "arguments": ""},
+            }
+        ],
+    )
+    merged = _merge_tool_call_deltas(merged, [{"index": 0, "function": {"arguments": '{"a"'}}])
+    merged = _merge_tool_call_deltas(merged, [{"index": 0, "function": {"arguments": ": 1}"}}])
+    assert len(merged) == 1
+    call = merged[0]
+    assert call["id"] == "call_1"
+    assert call["function"]["name"] == "f"
+    assert call["function"]["arguments"] == '{"a": 1}'

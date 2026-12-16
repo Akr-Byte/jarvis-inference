@@ -149,7 +149,11 @@ class ModelManager:
         refreshed = await self.refresh(backend, cache_key=cache_key)
         if not refreshed:
             raise InferenceError(
-                "BACKEND_UNAVAILABLE", "Unable to query backend model state", True, 503
+                "BACKEND_UNAVAILABLE",
+                "Unable to query backend model state",
+                True,
+                503,
+                safe_to_retry=True,
             )
         available, loaded = self._availability(cache_key)
         if model not in available:

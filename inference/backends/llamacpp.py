@@ -262,6 +262,10 @@ class LlamaCppBackend:
                 retryable,
                 503 if retryable else 400,
             ) from exc
+        except httpx.ConnectError as exc:
+            raise InferenceError(
+                "PROVIDER_UNAVAILABLE", str(exc), True, 503, safe_to_retry=True
+            ) from exc
         except httpx.HTTPError as exc:
             raise InferenceError("BACKEND_UNAVAILABLE", str(exc), True, 503) from exc
         result = response.json()
@@ -305,6 +309,10 @@ class LlamaCppBackend:
                 f"llama.cpp returned HTTP {exc.response.status_code}: {self._safe_text(exc.response.text)}",
                 retryable,
                 503 if retryable else 400,
+            ) from exc
+        except httpx.ConnectError as exc:
+            raise InferenceError(
+                "PROVIDER_UNAVAILABLE", str(exc), True, 503, safe_to_retry=True
             ) from exc
         except httpx.HTTPError as exc:
             raise InferenceError("BACKEND_UNAVAILABLE", str(exc), True, 503) from exc

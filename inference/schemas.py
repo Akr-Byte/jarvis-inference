@@ -8,7 +8,8 @@ from pydantic import BaseModel, ConfigDict, Field
 class ChatMessage(BaseModel):
     model_config = ConfigDict(extra="allow")
     role: Literal["system", "user", "assistant", "tool", "developer", "function"]
-    content: Any
+    # OpenAI makes content optional on assistant tool-call messages.
+    content: Any = None
 
 
 class ChatCompletionRequest(BaseModel):
