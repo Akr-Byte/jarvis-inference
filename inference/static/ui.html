@@ -239,7 +239,8 @@ function renderCards(status, stats) {
   const conc = status ? status.concurrency : null;
   const busy = (conc!=null && slotsFree!=null) ? conc - slotsFree : active.length;
   const cards = [
-    [busy, 'gateway slots busy' + (conc!=null ? ' / ' + conc + ' global' : '')],
+    [active.length, 'running requests'],
+    [busy, 'global slots in use' + (conc!=null ? ' / ' + conc : '')],
     [status ? status.queue_depth : '-', 'queued' + (status ? ' / ' + status.queue_limit : '')],
     [stats ? fmtInt(stats.total_tokens) : '-', 'total tokens (recorded)'],
     [stats ? fmtInt(stats.runs) : '-', 'recorded runs'],

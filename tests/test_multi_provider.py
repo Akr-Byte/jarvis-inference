@@ -432,3 +432,65 @@ def test_chat_rejects_embedding_only_model(tmp_path, monkeypatch) -> None:
     assert response.status_code == 400
     assert response.json()["error"]["code"] == "UNKNOWN_MODEL"
     assert beta.chat_calls == []
+
+
+@pytest.mark.asyncio
+async def test_provider_waiter_does_not_hold_global_slot(tmp_path, monkeypatch) -> None:
+    """A request queued behind a busy provider must not consume a global permit.
+
+    Acquisition order is provider -> global: otherwise waiters for one busy
+    provider hold every global permit and starve requests routed to other
+    providers with free slots (head-of-line blocking), and the dashboard's
+    "global slots in use" counts requests that are not running.
+    """
+    scheduler, alpha, _ = _build(tmp_path, monkeypatch)
+    scheduler._semaphore = asyncio.Semaphore(2)
+    scheduler.registry.providers["alpha"].semaphore = asyncio.Semaphore(1)
+
+    release = asyncio.Event()
+
+    async def slow_chat(model: str, payload: dict) -> dict:
+        await release.wait()
+        return {
+            "model": model,
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"}}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1},
+        }
+
+    alpha.chat = slow_chat  # type: ignore[method-assign]
+
+    first = asyncio.create_task(scheduler.chat({"model": "chat-a", "messages": []}))
+    for _ in range(50):
+        if scheduler._semaphore._value == 1:
+            break
+        await asyncio.sleep(0)
+    assert scheduler._semaphore._value == 1  # first holds one global permit
+
+    second = asyncio.create_task(scheduler.chat({"model": "chat-a", "messages": []}))
+    for _ in range(50):
+        await asyncio.sleep(0)
+    # Second is waiting on alpha's provider slot; it must NOT hold a global one.
+    assert scheduler.registry.providers["alpha"].semaphore._value == 0
+    assert scheduler._semaphore._value == 1
+
+    release.set()
+    await asyncio.gather(first, second)
+    assert scheduler._semaphore._value == 2
+    assert scheduler.registry.providers["alpha"].semaphore._value == 1
+
+
+@pytest.mark.asyncio
+async def test_service_task_admission_is_visible_and_released(tmp_path, monkeypatch) -> None:
+    """Non-backend tasks (image renders) appear as active and free their slot."""
+    scheduler, _, _ = _build(tmp_path, monkeypatch)
+    scheduler._semaphore = asyncio.Semaphore(2)
+
+    async with scheduler.admit_service_task(
+        model="chat-a", request_id="sd-1", kind="image", source="newsroom"
+    ):
+        active = scheduler.status()["active_requests"]
+        assert [(a["request_id"], a["kind"]) for a in active] == [("sd-1", "image")]
+        assert scheduler._semaphore._value == 1
+
+    assert scheduler.status()["active_requests"] == []
+    assert scheduler._semaphore._value == 2
