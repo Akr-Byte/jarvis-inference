@@ -1149,3 +1149,22 @@ async def test_embedding_full_cache_hit_skips_backend(scheduler: Scheduler) -> N
     second = await scheduler.embeddings("nomic-embed-text", ["cache me please"])
     assert backend.calls == 1  # full hit: no backend call, no slot needed
     assert second == first == [[0.1, 0.2]]
+
+
+@pytest.mark.asyncio
+async def test_sweeper_allows_model_load_budget_for_embeddings(
+    scheduler: Scheduler, monkeypatch
+) -> None:
+    """Cold model loads may take minutes before the embedding timeout starts."""
+    from inference.config import settings
+
+    monkeypatch.setattr(settings, "embedding_timeout_seconds", 10.0)
+    monkeypatch.setattr(settings, "chat_timeout_seconds", 1000.0)
+    scheduler._semaphore = asyncio.Semaphore(4)
+    key = await scheduler._acquire_slot("qwen3:1.7b", 0.0, "sweep-embed", None, kind="embeddings")
+    entry = scheduler._active[key]
+    entry["started_monotonic"] -= 200.0  # load budget, not yet done
+    assert scheduler.sweep_stale() == []
+    assert key in scheduler._active
+    entry["started_monotonic"] -= 400.0  # beyond load + embedding budget
+    assert scheduler.sweep_stale() == [key]

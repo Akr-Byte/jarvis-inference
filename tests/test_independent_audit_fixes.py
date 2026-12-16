@@ -160,3 +160,16 @@ def test_rolling_periodic_request_quota_429_with_accurate_retry(
     # (simulate by backdating stored hit)
     api._TENANT_REQUEST_WINDOWS["acme"] = [__import__("time").time() - 61.0]
     api._enforce_tenant_quota(request)  # type: ignore[arg-type]
+
+
+def test_shared_store_prunes_expired_hits_for_unseen_keys(tmp_path) -> None:
+    from inference.shared_store import SharedStore
+
+    store = SharedStore(str(tmp_path / "shared.sqlite3"))
+    # A one-shot key leaves a row behind.
+    assert store.hit("one-shot-key", 100.0, 60.0, 5)
+    # Enough unrelated traffic triggers the periodic global prune.
+    for index in range(300):
+        store.hit(f"busy-{index}", 200.0 + index, 60.0, 5)
+    rows = store._conn.execute("SELECT COUNT(*) FROM hits WHERE key='one-shot-key'").fetchone()[0]
+    assert rows == 0
