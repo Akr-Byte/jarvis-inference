@@ -1073,6 +1073,28 @@ async def test_sweeper_reclaims_idle_stream(scheduler: Scheduler) -> None:
 
 
 @pytest.mark.asyncio
+async def test_sweeper_allows_ttft_budget_before_first_chunk(
+    scheduler: Scheduler, monkeypatch
+) -> None:
+    """A long prefill (no chunk yet) is bounded by the chat timeout, not stream."""
+    from inference.config import settings
+
+    monkeypatch.setattr(settings, "stream_timeout_seconds", 100.0)
+    monkeypatch.setattr(settings, "chat_timeout_seconds", 1000.0)
+    scheduler._semaphore = asyncio.Semaphore(4)
+    key = await scheduler._acquire_slot("qwen3:1.7b", 0.0, "sweep-prefill", None, kind="stream")
+    entry = scheduler._active[key]
+    entry["started_monotonic"] -= 200.0
+    entry["last_progress_monotonic"] -= 150.0  # beyond 1.1*stream, inside 1.1*chat
+    assert scheduler.sweep_stale() == []
+    assert key in scheduler._active
+    # Once the first chunk arrives, the stream idle timeout applies again.
+    scheduler._note_stream_progress(key, "tok")
+    entry["last_progress_monotonic"] -= 150.0
+    assert scheduler.sweep_stale() == [key]
+
+
+@pytest.mark.asyncio
 async def test_usage_only_stream_records_run(scheduler: Scheduler, monkeypatch) -> None:
     """OpenAI-style usage-only streams (no timings/done) must still record a run."""
     from inference.runs import list_runs

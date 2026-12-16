@@ -531,11 +531,13 @@ class Scheduler:
             started = entry["started_monotonic"]
             if kind == "stream":
                 last = entry.get("last_progress_monotonic") or started
-                # No chunk yet -> the read loop allows the chat-timeout
-                # TTFT budget (prefill); only idle AFTER the first chunk
-                # is bounded by the stream timeout.
+                # No chunk yet -> the read loop allows the chat-timeout TTFT
+                # budget (prefill); only idle AFTER the first chunk is bounded
+                # by the stream timeout. Count chunks instead of comparing
+                # timestamps: started/last_progress are two separate clock
+                # reads and are never exactly equal.
                 idle_limit = settings.stream_timeout_seconds
-                if last == started:
+                if int(entry.get("streamed_chunks") or 0) == 0:
                     idle_limit = max(idle_limit, settings.chat_timeout_seconds)
                 if now - last <= 1.1 * idle_limit:
                     continue

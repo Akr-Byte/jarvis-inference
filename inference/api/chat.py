@@ -50,6 +50,39 @@ from inference.scheduler import StreamLease, _aclose_quietly, scheduler
 from inference.schemas import ChatCompletionRequest
 
 
+def _merge_tool_call_deltas(accumulated: list[object], incoming: list[object]) -> list[object]:
+    """Merge fragmented OpenAI tool-call deltas by index.
+
+    Streamed tool calls arrive split across chunks (id/name once, arguments in
+    fragments). Assigning the latest fragment discarded everything before it.
+    """
+    for call in incoming:
+        if not isinstance(call, dict):
+            continue
+        index = call.get("index")
+        existing = next(
+            (item for item in accumulated if isinstance(item, dict) and item.get("index") == index),
+            None,
+        )
+        if existing is None:
+            accumulated.append(call)
+            continue
+        function = call.get("function")
+        if isinstance(function, dict):
+            target = existing.setdefault("function", {})
+            if isinstance(target, dict):
+                fragment = function.get("arguments")
+                if isinstance(fragment, str):
+                    target["arguments"] = str(target.get("arguments") or "") + fragment
+                for key, value in function.items():
+                    if key != "arguments" and value is not None:
+                        target[key] = value
+        for key, value in call.items():
+            if key not in {"function", "index"} and value is not None:
+                existing[key] = value
+    return accumulated
+
+
 @router.post("/v1/chat/completions")
 async def chat(
     payload: ChatCompletionRequest,
@@ -337,7 +370,9 @@ async def _stream_structured_buffered(
                                 if filtered:
                                     content_parts.append(filtered)
                             if delta.get("tool_calls"):
-                                tool_calls = delta["tool_calls"]
+                                tool_calls = _merge_tool_call_deltas(
+                                    tool_calls, delta["tool_calls"]
+                                )
                         fr = choice.get("finish_reason")
                         if fr:
                             finish_reason = fr

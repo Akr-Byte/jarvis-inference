@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import logging
 import uuid
 from contextlib import asynccontextmanager
@@ -236,9 +235,11 @@ class RateLimitMiddleware:
         import time as _time
 
         headers = Headers(scope=scope)
-        auth = headers.get("authorization") or ""
         client = scope.get("client") or ("", 0)
-        key = f"{hashlib.sha256((auth or '').encode()).hexdigest()[:16]}|{client[0]}"
+        # Key by client address, not by the caller-supplied Authorization value:
+        # otherwise rotating random bearer tokens both bypasses the limit and
+        # grows the limiter's key map without bound.
+        key = str(client[0] or "unknown")
         now = _time.monotonic()
         window = settings.rate_limit_window_seconds
         shared = _shared_rate_store()

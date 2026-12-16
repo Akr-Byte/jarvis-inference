@@ -13,9 +13,10 @@ from inference.runs import stats as run_stats
 
 @router.get("/metrics", response_class=PlainTextResponse)
 async def prometheus_metrics(
+    request: Request,
     authorization: str | None = Header(default=None),
 ) -> PlainTextResponse:
-    _auth(_bearer(authorization))
+    _auth(_bearer(authorization), request)
     return PlainTextResponse(render().decode())
 
 

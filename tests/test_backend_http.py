@@ -103,7 +103,9 @@ async def test_ollama_timeout_maps_to_inference_error(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
-async def test_ollama_http_error_maps_to_backend_unavailable(monkeypatch) -> None:
+async def test_ollama_connect_error_is_marked_fallback_safe(monkeypatch) -> None:
+    """A refused connection provably happened before generation: fallback may run."""
+
     class ErrorClient(FakeClient):
         async def post(self, url, json):
             raise httpx.ConnectError("connection failed")
@@ -113,7 +115,8 @@ async def test_ollama_http_error_maps_to_backend_unavailable(monkeypatch) -> Non
     with pytest.raises(InferenceError) as exc:
         await OllamaBackend().chat("qwen3:1.7b", {"messages": []})
 
-    assert exc.value.code == "BACKEND_UNAVAILABLE"
+    assert exc.value.code == "PROVIDER_UNAVAILABLE"
+    assert exc.value.safe_to_retry is True
 
 
 @pytest.mark.asyncio

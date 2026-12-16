@@ -283,3 +283,32 @@ def test_compact_payload_pins_first_user_message() -> None:
     assert not any(t.startswith("YYY") for t in texts)
     # Original ask stays ahead of the newest turn (chronological order).
     assert texts.index("ORIGINAL ASK please do X") < texts.index("newest question")
+
+
+def test_protocol_header_is_enforced_on_get_endpoints(monkeypatch) -> None:
+    from fastapi.testclient import TestClient
+
+    from inference.api._common import INFERENCE_PROTOCOL_HEADER, INFERENCE_PROTOCOL_VERSION
+    from inference.config import settings
+    from inference.main import app
+
+    monkeypatch.setattr(settings, "allow_insecure_no_auth", True)
+    monkeypatch.setattr(settings, "api_key", "")
+    client = TestClient(app)
+    assert client.get("/v1/providers").status_code == 200
+    rejected = client.get(
+        "/v1/providers",
+        headers={INFERENCE_PROTOCOL_HEADER: str(INFERENCE_PROTOCOL_VERSION + 1)},
+    )
+    assert rejected.status_code == 426
+
+
+async def test_sd_client_is_reused_across_timeouts() -> None:
+    from inference.api.images import _sd_client, close_sd_clients
+
+    first = _sd_client()
+    second = _sd_client()
+    try:
+        assert first is second
+    finally:
+        await close_sd_clients()

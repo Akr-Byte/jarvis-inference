@@ -51,16 +51,17 @@ def _sd_headers() -> dict[str, str]:
 _SD_CLIENT: httpx.AsyncClient | None = None
 
 
-def _sd_client(timeout: float) -> httpx.AsyncClient:
+def _sd_client() -> httpx.AsyncClient:
     """Lazily-created process-wide client (one pool per gateway process).
 
-    Avoids per-request TCP/TLS setup for every sd-server call — the same
-    keep-alive strategy the backends already use.
+    Per-request timeouts are passed on each call instead of being baked into
+    the client: alternating 5s status checks and long image generations used
+    to replace (and leak) the pooled client on every switch.
     """
     global _SD_CLIENT
-    if _SD_CLIENT is None or _SD_CLIENT.timeout != httpx.Timeout(timeout):
+    if _SD_CLIENT is None or _SD_CLIENT.is_closed:
         _SD_CLIENT = httpx.AsyncClient(
-            timeout=httpx.Timeout(timeout),
+            timeout=None,
             limits=httpx.Limits(max_connections=4, max_keepalive_connections=2),
             trust_env=False,
         )
@@ -75,18 +76,19 @@ async def close_sd_clients() -> None:
 
 
 async def _sd_get_json(path: str) -> dict:
-    client = _sd_client(5.0)
-    resp = await client.get(f"{settings.sd_server_url}{path}", headers=_sd_headers())
+    client = _sd_client()
+    resp = await client.get(f"{settings.sd_server_url}{path}", headers=_sd_headers(), timeout=5.0)
     resp.raise_for_status()
     return resp.json()
 
 
 async def _sd_post_txt2img(payload: dict) -> tuple[int, object]:
-    client = _sd_client(settings.sd_timeout_seconds)
+    client = _sd_client()
     resp = await client.post(
         f"{settings.sd_server_url}/sdapi/v1/txt2img",
         json=payload,
         headers=_sd_headers(),
+        timeout=settings.sd_timeout_seconds,
     )
     try:
         body = resp.json()

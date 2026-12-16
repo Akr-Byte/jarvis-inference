@@ -32,6 +32,9 @@ dev = [
 include = ["inference*"]
 exclude = ["tests*", "docker*"]
 
+[tool.setuptools.package-data]
+inference = ["static/*"]
+
 [tool.ruff]
 line-length = 100
 
