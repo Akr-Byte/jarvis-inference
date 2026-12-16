@@ -38,6 +38,7 @@ CREATE TABLE IF NOT EXISTS hits (
     ts REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_hits_key_ts ON hits (key, ts);
+CREATE INDEX IF NOT EXISTS idx_hits_ts ON hits (ts);
 """
 
 
@@ -58,6 +59,7 @@ class SharedStore:
             self._conn.executescript(_SCHEMA)
             self._conn.commit()
         self._appends_since_prune = 0
+        self._hits_since_prune = 0
         self._ensure_run_indexes()
 
     def kv_set(self, key: str, value: Any) -> None:
@@ -99,6 +101,19 @@ class SharedStore:
             row = self._conn.execute("SELECT count FROM counters WHERE key=?", (key,)).fetchone()
         return int(row[0]) if row else 0
 
+    def _maybe_prune_hits(self, ts: float, window_seconds: float) -> None:
+        """Periodically drop expired hits for *all* keys.
+
+        Per-key cleanup keeps a key's own rows bounded, but keys that are
+        never seen again (rotating tokens, one-shot clients) would stay in the
+        table forever.
+        """
+        assert self._conn
+        self._hits_since_prune += 1
+        if self._hits_since_prune % 256:
+            return
+        self._conn.execute("DELETE FROM hits WHERE ts < ?", (ts - window_seconds,))
+
     def hit(self, key: str, ts: float, window_seconds: float, limit: int) -> bool:
         """Record a hit; return True if `key` is within `limit` inside `window`."""
         with _lock:
@@ -106,6 +121,7 @@ class SharedStore:
             self._conn.execute(
                 "DELETE FROM hits WHERE key=? AND ts < ?", (key, ts - window_seconds)
             )
+            self._maybe_prune_hits(ts, window_seconds)
             self._conn.execute("INSERT INTO hits(key,ts) VALUES(?,?)", (key, ts))
             count = self._conn.execute("SELECT COUNT(*) FROM hits WHERE key=?", (key,)).fetchone()[
                 0
@@ -128,6 +144,7 @@ class SharedStore:
             self._conn.execute(
                 "DELETE FROM hits WHERE key=? AND ts < ?", (key, ts - window_seconds)
             )
+            self._maybe_prune_hits(ts, window_seconds)
             oldest_rows = self._conn.execute(
                 "SELECT ts FROM hits WHERE key=? ORDER BY ts ASC LIMIT 1", (key,)
             ).fetchall()
