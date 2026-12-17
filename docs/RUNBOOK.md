@@ -82,8 +82,9 @@ and recreate both services. The shipped default is `qwen3.5-9b`.
 docker compose up -d --force-recreate llama-server jarvis-inference
 ```
 
-Native managed mode is still available for workstation deployments that set
-`LLAMACPP_MANAGED=true` and let the gateway supervise its own llama-server child. In that mode the
+Native managed mode is still available for workstation deployments that enable
+`LLAMACPP_MANAGED` in `inference/config.py` (it is not read from the environment) and let the
+gateway supervise its own llama-server child. In that mode the
 authenticated `/v1/runtime/status`, `/v1/runtime/capabilities` and model load/unload endpoints can
 switch among configured `LLAMACPP_MODEL_MAP` profiles without restarting the gateway.
 

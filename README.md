@@ -169,20 +169,20 @@ bash scripts/install.sh
 
 ## Configuration
 
-All runtime settings come from environment variables (see [`.env.example`](.env.example) for the full
-surface). The default `docker-compose.yml` runs llama-small-server (qwen3.5-4b, automation/default) in its
-own container and sets `LLAMACPP_MANAGED=false` plus `LLAMACPP_URL=http://llama-small-server:8080`
-for the gateway, regardless of the values in `.env`; the larger coding model (Nemotron-30B-A3B) runs
-on the profile-gated llama-moe-server. Place a GGUF in `MODEL_DIRECTORY` on the host (default
-`./models`; set it to `~/models` or an absolute path to use a directory outside the checkout).
-Compose bind-mounts that directory read-only at `/models`; the shipped `.env` pins
-`LLAMA_MODEL=/models/qwen3.5-4b/Qwen3.5-4B-Q4_K_M.gguf` and exposes it as `qwen3.5-4b`. Highlights:
+Runtime settings live in `inference/config.py`. Only the settings explicitly parsed from the
+environment there are configurable via env; everything else is a code-controlled default (marked
+† in the table: change it in `inference/config.py`, not the environment). The default
+`docker-compose.yml` runs llama-small-server (qwen3.5-4b, automation/default) in its own container
+and points the gateway at it with `LLAMACPP_URL=http://llama-small-server:8080`; the larger coding
+model (Nemotron-30B-A3B) runs on the profile-gated llama-moe-server. Model files are discovered
+under the code-controlled `MODEL_DIRECTORY`; Compose bind-mounts the host `./models` directory
+read-only at `/models`. Highlights:
 
-| Variable | Default | Description |
+| Setting | Default | Description |
 | --- | --- | --- |
-| `INFERENCE_HOST` | `0.0.0.0` | Gateway bind host. |
-| `INFERENCE_PORT` | `8080` | Gateway bind port. |
-| `INFERENCE_BIND_ADDRESS` | `127.0.0.1` | Host-side bind address; set to `0.0.0.0` for remote access. |
+| `INFERENCE_HOST` † | `0.0.0.0` | Gateway bind host. |
+| `INFERENCE_PORT` † | `8080` | Gateway bind port. |
+| `INFERENCE_BIND_ADDRESS` † | `127.0.0.1` | Host-side bind address; set to `0.0.0.0` for remote access. |
 | `INFERENCE_API_KEY` | *(empty)* | Bearer token required by authenticated endpoints; required when remotely reachable. |
 | `SD_SERVER_API_KEY` | *(empty)* | Shared secret for the optional sd-server illustration engine; must match the Newsroom deployment's `SD_SERVER_API_KEY`. |
 | `SD_SERVER_PORT` | `8095` | Host port published for sd-server (compose `${SD_SERVER_PORT:-8095}`). |
@@ -200,39 +200,39 @@ Compose bind-mounts that directory read-only at `/models`; the shipped `.env` pi
 | `SHUTDOWN_TIMEOUT_SECONDS` | `30` | Graceful-shutdown bound for the scheduler. |
 | `MODEL_REFRESH_SECONDS` | `15` | Model-state refresh cadence. |
 | `CIRCUIT_FAILURE_THRESHOLD` / `CIRCUIT_RECOVERY_SECONDS` | `3` / `15` | Circuit breaker thresholds. |
-| `OLLAMA_URL` | `http://ollama:11434` | Backend base URL. |
+| `OLLAMA_URL` † | `http://ollama:11434` | Backend base URL. |
 | `LLAMACPP_URL` | *(empty)* | Optional llama.cpp backend URL. |
-| `LLAMACPP_MANAGED` | `false` | Launch and supervise a local llama-server child. |
-| `LLAMACPP_MODEL` / `LLAMACPP_ALIAS` | `~/models/qwen3.5-4b/Qwen3.5-4B-Q4_K_M.gguf` / `qwen3.5-4b` | Native managed mode GGUF file or first split shard, and public model ID. |
-| `LLAMA_MODEL` | `/models/qwen3.5-4b/Qwen3.5-4B-Q4_K_M.gguf` | Containerized engine's GGUF path **inside** the container (`/models/...`). Empty auto-selects the first GGUF; pin it to skip incompatible or split models. |
+| `LLAMACPP_MANAGED` † | `false` | Launch and supervise a local llama-server child. |
+| `LLAMACPP_MODEL` † / `LLAMACPP_ALIAS` † | `~/models/qwen3.5-4b/Qwen3.5-4B-Q4_K_M.gguf` / `qwen3.5-4b` | Native managed mode GGUF file or first split shard, and public model ID. |
+| `LLAMA_MODEL` † | `/models/qwen3.5-4b/Qwen3.5-4B-Q4_K_M.gguf` | Containerized engine's GGUF path **inside** the container (`/models/...`). Empty auto-selects the first GGUF; pin it to skip incompatible or split models. |
 | `LLAMACPP_MODEL_MAP` | *(empty)* | Optional `id=/path/model.gguf;id2=/path/other.gguf` profiles for managed model switching. |
-| `MODEL_DIRECTORY` | `~/models` | Host directory mounted at `/models` in the engine container; also the recursive scan root for native managed mode. `~` is expanded to the OS home. |
-| `LLAMACPP_THREADS` / `LLAMACPP_BATCH_THREADS` | physical cores | Generation and prompt-processing CPU threads; defaults avoid SMT oversubscription. |
-| `LLAMACPP_BATCH_SIZE` / `LLAMACPP_UBATCH_SIZE` | `512` / `128` | llama.cpp logical batch and micro-batch; larger values trade memory for prefill throughput. |
-| `LLAMACPP_PARALLEL` | `1` | llama-server slots; keep `MAX_CONCURRENT_REQUESTS <= LLAMACPP_PARALLEL`. |
-| `LLAMACPP_GPU_LAYERS` | `0` | Layers offloaded to a GPU build; `99` offloads everything on a discrete GPU. |
-| `LLAMACPP_DRAFT_MODEL` | *(empty)* | Optional speculative-decoding draft GGUF path; enables `--draft-model` when the build supports it. |
-| `LLAMACPP_DRAFT_MAX_LEN` / `LLAMACPP_DRAFT_MIN_LEN` | `5` / `5` | Speculative-decoding draft sampling bounds; emitted only when a draft model is configured. |
-| `LLAMACPP_DRAFT_CTX_SIZE` | `0` | Optional speculative-decoding draft context size; emits `--draft-ctx-size` only when set. |
-| `LLAMACPP_JINJA` | `true` | Use the model's own chat template (tool calls, roles, reasoning extraction). |
-| `LLAMACPP_METRICS` | `true` | Expose llama-server's Prometheus endpoint (slot/cache/token telemetry). |
-| `LLAMACPP_MLOCK` | `false` | Lock model weights in RAM on CPU workstations; avoid on memory-constrained hosts. |
-| `LLAMACPP_REASONING_FORMAT` | *(empty)* | `auto`, `none` or `deepseek`; separates reasoning from content in streamed deltas. |
+| `MODEL_DIRECTORY` † | `~/models` | Host directory mounted at `/models` in the engine container; also the recursive scan root for native managed mode. `~` is expanded to the OS home. |
+| `LLAMACPP_THREADS` † / `LLAMACPP_BATCH_THREADS` † | physical cores | Generation and prompt-processing CPU threads; defaults avoid SMT oversubscription. |
+| `LLAMACPP_BATCH_SIZE` † / `LLAMACPP_UBATCH_SIZE` † | `512` / `128` | llama.cpp logical batch and micro-batch; larger values trade memory for prefill throughput. |
+| `LLAMACPP_PARALLEL` † | `1` | llama-server slots; keep `MAX_CONCURRENT_REQUESTS <= LLAMACPP_PARALLEL`. |
+| `LLAMACPP_GPU_LAYERS` † | `0` | Layers offloaded to a GPU build; `99` offloads everything on a discrete GPU. |
+| `LLAMACPP_DRAFT_MODEL` † | *(empty)* | Optional speculative-decoding draft GGUF path; enables `--draft-model` when the build supports it. |
+| `LLAMACPP_DRAFT_MAX_LEN` † / `LLAMACPP_DRAFT_MIN_LEN` † | `5` / `5` | Speculative-decoding draft sampling bounds; emitted only when a draft model is configured. |
+| `LLAMACPP_DRAFT_CTX_SIZE` † | `0` | Optional speculative-decoding draft context size; emits `--draft-ctx-size` only when set. |
+| `LLAMACPP_JINJA` † | `true` | Use the model's own chat template (tool calls, roles, reasoning extraction). |
+| `LLAMACPP_METRICS` † | `true` | Expose llama-server's Prometheus endpoint (slot/cache/token telemetry). |
+| `LLAMACPP_MLOCK` † | `false` | Lock model weights in RAM on CPU workstations; avoid on memory-constrained hosts. |
+| `LLAMACPP_REASONING_FORMAT` † | *(empty)* | `auto`, `none` or `deepseek`; separates reasoning from content in streamed deltas. |
 | `LLAMACPP_ROPE_SCALING` / `LLAMACPP_ROPE_SCALE` | *(empty)* / `0` | Optional native managed-mode RoPE extension (`linear` or `yarn` with a factor). The default Qwen3.5-4B profile needs none (native 128K window). |
-| `LLAMACPP_POOLING` / `EMBEDDING_MODEL` | `mean` via `LLAMA_EXTRA_ARGS` / `nomic-embed-text` (providers mode) | Embedding pooling mode and public embedding model ID. In providers mode embeddings use the dedicated nomic engine; legacy single-engine mode serves them from the small engine. |
-| `LLAMACPP_CACHE_PROMPT` / `LLAMACPP_CACHE_RAM_MIB` | `true` / `0` | Prompt-cache switch and optional RAM bound. |
-| `LLAMACPP_CACHE_REUSE` | `0` | Minimum chunk size (tokens) for prefix reuse between related prompts. |
-| `LLAMACPP_CACHE_TYPE_K` / `LLAMACPP_CACHE_TYPE_V` | *(empty)* | Optional quantized KV cache types; llama.cpp requires flash attention for quantized caches. |
-| `LLAMACPP_STARTUP_TIMEOUT_SECONDS` | `300` | Health-gate deadline for loading a large GGUF. |
-| `LLAMACPP_EMBEDDINGS` | `false` | Enable llama.cpp embedding mode only when the configured model/profile supports it. Ollama embeddings stay enabled by default. |
-| `LLAMACPP_RESTART_ENABLED` / `LLAMACPP_MAX_RESTARTS` | `true` / `5` | Bounded recovery after unexpected child exits. |
-| `OLLAMA_KEEP_ALIVE` | `30m` | Backend model residency. |
+| `LLAMACPP_POOLING` / `EMBEDDING_MODEL` † | `mean` via `LLAMA_EXTRA_ARGS` / `nomic-embed-text` (providers mode) | Embedding pooling mode and public embedding model ID. In providers mode embeddings use the dedicated nomic engine; legacy single-engine mode serves them from the small engine. |
+| `LLAMACPP_CACHE_PROMPT` † / `LLAMACPP_CACHE_RAM_MIB` † | `true` / `0` | Prompt-cache switch and optional RAM bound. |
+| `LLAMACPP_CACHE_REUSE` † | `0` | Minimum chunk size (tokens) for prefix reuse between related prompts. |
+| `LLAMACPP_CACHE_TYPE_K` † / `LLAMACPP_CACHE_TYPE_V` † | *(empty)* | Optional quantized KV cache types; llama.cpp requires flash attention for quantized caches. |
+| `LLAMACPP_STARTUP_TIMEOUT_SECONDS` † | `300` | Health-gate deadline for loading a large GGUF. |
+| `LLAMACPP_EMBEDDINGS` † | `false` | Enable llama.cpp embedding mode only when the configured model/profile supports it. Ollama embeddings stay enabled by default. |
+| `LLAMACPP_RESTART_ENABLED` † / `LLAMACPP_MAX_RESTARTS` † | `true` / `5` | Bounded recovery after unexpected child exits. |
+| `OLLAMA_KEEP_ALIVE` † | `30m` | Backend model residency. |
 | `MAX_CONTEXT_LENGTH` | `262144` | Hard context cap applied before queue admission. |
 | `MAX_OUTPUT_TOKENS` | `32768` | Default and maximum configured output budget; prompt plus output must fit context. Client requests above the cap are clamped to it rather than rejected. |
 | `MAX_EMBEDDING_BATCH_SIZE` | `64` | Inputs per embedding batch. |
 | `INFERENCE_CPUS` / `INFERENCE_MEMORY_LIMIT` | `0.4` / `1g` | Gateway container CPU/memory caps (constrained-host profile). |
 | `OLLAMA_CPUS` / `OLLAMA_MEMORY_LIMIT` | `1.5` / `8g` | Backend container CPU/memory caps (constrained-host profile). |
-| `MIN_FREE_DISK_GIB` / `MIN_AVAILABLE_RAM_GIB` | `10` / `1` | Watchdog thresholds. |
+| `MIN_FREE_DISK_GIB` † / `MIN_AVAILABLE_RAM_GIB` † | `10` / `1` | Watchdog thresholds. |
 
 ### Multi-provider configuration
 
@@ -329,7 +329,7 @@ set +a
 uvicorn inference.main:app --host "$INFERENCE_HOST" --port "$INFERENCE_PORT"
 ```
 
-With `LLAMACPP_MANAGED=true`, the gateway starts only the child process it created, sends its
+With `LLAMACPP_MANAGED` enabled in `inference/config.py`, the gateway starts only the child process it created, sends its
 output to `LLAMACPP_LOG_FILE`, checks `/health` before serving, restarts that child after an
 unexpected exit up to `LLAMACPP_MAX_RESTARTS`, and terminates that child during shutdown. It probes
 the executable's `--help` output before using optional flags. Startup reads GGUF context and KV
@@ -338,7 +338,7 @@ estimated memory beyond the configured budget and headroom. Incomplete KV metada
 rather than treated as a safe estimate. The default Qwen3.5-9B profile's native 262144-token
 window needs no `LLAMACPP_ROPE_SCALING`; set `yarn` with a factor only for models whose trained
 window is shorter than `MAX_CONTEXT_LENGTH`. It never discovers, adopts or signals an independently started `llama-server`.
-Leave `LLAMACPP_MANAGED=false` and set `LLAMACPP_URL` to use an externally supervised server. The
+Leave `LLAMACPP_MANAGED` off and set `LLAMACPP_URL` (env-honored) to use an externally supervised server. The
 default Ollama deployment remains unchanged.
 
 For multiple manually registered GGUFs, configure `LLAMACPP_MODEL_MAP` with semicolon-separated
@@ -682,7 +682,7 @@ docker compose restart llama-server jarvis-inference
 
 `llama-server` loads exactly one GGUF when its process starts. The gateway's
 `/v1/models/{id}/load` and `/unload` endpoints require native managed mode
-(`LLAMACPP_MANAGED=true` inside the gateway), which the default Compose stack does not use because
+(`LLAMACPP_MANAGED` enabled in `inference/config.py`), which the default Compose stack does not use because
 the engine runs in its own container. Therefore there is **no hot swap**: restart the engine
 container after changing the model. The gateway itself normally does not need a restart.
 
