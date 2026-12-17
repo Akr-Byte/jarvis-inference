@@ -244,7 +244,10 @@ class RateLimitMiddleware:
         window = settings.rate_limit_window_seconds
         shared = _shared_rate_store()
         if shared is not None:
-            blocked = not shared.hit(key, _time.time(), window, settings.rate_limit_requests)
+            # The shared store is SQLite: a lock wait must not freeze the loop.
+            blocked = not await asyncio.to_thread(
+                shared.hit, key, _time.time(), window, settings.rate_limit_requests
+            )
             retry_after = max(1, int(window) + 1)
         else:
             decision = self._limiter.check_and_hit(
