@@ -12,6 +12,15 @@ def allow_insecure_test_gateway(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def reset_ready_cache_between_tests():
+    from inference.api.health import reset_ready_cache
+
+    reset_ready_cache()
+    yield
+    reset_ready_cache()
+
+
+@pytest.fixture(autouse=True)
 def stable_test_model_registry(monkeypatch):
     """Keep API/scheduler unit tests independent of the production default.
 

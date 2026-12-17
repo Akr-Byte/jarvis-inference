@@ -201,6 +201,10 @@ class Settings:
     rate_limit_window_seconds: float = field(
         default_factory=lambda: _env_float("RATE_LIMIT_WINDOW_SECONDS", RATE_LIMIT_WINDOW_SECONDS)
     )
+    # Short cache for the unauthenticated /ready probe (0 disables).
+    ready_cache_seconds: float = field(
+        default_factory=lambda: _env_float("READY_CACHE_SECONDS", 2.0)
+    )
     cors_allow_origins_raw: str = field(
         default_factory=lambda: os.getenv("CORS_ALLOW_ORIGINS_RAW", CORS_ALLOW_ORIGINS_RAW).strip()
     )
