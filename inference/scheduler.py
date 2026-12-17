@@ -542,7 +542,11 @@ class Scheduler:
                 if now - last <= 1.1 * idle_limit:
                     continue
             elif kind == "embeddings":
-                if now - started <= 1.1 * settings.embedding_timeout_seconds:
+                # Model load/prepare alone can take up to min(chat, 300)s before
+                # the embedding call's own timeout starts; a 1.1x embedding
+                # timeout reclaimed live requests during cold loads.
+                load_budget = min(settings.chat_timeout_seconds, 300.0)
+                if now - started <= 1.1 * (settings.embedding_timeout_seconds + load_budget):
                     continue
             elif now - started <= 1.1 * settings.chat_timeout_seconds:
                 continue
