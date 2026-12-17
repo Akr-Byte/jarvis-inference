@@ -55,7 +55,11 @@ async def test_ollama_stream_records_prompt_and_completion(monkeypatch: pytest.M
     scheduler.release_stream = lambda _lease: None  # type: ignore[attr-defined]
 
     recorded: list[dict] = []
-    monkeypatch.setattr(sched_mod, "record_run", lambda payload: recorded.append(payload))
+
+    async def fake_record(payload):
+        recorded.append(payload)
+
+    monkeypatch.setattr(sched_mod, "arecord_run", fake_record)
 
     lease = StreamLease(
         model="m",

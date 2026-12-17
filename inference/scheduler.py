@@ -55,7 +55,7 @@ from inference.models import model_manager
 from inference.provider_config import ModelRoute
 from inference.provider_registry import ProviderRegistry, ProviderRuntime
 from inference.resources import admit_request
-from inference.runs import record_run
+from inference.runs import arecord_run
 from inference.scheduler_context import (  # noqa: F401  (re-exported for callers/tests)
     TOKENIZER_ADMISSION_RATIO,
     _admit_context_window,
@@ -649,7 +649,7 @@ class Scheduler:
         return was_half_open
 
     @staticmethod
-    def _record_inference_metrics(
+    async def _record_inference_metrics(
         model: str,
         data: dict[str, Any],
         request_id: str | None = None,
@@ -693,7 +693,7 @@ class Scheduler:
             completion / total_seconds if completion else (total / total_seconds if total else None)
         )
         total_tps = total / total_seconds if total else None
-        record_run(
+        await arecord_run(
             {
                 "run_id": request_id or data.get("id") or "",
                 "request_id": request_id or data.get("id") or "",
@@ -891,7 +891,7 @@ class Scheduler:
                     (sum(len(str(item)) for item in inputs) + 2 * len(inputs)) // 3,
                 )
                 try:
-                    record_run(
+                    await arecord_run(
                         {
                             "run_id": request_id,
                             "request_id": request_id,
@@ -960,7 +960,7 @@ class Scheduler:
                         (sum(len(str(item)) for item in inputs) + 2 * len(inputs)) // 3,
                     )
                     try:
-                        record_run(
+                        await arecord_run(
                             {
                                 "run_id": request_id,
                                 "request_id": request_id,
@@ -995,7 +995,7 @@ class Scheduler:
                         provider=route.provider, model=model, status="error"
                     ).inc()
                     try:
-                        record_run(
+                        await arecord_run(
                             {
                                 "run_id": request_id,
                                 "request_id": request_id,
@@ -1024,7 +1024,7 @@ class Scheduler:
                         provider=route.provider, model=model, status="error"
                     ).inc()
                     try:
-                        record_run(
+                        await arecord_run(
                             {
                                 "run_id": request_id,
                                 "request_id": request_id,
@@ -1052,7 +1052,7 @@ class Scheduler:
                         provider=route.provider, model=model, status="error"
                     ).inc()
                     try:
-                        record_run(
+                        await arecord_run(
                             {
                                 "run_id": request_id,
                                 "request_id": request_id,
@@ -1235,7 +1235,7 @@ class Scheduler:
                     except (TypeError, ValueError):
                         pass
                     self._observe_estimate_ratio(model, payload, prompt_n)
-                    self._record_inference_metrics(
+                    await self._record_inference_metrics(
                         model,
                         result,
                         request_id=request_id,
@@ -1661,7 +1661,7 @@ class Scheduler:
                 REQUESTS.labels(model=model, status="success").inc()
                 self._observe_estimate_ratio(model, payload, prompt or None)
                 try:
-                    record_run(
+                    await arecord_run(
                         {
                             "run_id": lease.request_id,
                             "request_id": lease.request_id,

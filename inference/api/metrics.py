@@ -16,7 +16,7 @@ async def prometheus_metrics(
     request: Request,
     authorization: str | None = Header(default=None),
 ) -> PlainTextResponse:
-    _auth(_bearer(authorization), request)
+    await _auth(_bearer(authorization), request)
     return PlainTextResponse(render().decode())
 
 
@@ -30,7 +30,7 @@ async def runs(
     kind: str | None = None,
     authorization: str | None = Header(default=None),
 ) -> object:
-    _auth(_bearer(authorization), request)
+    await _auth(_bearer(authorization), request)
     # Tenant keys only ever see their own runs; operator/admin keys are
     # unscoped (state.tenant unset) and may filter by any tenant.
     caller_tenant = (
@@ -50,7 +50,7 @@ async def runs(
 async def run_detail(
     run_id: str, request: Request, authorization: str | None = Header(default=None)
 ) -> object:
-    tenant = _auth(_bearer(authorization), request)
+    tenant = await _auth(_bearer(authorization), request)
     run = get_run(run_id)
     if not run:
         raise HTTPException(status_code=404, detail="Run not found")
@@ -63,5 +63,5 @@ async def run_detail(
 
 @router.get("/stats")
 async def stats(request: Request, authorization: str | None = Header(default=None)) -> object:
-    tenant = _auth(_bearer(authorization), request)
+    tenant = await _auth(_bearer(authorization), request)
     return run_stats(tenant=tenant)

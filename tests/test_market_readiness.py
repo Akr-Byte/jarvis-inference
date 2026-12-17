@@ -365,3 +365,43 @@ async def test_rate_limit_shared_store_does_not_block_loop(monkeypatch) -> None:
             pass
     # The event loop kept running while the store call was blocked in a thread.
     assert ticks >= 5
+
+
+async def test_auth_keeps_tenant_quota_store_off_the_loop(monkeypatch) -> None:
+    import asyncio
+    import time
+
+    from starlette.requests import Request
+
+    from inference.api import auth as auth_mod
+    from inference.config import settings
+
+    monkeypatch.setattr(settings, "api_key", "")
+    monkeypatch.setattr(settings, "allow_insecure_no_auth", True)
+    monkeypatch.setattr(settings, "tenant_api_keys_raw", "acme=tenant-key-acme")
+
+    def slow_quota(request) -> None:
+        time.sleep(0.2)
+
+    monkeypatch.setattr(auth_mod, "_enforce_tenant_quota", slow_quota)
+    request = Request({"type": "http", "headers": [], "state": {}})
+
+    ticks = 0
+
+    async def ticker() -> None:
+        nonlocal ticks
+        while True:
+            await asyncio.sleep(0.01)
+            ticks += 1
+
+    ticker_task = asyncio.create_task(ticker())
+    try:
+        tenant = await auth_mod._auth("tenant-key-acme", request)
+    finally:
+        ticker_task.cancel()
+        try:
+            await ticker_task
+        except asyncio.CancelledError:
+            pass
+    assert tenant == "acme"
+    assert ticks >= 5

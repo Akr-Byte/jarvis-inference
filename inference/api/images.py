@@ -29,7 +29,7 @@ from inference.api._common import (
 )
 from inference.api.auth import _auth, _bearer
 from inference.config import settings
-from inference.runs import record_run
+from inference.runs import arecord_run
 
 
 def _sd_headers() -> dict[str, str]:
@@ -99,7 +99,7 @@ async def _sd_post_txt2img(payload: dict) -> tuple[int, object]:
 
 @router.get("/v1/inference/sd-status")
 async def sd_status(request: Request, authorization: str | None = Header(default=None)) -> object:
-    _auth(_bearer(authorization), request)
+    await _auth(_bearer(authorization), request)
     started = time.perf_counter()
     try:
         import asyncio
@@ -140,7 +140,7 @@ async def sd_status(request: Request, authorization: str | None = Header(default
 
 @router.post("/sdapi/v1/txt2img")
 async def sd_txt2img(request: Request, authorization: str | None = Header(default=None)) -> object:
-    tenant = _auth(_bearer(authorization), request)
+    tenant = await _auth(_bearer(authorization), request)
     try:
         payload = await request.json()
     except Exception:
@@ -157,9 +157,9 @@ async def sd_txt2img(request: Request, authorization: str | None = Header(defaul
     if recorded_model in settings.model_aliases:
         payload.pop("model", None)
 
-    def _record(status: str, error: str | None = None) -> None:
+    async def _record(status: str, error: str | None = None) -> None:
         try:
-            record_run(
+            await arecord_run(
                 {
                     "run_id": run_id,
                     "request_id": run_id,
@@ -198,20 +198,20 @@ async def sd_txt2img(request: Request, authorization: str | None = Header(defaul
         ):
             status_code, body = await _await_until_disconnect(request, _sd_post_txt2img(payload))
     except _ClientDisconnected:
-        _record("failed", "client disconnected")
+        await _record("failed", "client disconnected")
         return JSONResponse(
             status_code=499, content={"detail": "client disconnected; request cancelled"}
         )
     except httpx.TimeoutException:
-        _record("failed", "sd-server timed out")
+        await _record("failed", "sd-server timed out")
         return JSONResponse(status_code=504, content={"detail": "sd-server timed out"})
     except httpx.HTTPError as exc:
-        _record("failed", type(exc).__name__)
+        await _record("failed", type(exc).__name__)
         return JSONResponse(
             status_code=502,
             content={"detail": f"sd-server unreachable: {type(exc).__name__}"},
         )
-    _record(
+    await _record(
         "succeeded" if status_code < 400 else "failed",
         None if status_code < 400 else f"HTTP {status_code}",
     )

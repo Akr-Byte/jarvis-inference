@@ -321,6 +321,6 @@ def collect_system_stats() -> dict:
 
 
 @router.get("/v1/inference/system-stats")
-def system_stats(request: Request, authorization: str | None = Header(default=None)) -> dict:
-    _auth(_bearer(authorization), request)
+async def system_stats(request: Request, authorization: str | None = Header(default=None)) -> dict:
+    await _auth(_bearer(authorization), request)
     return collect_system_stats()

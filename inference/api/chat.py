@@ -89,7 +89,7 @@ async def chat(
     request: Request,
     authorization: str | None = Header(default=None),
 ) -> object:
-    _auth(_bearer(authorization), request)
+    await _auth(_bearer(authorization), request)
     request_id = _request_id(request)
     correlation_id = _correlation_id(request)
     trace_headers = {
