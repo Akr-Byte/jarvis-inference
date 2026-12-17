@@ -188,46 +188,9 @@ services:
       CIRCUIT_RECOVERY_SECONDS: "15"
       RATE_LIMIT_REQUESTS: "${RATE_LIMIT_REQUESTS:-1200}"
       RATE_LIMIT_WINDOW_SECONDS: "${RATE_LIMIT_WINDOW_SECONDS:-60}"
-      EMBEDDING_MODEL: "nomic-embed-text"
       EMBEDDING_TIMEOUT_SECONDS: "30"
       INFERENCE_ALLOW_INSECURE_NO_AUTH: "false"
-      INFERENCE_BIND_ADDRESS: "${INFERENCE_BIND_ADDRESS:-0.0.0.0}"
-      INFERENCE_BIND_HOST: "${INFERENCE_BIND_HOST:-0.0.0.0}"
-      LLAMACPP_ALIAS: "qwen3.5-4b"
-      LLAMACPP_BATCH_SIZE: "1024"
-      LLAMACPP_BATCH_THREADS: "12"
-      LLAMACPP_CACHE_PROMPT: "true"
-      LLAMACPP_CACHE_RAM_MIB: "0"
-      LLAMACPP_CACHE_REUSE: "256"
-      LLAMACPP_CACHE_TYPE_K: "q8_0"
-      LLAMACPP_CACHE_TYPE_V: "q8_0"
-      LLAMACPP_DRAFT_CTX_SIZE: "0"
-      LLAMACPP_DRAFT_MAX_LEN: "6"
-      LLAMACPP_DRAFT_MIN_LEN: "2"
-      LLAMACPP_DRAFT_MODEL: ""
-      LLAMACPP_EMBEDDINGS: "true"
-      LLAMACPP_FLASH_ATTENTION: "true"
-      LLAMACPP_GPU_LAYERS: "0"
-      LLAMACPP_JINJA: "true"
-      LLAMACPP_LOG_FILE: "logs/llama-server.log"
-      LLAMACPP_LOG_MAX_MIB: "50"
-      LLAMACPP_MAX_RESTARTS: "5"
-      LLAMACPP_METRICS: "true"
-      LLAMACPP_MLOCK: "false"
-      LLAMACPP_MMPROJ: ""
-      LLAMACPP_MODEL: "~/models/qwen3.5-4b/Qwen3.5-4B-Q4_K_M.gguf"
-      LLAMACPP_PARALLEL: "4"
-      LLAMACPP_REASONING: "off"
-      LLAMACPP_REASONING_FORMAT: "none"
-      LLAMACPP_RESTART_DELAY_SECONDS: "3"
-      LLAMACPP_RESTART_ENABLED: "true"
-      LLAMACPP_SERVER: "/usr/local/bin/llama-server"
-      LLAMACPP_SPEC_TYPE: "ngram-cache"
-      LLAMACPP_STARTUP_TIMEOUT_SECONDS: "300"
-      LLAMACPP_THREADS: "12"
-      LLAMACPP_UBATCH_SIZE: "1024"
       LLAMA_EXTRA_ARGS: "--embedding --pooling mean"
-      LLAMA_MODEL: "/models/qwen3.5-4b/Qwen3.5-4B-Q4_K_M.gguf"
       MAX_CONCURRENT_REQUESTS: "4"
       MAX_CONTEXT_LENGTH: "262144"
       MAX_EMBEDDING_BATCH_SIZE: "64"
@@ -236,31 +199,17 @@ services:
       MAX_QUEUE_SIZE: "64"
       MEMORY_BUDGET_GB: "56"
       MEMORY_HEADROOM_GB: "4"
-      MIN_AVAILABLE_RAM_GIB: "1"
-      MIN_FREE_DISK_GIB: "10"
-      MODEL_DIRECTORY: "~/models"
       MODEL_REFRESH_SECONDS: "15"
-      NOMIC_EMBEDDING_GGUF: "/models/nomic-embed-text/nomic-embed-text-v1.5.Q8_0.gguf"
-      NOMIC_EMBEDDING_MEMORY_GB: "4"
-      NOMIC_EMBEDDING_THREADS: "4"
-      OLLAMA_KEEP_ALIVE: "30m"
-      OLLAMA_URL: "http://ollama:11434"
       QUEUE_TIMEOUT_SECONDS: "300"
       SHUTDOWN_TIMEOUT_SECONDS: "30"
       STREAM_TIMEOUT_SECONDS: "600"
-      INFERENCE_BACKEND: llamacpp
-      INFERENCE_HOST: 0.0.0.0
-      INFERENCE_PORT: "${INFERENCE_PORT:-8080}"
       # llama-server runs as a separate container, so the gateway connects over HTTP
       # instead of spawning its own managed llama-server process.
-      LLAMACPP_MANAGED: "false"
       LLAMACPP_URL: http://llama-small-server:8080
       SD_SERVER_URL: http://sd-server:8080
       SD_SERVER_API_KEY: ${SD_SERVER_API_KEY:-}
       SD_TIMEOUT_SECONDS: ${SD_TIMEOUT_SECONDS:-600}
       SD_CORS_ORIGIN: ${SD_CORS_ORIGIN:-http://host.docker.internal:8095}
-      LLAMACPP_HOST: llama-small-server
-      LLAMACPP_PORT: "8080"
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/ready', timeout=3)"]
       interval: 15s

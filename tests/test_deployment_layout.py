@@ -127,11 +127,6 @@ def test_optional_nomic_embedding_profile_is_valid_and_opt_in() -> None:
     assert "NOMIC_EMBEDDING_GGUF=" not in env_example
     assert "EMBEDDING_MODEL=qwen3.5-9b" not in env_example
 
-    base = yaml.safe_load((ROOT / "docker-compose.yml").read_text())
-    assert (
-        base["services"]["jarvis-inference"]["environment"]["EMBEDDING_MODEL"] == "nomic-embed-text"
-    )
-
     overlay = yaml.safe_load((ROOT / "docker-compose.nomic-embeddings.yml").read_text())
     embed = overlay["services"]["llama-embed-server"]
     assert embed["container_name"] == "jarvis-embed-server"
@@ -174,12 +169,6 @@ def test_remote_gateway_configuration_is_documented() -> None:
     # Env-driven publish (`${INFERENCE_BIND_HOST:-0.0.0.0}:${INFERENCE_PORT:-8080}:8080`);
     # default keeps the documented remote-gateway posture (LAN peer VM -> 0.0.0.0:8080).
     assert any(p.startswith("${INFERENCE_BIND_HOST") for p in ports)
-    assert (
-        str(gateway["environment"]["INFERENCE_BIND_ADDRESS"])
-        == "${INFERENCE_BIND_ADDRESS:-0.0.0.0}"
-    )
-    assert str(gateway["environment"]["INFERENCE_BIND_HOST"]) == "${INFERENCE_BIND_HOST:-0.0.0.0}"
-    assert str(gateway["environment"]["INFERENCE_PORT"]) == "${INFERENCE_PORT:-8080}"
     assert "~/models:/models:ro" in llama["volumes"]
     assert "LLAMACPP_URL: http://llama-small-server:8080" in compose_text
     assert any(port.startswith("127.0.0.1:8085:8080") for port in llama["ports"])
@@ -254,3 +243,23 @@ def test_two_chat_engine_topology_small_plus_coding() -> None:
     # b13146+ is required for Qwen4 GGUFs (qwen4 tokenizer); b12671 fails load.
     # b13171 is the latest continuous build at bump time (Dec 2026).
     assert "ARG LLAMA_CPP_RELEASE=b13171" in dockerfile
+
+
+def test_gateway_compose_env_vars_are_actually_read_by_code() -> None:
+    """Documented deployment knobs must be parsed, not silently ignored.
+
+    inference/config.py is the single source of truth: env entries that the
+    code never reads were removed from compose, and this guard keeps them out.
+    """
+    compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text())
+    env_keys = set(compose["services"]["jarvis-inference"].get("environment") or {})
+    sources = "\n".join(path.read_text() for path in (ROOT / "inference").rglob("*.py"))
+    ignored = []
+    for key in sorted(env_keys):
+        pattern = (
+            rf"(?:getenv|_env_[a-z_]+|_optional_float|_optional_int|environ\.get|environ\[)"
+            rf"\(\s*[\"']{re.escape(key)}[\"']"
+        )
+        if not re.search(pattern, sources, re.S):
+            ignored.append(key)
+    assert ignored == [], f"compose sets env vars the gateway ignores: {ignored}"
