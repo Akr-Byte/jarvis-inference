@@ -136,3 +136,20 @@ def test_models_endpoint_contains_concrete_ids() -> None:
     ids = [item["id"] for item in response.json()["data"]]
     assert ids
     assert "qwen3.5-4b" in ids
+
+
+def test_ready_is_cached_briefly(monkeypatch) -> None:
+    from inference.api import health
+
+    calls = {"count": 0}
+
+    async def readiness() -> dict:
+        calls["count"] += 1
+        return {"ready": True, "missing_models": []}
+
+    monkeypatch.setattr("inference.api.scheduler.readiness", readiness)
+    monkeypatch.setattr(health.settings, "ready_cache_seconds", 60.0)
+    client = TestClient(app)
+    assert client.get("/ready").status_code == 200
+    assert client.get("/ready").status_code == 200
+    assert calls["count"] == 1
