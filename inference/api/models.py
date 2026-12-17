@@ -32,7 +32,7 @@ from inference.scheduler import scheduler
 async def models(
     request: Request, authorization: str | None = Header(default=None)
 ) -> JSONResponse:
-    _auth(_bearer(authorization), request)
+    await _auth(_bearer(authorization), request)
     request_id = _request_id(request)
     correlation_id = _correlation_id(request)
     routes = settings.model_routes
@@ -99,7 +99,7 @@ async def capabilities(
     authorization: str | None = Header(default=None),
 ) -> JSONResponse:
     """Advertise the inference protocol and model capabilities."""
-    _auth(_bearer(authorization), request)
+    await _auth(_bearer(authorization), request)
     request_id = _request_id(request)
     correlation_id = _correlation_id(request)
     routes = settings.model_routes
@@ -214,7 +214,7 @@ async def providers(
     authorization: str | None = Header(default=None),
 ) -> dict[str, object]:
     """Authenticated provider health, circuit and routing status."""
-    _auth(_bearer(authorization), request)
+    await _auth(_bearer(authorization), request)
     return {
         "providers": scheduler.providers_status(),
         "models": {
@@ -235,7 +235,7 @@ async def inference_status(
     request: Request,
     authorization: str | None = Header(default=None),
 ) -> dict[str, object]:
-    _auth(_bearer(authorization), request)
+    await _auth(_bearer(authorization), request)
     return {
         "runtime": scheduler.status(),
         "engine_runtime": runtime.status(),
@@ -249,7 +249,7 @@ async def inference_status(
 async def runtime_status(
     request: Request, authorization: str | None = Header(default=None)
 ) -> dict[str, object]:
-    _auth(_bearer(authorization), request)
+    await _auth(_bearer(authorization), request)
     return {
         "runtime": runtime.status(),
         "scheduler": scheduler.status(),
@@ -262,7 +262,7 @@ async def runtime_capabilities(
     request: Request,
     authorization: str | None = Header(default=None),
 ) -> dict[str, object]:
-    _auth(_bearer(authorization), request)
+    await _auth(_bearer(authorization), request)
     return runtime.capabilities()
 
 
@@ -271,7 +271,7 @@ async def model_registry_status(
     request: Request,
     authorization: str | None = Header(default=None),
 ) -> dict[str, object]:
-    _auth(_bearer(authorization), request)
+    await _auth(_bearer(authorization), request)
     return registry_status()
 
 
@@ -279,7 +279,7 @@ async def model_registry_status(
 async def model_metadata(
     model_id: str, request: Request, authorization: str | None = Header(default=None)
 ) -> object:
-    _auth(_bearer(authorization), request)
+    await _auth(_bearer(authorization), request)
     resolved_id = settings.model_aliases.get(model_id, model_id)
     details = model_details(resolved_id)
     if details is not None and resolved_id != model_id:
@@ -298,7 +298,7 @@ async def model_metadata(
 async def model_runtime_status(
     model_id: str, request: Request, authorization: str | None = Header(default=None)
 ) -> object:
-    _auth(_bearer(authorization), request)
+    await _auth(_bearer(authorization), request)
     resolved_id = settings.model_aliases.get(model_id, model_id)
     details = model_details(resolved_id)
     if details is not None and resolved_id != model_id:
@@ -396,7 +396,7 @@ async def _model_lifecycle(model_id: str, load: bool, request: Request | None = 
 async def load_model(
     model_id: str, request: Request, authorization: str | None = Header(default=None)
 ) -> object:
-    _auth(_bearer(authorization), request)
+    await _auth(_bearer(authorization), request)
     return await _model_lifecycle(model_id, load=True, request=request)
 
 
@@ -404,5 +404,5 @@ async def load_model(
 async def unload_model(
     model_id: str, request: Request, authorization: str | None = Header(default=None)
 ) -> object:
-    _auth(_bearer(authorization), request)
+    await _auth(_bearer(authorization), request)
     return await _model_lifecycle(model_id, load=False, request=request)

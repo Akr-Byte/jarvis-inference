@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import os
 
 from fastapi import HTTPException, Request
@@ -18,7 +19,7 @@ from inference.api.quota import _enforce_tenant_quota
 from inference.config import settings
 
 
-def _auth(value: str | None, request: Request | None = None) -> str | None:
+async def _auth(value: str | None, request: Request | None = None) -> str | None:
     """Authenticate the caller; return the authenticated tenant id, if any.
 
     Accepts the shared global `INFERENCE_API_KEY` or a per-tenant key from
@@ -54,7 +55,9 @@ def _auth(value: str | None, request: Request | None = None) -> str | None:
             if keys_equal(value, key):
                 if request is not None:
                     request.state.tenant = tenant
-                _enforce_tenant_quota(request)
+                # The shared SQLite store is optional and can block on its
+                # busy timeout; keep that off the event loop.
+                await asyncio.to_thread(_enforce_tenant_quota, request)
                 return tenant
         except TypeError:
             continue

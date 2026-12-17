@@ -14,11 +14,11 @@ def test_startup_fails_closed_without_api_key(monkeypatch):
         validate_security_config()
 
 
-def test_explicit_development_override_allows_missing_key(monkeypatch):
+async def test_explicit_development_override_allows_missing_key(monkeypatch):
     monkeypatch.setattr(settings, "api_key", "")
     monkeypatch.setattr(settings, "allow_insecure_no_auth", True)
     validate_security_config()
-    _auth(None)
+    await _auth(None)
 
 
 def test_missing_key_rejected_by_protected_api_when_not_opted_in(monkeypatch):
@@ -29,9 +29,9 @@ def test_missing_key_rejected_by_protected_api_when_not_opted_in(monkeypatch):
     assert "not configured" in response.json()["detail"]
 
 
-def test_configured_key_is_required_even_with_dev_override(monkeypatch):
+async def test_configured_key_is_required_even_with_dev_override(monkeypatch):
     monkeypatch.setattr(settings, "api_key", "secret")
     monkeypatch.setattr(settings, "allow_insecure_no_auth", True)
     with pytest.raises(HTTPException) as caught:
-        _auth(None)
+        await _auth(None)
     assert caught.value.status_code == 401

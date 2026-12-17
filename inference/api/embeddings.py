@@ -30,7 +30,7 @@ async def embeddings(
     request: Request,
     authorization: str | None = Header(default=None),
 ) -> JSONResponse:
-    _auth(_bearer(authorization), request)
+    await _auth(_bearer(authorization), request)
     request_id = _request_id(request)
     correlation_id = _correlation_id(request)
     model = payload.model or settings.default_embedding_model

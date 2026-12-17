@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import time
 from collections import deque
 from copy import deepcopy
@@ -136,6 +137,11 @@ def record_run(run: dict[str, Any]) -> dict[str, Any]:
             except Exception:
                 pass
     return item
+
+
+async def arecord_run(run: dict[str, Any]) -> dict[str, Any]:
+    """Record a run off the event loop (the shared SQLite store may block)."""
+    return await asyncio.to_thread(record_run, run)
 
 
 def _shared_run_store():
