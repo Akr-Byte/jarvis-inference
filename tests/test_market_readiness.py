@@ -312,3 +312,56 @@ async def test_sd_client_is_reused_across_timeouts() -> None:
         assert first is second
     finally:
         await close_sd_clients()
+
+
+async def test_rate_limit_shared_store_does_not_block_loop(monkeypatch) -> None:
+    import asyncio
+    import time
+
+    from inference import main as main_mod
+
+    class SlowStore:
+        def hit(self, *args):
+            time.sleep(0.2)
+            return 1
+
+    monkeypatch.setattr(main_mod, "_shared_rate_store", lambda: SlowStore())
+    monkeypatch.setattr(main_mod.settings, "rate_limit_requests", 10)
+    monkeypatch.setattr(main_mod.settings, "rate_limit_window_seconds", 60.0)
+
+    async def downstream(scope, receive, send):
+        return None
+
+    middleware = main_mod.RateLimitMiddleware(downstream)
+    ticks = 0
+
+    async def ticker() -> None:
+        nonlocal ticks
+        while True:
+            await asyncio.sleep(0.01)
+            ticks += 1
+
+    scope = {
+        "type": "http",
+        "path": "/v1/chat/completions",
+        "headers": [],
+        "client": ("1.2.3.4", 1234),
+    }
+
+    async def receive():
+        return {"type": "http.request"}
+
+    async def send(message):
+        return None
+
+    ticker_task = asyncio.create_task(ticker())
+    try:
+        await middleware(scope, receive, send)
+    finally:
+        ticker_task.cancel()
+        try:
+            await ticker_task
+        except asyncio.CancelledError:
+            pass
+    # The event loop kept running while the store call was blocked in a thread.
+    assert ticks >= 5
