@@ -136,6 +136,46 @@ def _build(
     return instance, alpha, beta
 
 
+IMAGE_CONFIG = """
+providers:
+  sd:
+    type: ollama
+    base_url: http://sd:8080
+    required: false
+models:
+  sdxl-turbo:
+    provider: sd
+    upstream_model: sdxl-turbo
+    capabilities: [image_generation]
+"""
+
+
+@pytest.mark.asyncio
+async def test_image_route_availability_uses_provider_health_not_catalog(
+    tmp_path, monkeypatch
+) -> None:
+    """sd-server reports a placeholder catalog id ("sd-cpp-local"), not the
+    gateway route name; readiness must not mark the image model unavailable."""
+    path = tmp_path / "providers.yaml"
+    path.write_text(IMAGE_CONFIG, encoding="utf-8")
+    monkeypatch.setattr(settings, "providers_config_file", path)
+    registry = ProviderRegistry.from_settings(settings)
+    assert registry is not None
+    sd = FakeProvider("sd", ["sd-cpp-local"])
+    registry.providers["sd"].backend = sd
+    instance = Scheduler(registry=registry)
+    instance._semaphore = asyncio.Semaphore(4)
+    instance._queue = asyncio.Queue(maxsize=8)
+    model_manager._available.clear()
+    model_manager._loaded.clear()
+    model_manager._last_refresh = 0
+    model_manager._provider_states.clear()
+
+    ready = await instance.readiness()
+    assert ready["ready"] is True
+    assert "sdxl-turbo" not in ready["unavailable_models"]
+
+
 @pytest.mark.asyncio
 async def test_chat_routes_each_model_to_its_provider(tmp_path, monkeypatch) -> None:
     scheduler, alpha, beta = _build(tmp_path, monkeypatch)

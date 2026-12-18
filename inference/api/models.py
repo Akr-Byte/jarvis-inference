@@ -41,10 +41,19 @@ def _available_model_ids() -> set[str]:
 
 
 def _route_available(route) -> bool:
-    """Whether the route's upstream model (or one of its fallbacks) is
-    installed on a backend, based on the last model-state refresh."""
-    if scheduler.registry is None:
+    """Whether the route can currently serve requests.
+
+    Image-generation routes are passthrough services (sd-server): their
+    backend catalog is a placeholder, so provider health decides. Other
+    routes check the upstream model (or a fallback) against the last
+    model-state refresh.
+    """
+    registry = scheduler.registry
+    if registry is None:
         return True
+    if route.supports("image_generation"):
+        runtime = registry.provider(route.provider)
+        return runtime is None or runtime.last_health is not False
     available = _available_model_ids()
     if route.upstream_model in available:
         return True

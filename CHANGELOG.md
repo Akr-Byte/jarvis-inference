@@ -4,6 +4,8 @@
 
 ### Fixed
 
+- Readiness no longer marks passthrough image-generation routes unavailable from the backend model catalog: sd-server advertises a placeholder id (`sd-cpp-local`) instead of the gateway route name (`sdxl-turbo`), so `/ready` permanently reported `unavailable_models: ["sdxl-turbo"]` and `degraded: true` while image generation worked. Image routes now use provider health; `/v1/models` mirrors that for the `available` flag.
+
 - `GET /v1/models` entries now include an `available` flag derived from the live provider model state (route upstream model, or one of its fallbacks, reported installed by `ModelManager`), so discovery clients can tell which advertised models are currently unavailable without cross-calling `/ready`.
 - sd provider no longer permanently `unhealthy`: sd-server's CORS origin check (Host-based) rejected the gateway's `sd-server:8080` host with 403, and stable-diffusion.cpp has no `/health` route (404) for the llamacpp health probe. `sd-server` compose now allows `http://sd-server:8080` in `SD_CORS_ORIGINS`, the llamacpp backend health check falls back to `/v1/models` on a `/health` 404, and the sd provider example/live configs carry `api_key_env: SD_SERVER_API_KEY` so probes authenticate.
 - Streaming requests no longer fail with `MODEL_TIMEOUT` ("No upstream streaming chunk received for 600.0s") when CPU prefill / first-token latency exceeds the per-chunk idle timeout: the first-chunk wait now uses the chat timeout budget (matching the non-streaming path), while mid-stream idle stall detection keeps the stream timeout. The stale-slot sweeper applies the same TTFT allowance to streams that have emitted no chunk yet.
