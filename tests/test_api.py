@@ -39,6 +39,8 @@ def test_models() -> None:
     assert ids
     assert all(item["object"] == "model" for item in response.json()["data"])
     assert "qwen3.5-4b" in ids
+    # Model entries advertise availability from live model state.
+    assert all(isinstance(item.get("available"), bool) for item in response.json()["data"])
 
 
 def test_success_preserves_request_id(monkeypatch) -> None:

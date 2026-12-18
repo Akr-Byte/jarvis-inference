@@ -28,6 +28,29 @@ from inference.resources import status as resource_status
 from inference.scheduler import scheduler
 
 
+def _available_model_ids() -> set[str]:
+    """Model ids currently reported as installed by their provider backends."""
+    registry = scheduler.registry
+    if registry is None:
+        return set()
+    ids: set[str] = set()
+    for provider_runtime in registry.providers.values():
+        if provider_runtime.cache_key:
+            ids |= model_manager.available_models_for(provider_runtime.cache_key)
+    return ids
+
+
+def _route_available(route) -> bool:
+    """Whether the route's upstream model (or one of its fallbacks) is
+    installed on a backend, based on the last model-state refresh."""
+    if scheduler.registry is None:
+        return True
+    available = _available_model_ids()
+    if route.upstream_model in available:
+        return True
+    return any(candidate in available for candidate in route.fallback)
+
+
 @router.get("/v1/models", response_model=dict)
 async def models(
     request: Request, authorization: str | None = Header(default=None)
@@ -50,6 +73,7 @@ async def models(
                     "provider": route.provider,
                     "context_length": ctx,
                     "max_model_len": ctx,
+                    "available": _route_available(route),
                 }
             )
         for alias, target_id in settings.model_aliases.items():
@@ -68,6 +92,7 @@ async def models(
                     "alias_of": target_id,
                     "context_length": actx,
                     "max_model_len": actx,
+                    "available": _route_available(target),
                 }
             )
     else:
@@ -84,6 +109,7 @@ async def models(
                         "tools",
                         "reasoning",
                     ],
+                    "available": model in _available_model_ids(),
                 }
             )
     headers = {
