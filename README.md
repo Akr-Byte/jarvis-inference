@@ -186,6 +186,7 @@ read-only at `/models`. Highlights:
 | `INFERENCE_API_KEY` | *(empty)* | Bearer token required by authenticated endpoints; required when remotely reachable. |
 | `SD_SERVER_API_KEY` | *(empty)* | Shared secret for the optional sd-server illustration engine; must match the Newsroom deployment's `SD_SERVER_API_KEY`. |
 | `SD_SERVER_PORT` | `8095` | Host port published for sd-server (compose `${SD_SERVER_PORT:-8095}`). |
+| `SD_BIND_HOST` | `0.0.0.0` | Host publish address for sd-server (`${SD_BIND_HOST:-0.0.0.0}`); set `127.0.0.1` for a local-only posture. |
 | `INFERENCE_ALLOW_INSECURE_NO_AUTH` | `false` | Fail-closed development escape hatch; production startup requires the key. |
 | `MAX_CONCURRENT_REQUESTS` | `1` | Active inference slots. |
 | `MAX_QUEUE_SIZE` | `8` | Waiting requests; the active generation is tracked separately. |
@@ -515,7 +516,8 @@ Place the GGUF at `~/models/stable-diffusion/sdxl_turbo-q4_0.gguf`, set the
 same `SD_SERVER_API_KEY` in this deployment's `.env` and in the consuming
 service's environment (the entrypoint passes `--api-key`; unauthenticated
 calls get 401), then `docker compose up -d sd-server`. It publishes on
-`${SD_SERVER_PORT:-8095}` (8084 is commonly SearXNG) hard-capped at 6 CPUs so
+`${SD_BIND_HOST:-0.0.0.0}:${SD_SERVER_PORT:-8095}` (8084 is commonly SearXNG;
+set `SD_BIND_HOST=127.0.0.1` for a local-only posture) hard-capped at 6 CPUs so
 LLM inference always wins contention on shared hosts; benchmarked at
 ~44s/image under load at 6 threads. Consumers reach it cross-VM via a
 configurable URL (Newsroom: `SD_SERVER_URL`, mirroring `INFERENCE_BASE_URL`).

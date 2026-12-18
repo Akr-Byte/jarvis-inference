@@ -181,6 +181,18 @@ def test_remote_gateway_configuration_is_documented() -> None:
     assert gateway["environment"]["MAX_LOADED_MODELS"] == "1"
 
 
+def test_sd_server_publish_is_reachable_by_containers_and_vm_peers() -> None:
+    """Loopback-only publish breaks same-host containers (host.docker.internal ->
+    docker bridge gateway, not 127.0.0.1) and LAN inference-VM consumers."""
+    compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf-8"))
+    ports = [str(p) for p in compose["services"]["sd-server"]["ports"]]
+    assert any(
+        p.startswith("${SD_BIND_HOST:-0.0.0.0}:${SD_SERVER_PORT:-8095}:8080") for p in ports
+    ), ports
+    env_example = (ROOT / ".env.example").read_text(encoding="utf-8")
+    assert "# SD_BIND_HOST=" in env_example
+
+
 def test_two_chat_engine_topology_small_plus_coding() -> None:
     """Exactly two chat engines: always-on qwen3.5-4b (automation/Newsroom)
     and profile-gated Qwen3-Coder-30B coding (moe). The former 9B default engine
