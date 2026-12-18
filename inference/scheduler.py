@@ -1868,6 +1868,15 @@ class Scheduler:
             route_runtime = registry.provider(route.provider)
             if route_runtime is None:
                 return False
+            if route.supports("image_generation"):
+                # Passthrough image services (sd-server) do not dispatch by
+                # model name: the gateway forwards the payload as-is, so the
+                # backend's model catalog is a placeholder ("sd-cpp-local").
+                # Provider health alone decides availability.
+                return (
+                    health_by_name.get(route.provider, False)
+                    and route.provider not in open_providers
+                )
             if primary_usable(route.provider) and (
                 route.upstream_model in available_by_provider.get(route.provider, set())
             ):
