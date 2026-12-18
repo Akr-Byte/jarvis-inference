@@ -4,6 +4,8 @@
 
 ### Fixed
 
+- Base `docker-compose.yml` now mounts the provider config and sets `INFERENCE_PROVIDERS_CONFIG`, so a plain `docker compose up -d` deploys the multi-provider topology instead of silently starting the gateway in single-provider mode (previously only the overlay files did this). The deployment layout guard now recognizes `_optional_path` env reads.
+
 - Readiness no longer marks passthrough image-generation routes unavailable from the backend model catalog: sd-server advertises a placeholder id (`sd-cpp-local`) instead of the gateway route name (`sdxl-turbo`), so `/ready` permanently reported `unavailable_models: ["sdxl-turbo"]` and `degraded: true` while image generation worked. Image routes now use provider health; `/v1/models` mirrors that for the `available` flag.
 
 - `GET /v1/models` entries now include an `available` flag derived from the live provider model state (route upstream model, or one of its fallbacks, reported installed by `ModelManager`), so discovery clients can tell which advertised models are currently unavailable without cross-calling `/ready`.

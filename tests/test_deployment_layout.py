@@ -269,7 +269,7 @@ def test_gateway_compose_env_vars_are_actually_read_by_code() -> None:
     ignored = []
     for key in sorted(env_keys):
         pattern = (
-            rf"(?:getenv|_env_[a-z_]+|_optional_float|_optional_int|environ\.get|environ\[)"
+            rf"(?:getenv|_env_[a-z_]+|_optional_float|_optional_int|_optional_path|environ\.get|environ\[)"
             rf"\(\s*[\"']{re.escape(key)}[\"']"
         )
         if not re.search(pattern, sources, re.S):
