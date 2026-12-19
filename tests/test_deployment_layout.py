@@ -175,7 +175,7 @@ def test_remote_gateway_configuration_is_documented() -> None:
     assert "LLAMACPP_THREADS=8" in llama["environment"]
     assert "LLAMACPP_BATCH_THREADS=8" in llama["environment"]
     assert llama["mem_limit"] == "16g"
-    assert "LLAMA_CTX_SIZE=131072" in llama["environment"]
+    assert "LLAMA_CTX_SIZE=32768" in llama["environment"]  # Qwen3-8B native window
     assert llama["pids_limit"] == 256
     assert llama["healthcheck"]["start_period"] == "120s"
     assert gateway["environment"]["MAX_LOADED_MODELS"] == "1"
