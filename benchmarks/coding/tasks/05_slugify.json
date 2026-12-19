@@ -1,0 +1,18 @@
+{
+  "name": "slugify",
+  "difficulty": "medium",
+  "prompt": "slugify lowercases ASCII alphanumerics, treats every other character (including non-ASCII) as a separator, collapses separator runs into one '-', and strips leading/trailing '-'. Digits are kept. Empty or separator-only input returns ''.",
+  "files": {
+    "slug.py": "def slugify(text):\n    raise NotImplementedError\n",
+    "test_slug.py": "from slug import slugify\n\ndef test_basic():\n    assert slugify('Hello, World!') == 'hello-world'\n    assert slugify('  multiple   spaces ') == 'multiple-spaces'\n"
+  },
+  "editable": [
+    "slug.py"
+  ],
+  "hidden_tests": {
+    "test_hidden_slug.py": "from slug import slugify\n\ndef test_edges():\n    assert slugify('') == ''\n    assert slugify('---') == ''\n    assert slugify('A--B') == 'a-b'\n    assert slugify('v2.1 released') == 'v2-1-released'\n    assert slugify('Ünïcode') == 'n-code'\n"
+  },
+  "solution": {
+    "slug.py": "import re\n\n\ndef slugify(text):\n    ascii_text = ''.join(c if ord(c) < 128 else ' ' for c in (text or ''))\n    return re.sub(r'[^a-z0-9]+', '-', ascii_text.lower()).strip('-')\n"
+  }
+}
