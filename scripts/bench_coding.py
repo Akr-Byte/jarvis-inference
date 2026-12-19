@@ -171,19 +171,36 @@ AGENT_SYSTEM = (
     "You will receive an OBSERVATION after each call. When the tests pass, answer "
     "FINAL: done. Change only the editable files."
 )
-TOOL_RE = re.compile(r"TOOL:\s*(\w+)\s*(\{.*?\})\s*$", re.M | re.S)
 FINAL_RE = re.compile(r"FINAL\s*:", re.I)
 
 
+TOOL_NAMES = ("read_file", "write_file", "list_files", "run_tests")
+
+
 def _tool_call(text: str) -> tuple[str, dict] | None:
-    match = TOOL_RE.search(text or "")
-    if not match:
-        return None
-    try:
-        args = json.loads(match.group(2))
-    except ValueError:
-        return None
-    return match.group(1), args if isinstance(args, dict) else {}
+    """Tolerant parse: models wrap calls in <tool_call>, {"TOOL": ...}, fences...
+
+    Find the first tool name, then the first balanced JSON object after it.
+    """
+    cleaned = re.sub(r"</?tool_call>", "", text or "")
+    for match in re.finditer(r"\b(" + "|".join(TOOL_NAMES) + r")\b", cleaned):
+        rest = cleaned[match.end() :]
+        start = rest.find("{")
+        if start == -1:
+            continue
+        depth = 0
+        for i, ch in enumerate(rest[start:], start):
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    try:
+                        args = json.loads(rest[start : i + 1])
+                    except ValueError:
+                        break
+                    return match.group(1), args if isinstance(args, dict) else {}
+    return None
 
 
 def agentic_run(
