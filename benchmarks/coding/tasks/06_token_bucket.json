@@ -1,0 +1,18 @@
+{
+  "name": "token_bucket",
+  "difficulty": "hard",
+  "prompt": "TokenBucket(capacity, refill_per_second, clock=time.monotonic) raises ValueError when capacity <= 0 or refill_per_second < 0. Tokens refill with elapsed time capped at capacity. allow(tokens=1) returns bool and raises ValueError when tokens <= 0 or tokens > capacity.",
+  "files": {
+    "bucket.py": "import time\n\n\nclass TokenBucket:\n    def __init__(self, capacity, refill_per_second, clock=time.monotonic):\n        raise NotImplementedError\n\n    def allow(self, tokens=1):\n        raise NotImplementedError\n",
+    "test_bucket.py": "from bucket import TokenBucket\n\n\ndef test_burst_then_reject():\n    now = [0.0]\n    b = TokenBucket(2, 1.0, clock=lambda: now[0])\n    assert b.allow() and b.allow()\n    assert not b.allow()\n\n\ndef test_refill():\n    now = [0.0]\n    b = TokenBucket(2, 1.0, clock=lambda: now[0])\n    assert b.allow() and b.allow()\n    now[0] = 0.5\n    assert not b.allow()\n    now[0] = 1.0\n    assert b.allow()\n"
+  },
+  "editable": [
+    "bucket.py"
+  ],
+  "hidden_tests": {
+    "test_hidden_bucket.py": "import pytest\nfrom bucket import TokenBucket\n\n\ndef test_cap_and_partial():\n    now = [0.0]\n    b = TokenBucket(2, 2.0, clock=lambda: now[0])\n    assert b.allow(2)\n    now[0] = 10.0\n    assert b.allow(2)  # capped at capacity\n    assert not b.allow(1)\n    with pytest.raises(ValueError):\n        b.allow(3)\n    with pytest.raises(ValueError):\n        b.allow(0)\n\n\ndef test_invalid_construction():\n    with pytest.raises(ValueError):\n        TokenBucket(0, 1.0)\n    with pytest.raises(ValueError):\n        TokenBucket(1, -1.0)\n"
+  },
+  "solution": {
+    "bucket.py": "import time\n\n\nclass TokenBucket:\n    def __init__(self, capacity, refill_per_second, clock=time.monotonic):\n        if capacity <= 0 or refill_per_second < 0:\n            raise ValueError('capacity must be > 0 and refill >= 0')\n        self.capacity = float(capacity)\n        self.refill = float(refill_per_second)\n        self.clock = clock\n        self.tokens = float(capacity)\n        self.updated = clock()\n\n    def allow(self, tokens=1):\n        if tokens <= 0 or tokens > self.capacity:\n            raise ValueError('invalid token request')\n        now = self.clock()\n        elapsed = max(0.0, now - self.updated)\n        self.tokens = min(self.capacity, self.tokens + elapsed * self.refill)\n        self.updated = now\n        if self.tokens >= tokens:\n            self.tokens -= tokens\n            return True\n        return False\n"
+  }
+}
