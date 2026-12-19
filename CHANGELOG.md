@@ -15,6 +15,10 @@
 
 ### Changed
 
+- The coding engine now serves **Mellum 2.1 Thinking** (12B MoE, ~2.5B active, Q4_K_M) instead of Qwen3-Coder-30B-A3B: on the 6-task coding suite (hidden tests) it scored 5/6 vs 3/6 at 21.2 vs 17.1 tok/s, and it is 4.5x faster than gpt-oss-20b which tied its score. The `coding` alias is unchanged for consumers.
+
+### Changed
+
 - Coding engine context raised to the model's native **262,144** (`LLAMA_CTX_SIZE`, gateway `MAX_CONTEXT_LENGTH`, providers `context_length`): Qwen3-Coder-30B-A3B native context is 262144; KV is ~24KB/token at q8_0 (4 KV heads), so doubling adds ~3.2GB — moe `mem_limit` raised 44g → 48g for headroom. Halves compaction frequency in long OpenCode sessions (trigger ~111k → ~222k). Automation engine unchanged at 131072.
 
 ### Fixed
