@@ -38,7 +38,7 @@ def test_models() -> None:
     ids = [item["id"] for item in response.json()["data"]]
     assert ids
     assert all(item["object"] == "model" for item in response.json()["data"])
-    assert "qwen3.5-4b" in ids
+    assert "qwen3-8b" in ids
     # Model entries advertise availability from live model state.
     assert all(isinstance(item.get("available"), bool) for item in response.json()["data"])
 
@@ -993,7 +993,7 @@ def test_record_run_preserves_source() -> None:
     item = record_run(
         {
             "run_id": "src-probe-1",
-            "model": "qwen3.5-4b",
+            "model": "qwen3-8b",
             "status": "succeeded",
             "source": "newsroom",
             "prompt_tokens": 3,

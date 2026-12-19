@@ -108,8 +108,8 @@ async def test_llamacpp_refresh_reuses_available_model_catalog() -> None:
 
 def test_validate_chat_resolves_role_aliases(monkeypatch) -> None:
     """Role aliases (providers.yaml) validate against their concrete target."""
-    monkeypatch.setattr(Settings, "model_aliases", property(lambda self: {"coding": "qwen3.5-4b"}))
-    monkeypatch.setattr(Settings, "models", property(lambda self: ("qwen3.5-4b",)))
+    monkeypatch.setattr(Settings, "model_aliases", property(lambda self: {"coding": "qwen3-8b"}))
+    monkeypatch.setattr(Settings, "models", property(lambda self: ("qwen3-8b",)))
     manager = ModelManager()
-    assert manager.validate_chat("coding").id == "qwen3.5-4b"
-    assert manager.validate_chat("qwen3.5-4b").id == "qwen3.5-4b"
+    assert manager.validate_chat("coding").id == "qwen3-8b"
+    assert manager.validate_chat("qwen3-8b").id == "qwen3-8b"

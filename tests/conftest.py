@@ -31,5 +31,5 @@ def stable_test_model_registry(monkeypatch):
     """
     monkeypatch.setattr(
         "inference.config.MODEL_REGISTRY",
-        "qwen3.5-4b,qwen3:1.7b,qwen3:4b,qwen3:8b",
+        "qwen3-8b,qwen3:1.7b,qwen3:4b,qwen3:8b",
     )

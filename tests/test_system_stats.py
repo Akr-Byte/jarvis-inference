@@ -128,7 +128,7 @@ def test_provider_context_slots_effective_limits(monkeypatch):
                 "type": "llamacpp",
                 "base_url": "http://small:8080",
                 "max_concurrency": 2,
-                "models": ["qwen3.5-4b"],
+                "models": ["qwen3-8b"],
             },
             "moe": {
                 "type": "llamacpp",

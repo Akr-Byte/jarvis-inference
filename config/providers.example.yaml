@@ -10,7 +10,7 @@
 
 providers:
   # Required local llama.cpp engine from docker-compose.yml. Its model ID is
-  # the LLAMACPP_ALIAS served by the llama-small-server container (default: qwen3.5-4b).
+  # the LLAMACPP_ALIAS served by the llama-small-server container (default: qwen3-8b).
   local:
     type: llamacpp
     base_url: http://llama-small-server:8080
@@ -67,7 +67,7 @@ providers:
 models:
   local-chat:
     provider: local
-    upstream_model: qwen3.5-4b
+    upstream_model: qwen3-8b
     context_length: 131072
     # Capability enforcement is honored: declare what the upstream supports.
     capabilities: [chat, streaming, structured_output, tools, reasoning, vision]

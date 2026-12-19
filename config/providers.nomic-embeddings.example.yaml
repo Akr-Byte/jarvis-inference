@@ -1,6 +1,6 @@
 # Optional high-throughput embeddings profile.
 #
-# Keep the default qwen3.5-4b small engine for chat and route embeddings to a
+# Keep the default qwen3-8b small engine for chat and route embeddings to a
 # small dedicated nomic-embed-text llama.cpp engine started by
 # docker-compose.nomic-embeddings.yml. The shared-model default stays in place
 # when INFERENCE_PROVIDERS_CONFIG is unset.
@@ -32,9 +32,9 @@ providers:
     circuit_recovery_seconds: 15
 
 models:
-  qwen3.5-4b:
+  qwen3-8b:
     provider: local
-    upstream_model: qwen3.5-4b
+    upstream_model: qwen3-8b
     capabilities: [chat, streaming, structured_output, tools]
 
   nomic-embed-text:

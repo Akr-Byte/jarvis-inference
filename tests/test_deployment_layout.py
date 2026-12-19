@@ -119,7 +119,7 @@ def test_optional_nomic_embedding_profile_is_valid_and_opt_in() -> None:
 
     assert document.providers["local"].required is True
     assert document.providers["embed"].required is False
-    assert document.models["qwen3.5-4b"].supports("chat")
+    assert document.models["qwen3-8b"].supports("chat")
     assert document.models["nomic-embed-text"].capabilities == ("embeddings",)
     assert document.default_embedding_model == "nomic-embed-text"
 
@@ -194,7 +194,7 @@ def test_sd_server_publish_is_reachable_by_containers_and_vm_peers() -> None:
 
 
 def test_two_chat_engine_topology_small_plus_coding() -> None:
-    """Exactly two chat engines: always-on qwen3.5-4b (automation/Newsroom)
+    """Exactly two chat engines: always-on qwen3-8b (automation/Newsroom)
     and profile-gated Qwen3-Coder-30B coding (moe). The former 9B default engine
     and the evaluated Qwen4 coding candidate are not deployed services."""
     compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf-8"))
@@ -206,8 +206,8 @@ def test_two_chat_engine_topology_small_plus_coding() -> None:
     assert small["container_name"] == "jarvis-llama-small-server"
     assert "profiles" not in small or not small.get("profiles")
     assert any(port.startswith("127.0.0.1:8085:8080") for port in small["ports"])
-    assert "LLAMA_ALIAS=qwen3.5-4b" in small["environment"]
-    assert "LLAMA_MODEL=/models/qwen3.5-4b/Qwen3.5-4B-Q4_K_M.gguf" in small["environment"]
+    assert "LLAMA_ALIAS=qwen3-8b" in small["environment"]
+    assert "LLAMA_MODEL=/models/qwen3-8b/Qwen3-8B-Q4_K_M.gguf" in small["environment"]
     assert "LLAMACPP_REASONING=off" in small["environment"]
     assert small["mem_limit"] == "16g"
 
@@ -245,7 +245,7 @@ def test_two_chat_engine_topology_small_plus_coding() -> None:
         (ROOT / "config" / "providers.example.yaml").read_text(encoding="utf-8")
     )
     assert providers["providers"]["local"]["base_url"] == "http://llama-small-server:8080"
-    assert providers["models"]["local-chat"]["upstream_model"] == "qwen3.5-4b"
+    assert providers["models"]["local-chat"]["upstream_model"] == "qwen3-8b"
     # Gateway-owned role vocabulary: consumers reference roles, not engines.
     assert set(providers["aliases"]) >= {"default", "automation", "coding", "embeddings", "image"}
     for target in providers["aliases"].values():
