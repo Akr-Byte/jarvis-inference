@@ -237,7 +237,7 @@ def test_two_chat_engine_topology_small_plus_coding() -> None:
     assert "LLAMACPP_PARALLEL=2" in small["environment"]
     assert "LLAMACPP_CACHE_RAM_MIB=8192" in small["environment"]
     assert "LLAMACPP_REASONING=off" in small["environment"]
-    assert "qwen3-coder-30b-a3b" in str(moe["environment"])
+    assert "mellum-2.1-thinking" in str(moe["environment"])
 
     # config/providers.yaml is gitignored deployment config (host-mounted);
     # the tracked example carries the same topology for fresh checkouts.
