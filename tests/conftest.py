@@ -29,7 +29,9 @@ def stable_test_model_registry(monkeypatch):
     tests exercise their intended behaviour and the production default is still
     covered by the dedicated config tests.
     """
+    from inference.config import settings
+
     monkeypatch.setattr(
         "inference.config.MODEL_REGISTRY",
-        "${DEFAULT_MODEL},qwen3:1.7b,qwen3:4b,qwen3:8b".replace("${DEFAULT_MODEL}", __import__("inference.config", fromlist=["settings"]).settings.default_model),
+        f"{settings.default_model},qwen3:1.7b,qwen3:4b,qwen3:8b",
     )
