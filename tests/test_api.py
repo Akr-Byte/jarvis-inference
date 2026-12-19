@@ -2,8 +2,8 @@ import json
 
 from fastapi.testclient import TestClient
 
-from inference.errors import InferenceError
 from inference.config import settings
+from inference.errors import InferenceError
 from inference.main import app
 from inference.scheduler import StreamLease, scheduler
 
