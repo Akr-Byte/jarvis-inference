@@ -1,0 +1,18 @@
+{
+  "name": "parse_duration",
+  "difficulty": "easy",
+  "prompt": "Implement parse_duration (units h, m, s; concatenated like 1h30m; ValueError on anything invalid).",
+  "files": {
+    "duration.py": "def parse_duration(text):\n    \"\"\"Parse '1h30m', '45s', '2m' into seconds (int).\n\n    Units: h, m, s. Raise ValueError for anything else.\n    \"\"\"\n    raise NotImplementedError\n",
+    "test_duration.py": "import pytest\nfrom duration import parse_duration\n\ndef test_units():\n    assert parse_duration('45s') == 45\n    assert parse_duration('2m') == 120\n    assert parse_duration('1h30m') == 5400\n\ndef test_invalid():\n    with pytest.raises(ValueError):\n        parse_duration('10x')\n"
+  },
+  "editable": [
+    "duration.py"
+  ],
+  "hidden_tests": {
+    "test_hidden_duration.py": "import pytest\nfrom duration import parse_duration\n\ndef test_order_and_zero():\n    assert parse_duration('0s') == 0\n    assert parse_duration('1h1m1s') == 3661\n    assert parse_duration('30m1h') == 5400\n\ndef test_malformed():\n    for bad in ('', 'm', '1m30', '1hh', ' 1m x'):\n        with pytest.raises(ValueError):\n            parse_duration(bad)\n"
+  },
+  "solution": {
+    "duration.py": "import re\n\n_PART = re.compile(r'(\\d+)([hms])')\n\n\ndef parse_duration(text):\n    text = (text or '').strip()\n    if not text:\n        raise ValueError('empty duration')\n    total = 0\n    pos = 0\n    for m in _PART.finditer(text):\n        if m.start() != pos:\n            raise ValueError(f'invalid duration: {text!r}')\n        total += int(m.group(1)) * {'h': 3600, 'm': 60, 's': 1}[m.group(2)]\n        pos = m.end()\n    if pos != len(text):\n        raise ValueError(f'invalid duration: {text!r}')\n    return total\n"
+  }
+}

@@ -1,0 +1,19 @@
+{
+  "name": "overdraft_guard",
+  "difficulty": "medium",
+  "prompt": "withdraw must refuse overdrafts (ValueError) and leave the balance untouched; it returns the new balance.",
+  "files": {
+    "models.py": "class Account:\n    def __init__(self, balance):\n        self.balance = balance\n",
+    "service.py": "from models import Account\n\n\ndef withdraw(account, amount):\n    account.balance -= amount\n    return account.balance\n",
+    "test_service.py": "import pytest\nfrom models import Account\nfrom service import withdraw\n\ndef test_withdraw():\n    a = Account(100)\n    assert withdraw(a, 30) == 70\n\ndef test_overdraft():\n    a = Account(10)\n    with pytest.raises(ValueError):\n        withdraw(a, 50)\n    assert a.balance == 10\n"
+  },
+  "editable": [
+    "service.py"
+  ],
+  "hidden_tests": {
+    "test_hidden_service.py": "import pytest\nfrom models import Account\nfrom service import withdraw\n\ndef test_non_positive_amount():\n    a = Account(10)\n    for bad in (0, -5):\n        with pytest.raises(ValueError):\n            withdraw(a, bad)\n    assert a.balance == 10\n\ndef test_exact_balance():\n    a = Account(10)\n    assert withdraw(a, 10) == 0\n"
+  },
+  "solution": {
+    "service.py": "from models import Account\n\n\ndef withdraw(account, amount):\n    if amount <= 0:\n        raise ValueError('amount must be positive')\n    if amount > account.balance:\n        raise ValueError('insufficient funds')\n    account.balance -= amount\n    return account.balance\n"
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "name": "refactor_rename",
+  "difficulty": "medium",
+  "prompt": "Rename repo.get_user to fetch_user and update every call site (keep behaviour).",
+  "files": {
+    "repo.py": "def get_user(user_id):\n    return {'id': user_id}\n",
+    "app.py": "from repo import get_user\n\n\ndef show(user_id):\n    return get_user(user_id)\n",
+    "test_app.py": "import repo\nimport app\n\ndef test_renamed():\n    assert hasattr(repo, 'fetch_user')\n    assert not hasattr(repo, 'get_user')\n    assert app.show(7) == {'id': 7}\n"
+  },
+  "editable": [
+    "repo.py",
+    "app.py"
+  ],
+  "hidden_tests": {
+    "test_hidden_app.py": "import inspect\nimport app\n\ndef test_no_old_name_anywhere():\n    assert 'get_user' not in inspect.getsource(app)\n"
+  },
+  "solution": {
+    "repo.py": "def fetch_user(user_id):\n    return {'id': user_id}\n",
+    "app.py": "from repo import fetch_user\n\n\ndef show(user_id):\n    return fetch_user(user_id)\n"
+  }
+}
