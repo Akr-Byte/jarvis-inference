@@ -1,7 +1,7 @@
 {
   "name": "token_bucket",
   "difficulty": "hard",
-  "prompt": "Implement TokenBucket with an injectable clock (default time.monotonic), capacity-limited refill and allow(tokens=1) -> bool.",
+  "prompt": "TokenBucket(capacity, refill_per_second, clock=time.monotonic) raises ValueError when capacity <= 0 or refill_per_second < 0. Tokens refill with elapsed time capped at capacity. allow(tokens=1) returns bool and raises ValueError when tokens <= 0 or tokens > capacity.",
   "files": {
     "bucket.py": "import time\n\n\nclass TokenBucket:\n    def __init__(self, capacity, refill_per_second, clock=time.monotonic):\n        raise NotImplementedError\n\n    def allow(self, tokens=1):\n        raise NotImplementedError\n",
     "test_bucket.py": "from bucket import TokenBucket\n\n\ndef test_burst_then_reject():\n    now = [0.0]\n    b = TokenBucket(2, 1.0, clock=lambda: now[0])\n    assert b.allow() and b.allow()\n    assert not b.allow()\n\n\ndef test_refill():\n    now = [0.0]\n    b = TokenBucket(2, 1.0, clock=lambda: now[0])\n    assert b.allow() and b.allow()\n    now[0] = 0.5\n    assert not b.allow()\n    now[0] = 1.0\n    assert b.allow()\n"

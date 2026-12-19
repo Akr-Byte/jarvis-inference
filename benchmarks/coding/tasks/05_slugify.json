@@ -1,7 +1,7 @@
 {
   "name": "slugify",
   "difficulty": "medium",
-  "prompt": "Implement slugify: lowercase ASCII alphanumerics, every other run becomes a single '-', no leading/trailing '-'.",
+  "prompt": "slugify lowercases ASCII alphanumerics, treats every other character (including non-ASCII) as a separator, collapses separator runs into one '-', and strips leading/trailing '-'. Digits are kept. Empty or separator-only input returns ''.",
   "files": {
     "slug.py": "def slugify(text):\n    raise NotImplementedError\n",
     "test_slug.py": "from slug import slugify\n\ndef test_basic():\n    assert slugify('Hello, World!') == 'hello-world'\n    assert slugify('  multiple   spaces ') == 'multiple-spaces'\n"

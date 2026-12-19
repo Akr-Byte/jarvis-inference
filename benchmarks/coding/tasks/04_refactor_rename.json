@@ -1,7 +1,7 @@
 {
   "name": "refactor_rename",
   "difficulty": "medium",
-  "prompt": "Rename repo.get_user to fetch_user and update every call site (keep behaviour).",
+  "prompt": "Rename repo.get_user to fetch_user and update every call site (keep behaviour). No reference to the old name may remain.",
   "files": {
     "repo.py": "def get_user(user_id):\n    return {'id': user_id}\n",
     "app.py": "from repo import get_user\n\n\ndef show(user_id):\n    return get_user(user_id)\n",

@@ -1,7 +1,7 @@
 {
   "name": "overdraft_guard",
   "difficulty": "medium",
-  "prompt": "withdraw must refuse overdrafts (ValueError) and leave the balance untouched; it returns the new balance.",
+  "prompt": "withdraw refuses an amount <= 0 or greater than the balance with ValueError and leaves the balance untouched; withdrawing exactly the balance is allowed. It returns the new balance.",
   "files": {
     "models.py": "class Account:\n    def __init__(self, balance):\n        self.balance = balance\n",
     "service.py": "from models import Account\n\n\ndef withdraw(account, amount):\n    account.balance -= amount\n    return account.balance\n",

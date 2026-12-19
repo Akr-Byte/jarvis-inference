@@ -1,7 +1,7 @@
 {
   "name": "fix_pager",
   "difficulty": "easy",
-  "prompt": "page_slice is supposed to be 1-based and must reject page/size < 1. Fix it.",
+  "prompt": "page_slice is 1-based. page or size < 1 raises ValueError. A page beyond the end returns [] and an empty list stays empty.",
   "files": {
     "pager.py": "def page_slice(items, page, size):\n    # page is 1-based; returns that page's slice\n    start = page * size\n    return items[start:start + size]\n",
     "test_pager.py": "from pager import page_slice\n\ndef test_first_page():\n    assert page_slice([1, 2, 3, 4, 5], 1, 2) == [1, 2]\n\ndef test_second_page():\n    assert page_slice([1, 2, 3, 4, 5], 2, 2) == [3, 4]\n\ndef test_last_partial():\n    assert page_slice([1, 2, 3, 4, 5], 3, 2) == [5]\n"

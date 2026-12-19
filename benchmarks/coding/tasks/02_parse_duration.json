@@ -1,7 +1,7 @@
 {
   "name": "parse_duration",
   "difficulty": "easy",
-  "prompt": "Implement parse_duration (units h, m, s; concatenated like 1h30m; ValueError on anything invalid).",
+  "prompt": "parse_duration accepts concatenated <int><unit> parts (units h, m, s, any order, repeats allowed) and returns int seconds. '0s' is valid. Empty text or anything malformed raises ValueError.",
   "files": {
     "duration.py": "def parse_duration(text):\n    \"\"\"Parse '1h30m', '45s', '2m' into seconds (int).\n\n    Units: h, m, s. Raise ValueError for anything else.\n    \"\"\"\n    raise NotImplementedError\n",
     "test_duration.py": "import pytest\nfrom duration import parse_duration\n\ndef test_units():\n    assert parse_duration('45s') == 45\n    assert parse_duration('2m') == 120\n    assert parse_duration('1h30m') == 5400\n\ndef test_invalid():\n    with pytest.raises(ValueError):\n        parse_duration('10x')\n"
