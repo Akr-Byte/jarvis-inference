@@ -2,6 +2,7 @@ import json
 
 from fastapi.testclient import TestClient
 
+from inference.config import settings
 from inference.errors import InferenceError
 from inference.main import app
 from inference.scheduler import StreamLease, scheduler
@@ -38,7 +39,7 @@ def test_models() -> None:
     ids = [item["id"] for item in response.json()["data"]]
     assert ids
     assert all(item["object"] == "model" for item in response.json()["data"])
-    assert "qwen3.5-4b" in ids
+    assert settings.default_model in ids
     # Model entries advertise availability from live model state.
     assert all(isinstance(item.get("available"), bool) for item in response.json()["data"])
 
@@ -993,7 +994,7 @@ def test_record_run_preserves_source() -> None:
     item = record_run(
         {
             "run_id": "src-probe-1",
-            "model": "qwen3.5-4b",
+            "model": "unit-model",
             "status": "succeeded",
             "source": "newsroom",
             "prompt_tokens": 3,

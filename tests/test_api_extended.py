@@ -1,5 +1,6 @@
 from fastapi.testclient import TestClient
 
+from inference.config import settings
 from inference.main import app
 
 
@@ -135,7 +136,7 @@ def test_models_endpoint_contains_concrete_ids() -> None:
     assert response.status_code == 200
     ids = [item["id"] for item in response.json()["data"]]
     assert ids
-    assert "qwen3.5-4b" in ids
+    assert settings.default_model in ids
 
 
 def test_ready_is_cached_briefly(monkeypatch) -> None:

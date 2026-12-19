@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Changed
+
+- The always-on small engine now serves **Qwen3-8B** (Q4_K_M) instead of Qwen3.5-4B: it scored best in the newsroom review/planning benchmark (1.0/1.0 accuracy vs 0.667/0.75, 11.6 s vs 26.8 s average review latency) and keeps the same role aliases (`default`/`automation`). Context is its native 32768 tokens (was 131072 on the 4B); the coding MoE engine is unchanged.
+
 ### Fixed
 
 - Base `docker-compose.yml` now mounts the provider config and sets `INFERENCE_PROVIDERS_CONFIG`, so a plain `docker compose up -d` deploys the multi-provider topology instead of silently starting the gateway in single-provider mode (previously only the overlay files did this). The deployment layout guard now recognizes `_optional_path` env reads.
