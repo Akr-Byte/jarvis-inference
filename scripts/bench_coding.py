@@ -161,6 +161,168 @@ def self_test() -> int:
     return 1 if failures else 0
 
 
+AGENT_SYSTEM = (
+    "You are a coding agent in a small repository. Act with tools - never restate "
+    "the task or narrate a plan. Emit exactly ONE tool call per turn, in this format:\n"
+    'TOOL: read_file {"path": "pager.py"}\n'
+    'TOOL: write_file {"path": "pager.py", "content": "<full file>"}\n'
+    "TOOL: run_tests {}\n"
+    "TOOL: list_files {}\n"
+    "You will receive an OBSERVATION after each call. When the tests pass, answer "
+    "FINAL: done. Change only the editable files."
+)
+TOOL_RE = re.compile(r"TOOL:\s*(\w+)\s*(\{.*?\})\s*$", re.M | re.S)
+FINAL_RE = re.compile(r"FINAL\s*:", re.I)
+
+
+def _tool_call(text: str) -> tuple[str, dict] | None:
+    match = TOOL_RE.search(text or "")
+    if not match:
+        return None
+    try:
+        args = json.loads(match.group(2))
+    except ValueError:
+        return None
+    return match.group(1), args if isinstance(args, dict) else {}
+
+
+def agentic_run(
+    base_url: str,
+    model: str,
+    task: dict,
+    api_key: str,
+    timeout: float,
+    max_steps: int = 8,
+) -> dict:
+    """Multi-step tool loop: read/write/test until the model finishes or the
+    step budget is spent. Scores final test pass, steps and latency."""
+    repo = dict(task["files"])
+    messages = [
+        {"role": "system", "content": AGENT_SYSTEM},
+        {
+            "role": "user",
+            "content": build_prompt(task) + "\n\nStart by reading a file or running the tests.",
+        },
+    ]
+    started = time.time()
+    steps = 0
+    tool_calls = 0
+    final_pass = False
+    while steps < max_steps:
+        steps += 1
+        reply, _seconds, _tokens = agent_chat(base_url, model, messages, api_key, timeout)
+        messages.append({"role": "assistant", "content": reply[:4000]})
+        call = _tool_call(reply)
+        if call is None:
+            if FINAL_RE.search(reply or ""):
+                break
+            messages.append(
+                {
+                    "role": "user",
+                    "content": "OBSERVATION: no tool call found. Use TOOL: <name> {json} or FINAL: done.",
+                }
+            )
+            continue
+        tool_calls += 1
+        name, args = call
+        if name == "read_file":
+            path = str(args.get("path", ""))
+            observation = f"{path}:\n{repo[path]}" if path in repo else f"error: no file {path!r}"
+        elif name == "write_file":
+            path = str(args.get("path", ""))
+            if path not in task["editable"]:
+                observation = f"error: {path!r} is not editable ({task['editable']})"
+            else:
+                repo[path] = str(args.get("content", ""))
+                observation = f"wrote {path} ({len(repo[path])} chars)"
+        elif name == "list_files":
+            observation = "files: " + ", ".join(sorted(repo))
+        elif name == "run_tests":
+            ok, detail = run_tests(task, repo)
+            observation = "TESTS PASSED" if ok else "TESTS FAILED\n" + detail
+            if ok:
+                final_pass = True
+        else:
+            observation = f"error: unknown tool {name!r}"
+        messages.append({"role": "user", "content": f"OBSERVATION: {observation[:3000]}"})
+    if not final_pass:
+        final_pass, _detail = run_tests(task, repo)
+    return {
+        "task": task["name"],
+        "difficulty": task["difficulty"],
+        "ok": final_pass,
+        "steps": steps,
+        "tool_calls": tool_calls,
+        "seconds": round(time.time() - started, 1),
+    }
+
+
+def agent_chat(
+    base_url: str, model: str, messages: list[dict], api_key: str, timeout: float
+) -> tuple[str, float, int]:
+    body = json.dumps(
+        {"model": model, "messages": messages, "temperature": 0, "max_tokens": 1200}
+    ).encode()
+    headers = {"Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    req = urllib.request.Request(
+        f"{base_url.rstrip('/')}/chat/completions", data=body, headers=headers
+    )
+    started = time.time()
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        data = json.load(resp)
+    elapsed = time.time() - started
+    text = ((data.get("choices") or [{}])[0].get("message") or {}).get("content", "") or ""
+    tokens = int((data.get("usage") or {}).get("completion_tokens") or 0)
+    return text, elapsed, tokens
+
+
+def bench_agentic(
+    name: str,
+    base_url: str,
+    api_key: str,
+    tasks: list[dict],
+    timeout: float,
+    max_steps: int,
+    out: Path,
+    report: dict,
+) -> None:
+    cases = []
+    for task in tasks:
+        try:
+            case = agentic_run(base_url, name, task, api_key, timeout, max_steps)
+        except Exception as exc:  # noqa: BLE001 - record and continue
+            case = {
+                "task": task["name"],
+                "difficulty": task["difficulty"],
+                "ok": False,
+                "error": type(exc).__name__,
+            }
+        cases.append(case)
+        print(
+            f"    {case['task']}: {'pass' if case['ok'] else 'fail'} "
+            f"steps={case.get('steps')} ({case.get('seconds')}s)",
+            flush=True,
+        )
+    passed = sum(1 for c in cases if c.get("ok"))
+    seconds = [c["seconds"] for c in cases if "seconds" in c]
+    report[name] = {
+        "cases": cases,
+        "passed": passed,
+        "total": len(cases),
+        "steps_avg": round(sum(c.get("steps", 0) for c in cases) / len(cases), 1),
+        "latency_avg_s": round(sum(seconds) / len(seconds), 1) if seconds else None,
+    }
+    out.write_text(json.dumps(report, indent=2))
+    r = report[name]
+    print(
+        f"  {name}: {r['passed']}/{r['total']} agentic passed, "
+        f"avg steps {r['steps_avg']}, avg {r['latency_avg_s']}s",
+        flush=True,
+    )
+
+
 def bench_model(
     name: str,
     base_url: str,
@@ -234,6 +396,8 @@ def main() -> int:
     parser.add_argument("--tasks", default="all", help="all | easy | medium | hard | <task name>")
     parser.add_argument("--timeout", type=float, default=1200)
     parser.add_argument("--self-test", action="store_true")
+    parser.add_argument("--agentic", action="store_true", help="multi-step tool loop")
+    parser.add_argument("--max-steps", type=int, default=8)
     parser.add_argument("--out", default="/tmp/coding_benchmark.json")
     args = parser.parse_args()
 
@@ -249,7 +413,10 @@ def main() -> int:
     for spec in args.model:
         name, url = spec.split("=", 1)
         print(f"== {name} ({url})", flush=True)
-        bench_model(name, url, args.api_key, tasks, args.timeout, out, report)
+        if args.agentic:
+            bench_agentic(name, url, args.api_key, tasks, args.timeout, args.max_steps, out, report)
+        else:
+            bench_model(name, url, args.api_key, tasks, args.timeout, out, report)
     return 0
 
 
