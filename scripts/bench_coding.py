@@ -62,7 +62,9 @@ def build_prompt(task: dict) -> str:
     return "\n\n".join(parts)
 
 
-def chat(base_url: str, model: str, prompt: str, api_key: str, timeout: float) -> tuple[str, float, int]:
+def chat(
+    base_url: str, model: str, prompt: str, api_key: str, timeout: float
+) -> tuple[str, float, int]:
     body = json.dumps(
         {
             "model": model,
@@ -111,7 +113,10 @@ def run_tests(task: dict, files: dict, timeout: int = 180) -> tuple[bool, str]:
                 return False, f"path escapes the repo: {path}"
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(content)
-        for path, content in {**(task.get("tests") or {}), **(task.get("hidden_tests") or {})}.items():
+        for path, content in {
+            **(task.get("tests") or {}),
+            **(task.get("hidden_tests") or {}),
+        }.items():
             target = root / path
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(content)
@@ -156,7 +161,15 @@ def self_test() -> int:
     return 1 if failures else 0
 
 
-def bench_model(name: str, base_url: str, api_key: str, tasks: list[dict], timeout: float, out: Path, report: dict) -> None:
+def bench_model(
+    name: str,
+    base_url: str,
+    api_key: str,
+    tasks: list[dict],
+    timeout: float,
+    out: Path,
+    report: dict,
+) -> None:
     cases = []
     for task in tasks:
         try:
@@ -164,7 +177,14 @@ def bench_model(name: str, base_url: str, api_key: str, tasks: list[dict], timeo
             merged, accepted = apply_model_output(task, text)
             ok, detail = run_tests(task, merged)
         except Exception as exc:  # noqa: BLE001 - record and continue
-            cases.append({"task": task["name"], "difficulty": task["difficulty"], "ok": False, "error": type(exc).__name__})
+            cases.append(
+                {
+                    "task": task["name"],
+                    "difficulty": task["difficulty"],
+                    "ok": False,
+                    "error": type(exc).__name__,
+                }
+            )
             continue
         cases.append(
             {
@@ -178,7 +198,10 @@ def bench_model(name: str, base_url: str, api_key: str, tasks: list[dict], timeo
                 "detail": "" if ok else detail,
             }
         )
-        print(f"    {task['name']}: {'pass' if ok else 'fail'} ({cases[-1].get('seconds')}s)", flush=True)
+        print(
+            f"    {task['name']}: {'pass' if ok else 'fail'} ({cases[-1].get('seconds')}s)",
+            flush=True,
+        )
     passed = sum(1 for c in cases if c.get("ok"))
     times = [c["seconds"] for c in cases if "seconds" in c]
     tps = [c["tokens_per_s"] for c in cases if c.get("tokens_per_s")]
