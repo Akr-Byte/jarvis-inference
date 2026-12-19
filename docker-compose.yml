@@ -76,8 +76,8 @@ services:
       - no-new-privileges:true
     environment:
       - LLAMA_MODEL_PATH=/models
-      - LLAMA_MODEL=/models/qwen3-coder-30b-a3b-instruct/Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf
-      - LLAMA_ALIAS=qwen3-coder-30b-a3b
+      - LLAMA_MODEL=/models/mellum-2.1-thinking/Mellum2.1-12B-A2.5B-Thinking-Q4_K_M.gguf
+      - LLAMA_ALIAS=mellum-2.1-thinking
       # Per-slot context: entrypoint passes --ctx-size = CTX_SIZE x PARALLEL,
       # so 65536 x 4 keeps total KV at the previous single-slot budget
       # (262144 tokens) while giving coding subagents 4 parallel slots.
