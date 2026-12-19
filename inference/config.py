@@ -100,7 +100,7 @@ def _split_csv(value: str) -> tuple[str, ...]:
     return tuple(item.strip() for item in value.split(",") if item.strip())
 
 
-DEFAULT_MODEL = "qwen3-8b"
+DEFAULT_MODEL = "gemma3-4b"
 EMBEDDING_MODEL = "nomic-embed-text"
 INFERENCE_HOST = "0.0.0.0"
 INFERENCE_PORT = 8080
@@ -136,10 +136,10 @@ OLLAMA_URL = "http://ollama:11434"
 LLAMACPP_URL = os.getenv("LLAMACPP_URL", "")
 LLAMACPP_MANAGED = False
 LLAMACPP_SERVER = "/usr/local/bin/llama-server"
-LLAMACPP_MODEL = "~/models/qwen3-8b/Qwen3-8B-Q4_K_M.gguf"
+LLAMACPP_MODEL = "~/models/gemma3-4b/gemma-3-4b-it-Q4_K_M.gguf"
 LLAMACPP_MODEL_MAP_RAW = ""
 MODEL_DIRECTORY = Path("~/models").expanduser()
-LLAMACPP_ALIAS = "qwen3-8b"
+LLAMACPP_ALIAS = "gemma3-4b"
 LLAMACPP_HOST = "127.0.0.1"
 LLAMACPP_PORT = 8081
 LLAMACPP_THREADS = 12
@@ -427,7 +427,7 @@ class Settings:
         fallback = ",".join(self.llamacpp_model_map) or self.llamacpp_alias
         if not fallback and self.llamacpp_model:
             fallback = _model_id_from_path(self.llamacpp_model)
-        fallback = fallback or "qwen3-8b"
+        fallback = fallback or "gemma3-4b"
         return _split_csv(MODEL_REGISTRY or fallback)
 
     @property

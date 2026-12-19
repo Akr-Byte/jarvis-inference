@@ -1,7 +1,7 @@
 name: jarvis-inference
 services:
   # Always-on small-model engine for automation workloads (Newsroom
-  # rewrites, image-prompt planning, bulk generation). Qwen3-8B Q4_K_M
+  # rewrites, image-prompt planning, bulk generation). Gemma-3-4B Q4_K_M
   # (~2.7GB weights): roughly 2x the dense 9B's per-token speed on this CPU
   # host, and queue-isolated from the 9B engine. Reasoning OFF (entrypoint
   # default, stated explicitly): thinking tokens must not consume the
@@ -25,9 +25,9 @@ services:
       - no-new-privileges:true
     environment:
       - LLAMA_MODEL_PATH=/models
-      - LLAMA_MODEL=/models/qwen3-8b/Qwen3-8B-Q4_K_M.gguf
-      - LLAMA_ALIAS=qwen3-8b
-      - LLAMA_CTX_SIZE=32768
+      - LLAMA_MODEL=/models/gemma3-4b/gemma-3-4b-it-Q4_K_M.gguf
+      - LLAMA_ALIAS=gemma3-4b
+      - LLAMA_CTX_SIZE=131072
       - LLAMACPP_PARALLEL=2
       - LLAMACPP_THREADS=8
       - LLAMACPP_BATCH_THREADS=8
