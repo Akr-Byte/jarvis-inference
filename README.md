@@ -117,9 +117,9 @@ cd jarvis-inference
 cp .env.example .env
 chmod 600 .env
 # llama engines mount MODEL_DIRECTORY read-only at /models (default ~/models in the
-# shipped .env). The shipped profile pins Qwen3.5-4B Q4_K_M at 131072 tokens on llama-small-server.
-mkdir -p ~/models/qwen3.5-4b
-cp /path/to/Qwen3.5-4B-Q4_K_M.gguf ~/models/qwen3.5-4b/
+# shipped .env). The shipped profile pins Gemma-3-4B-it Q4_K_M at 131072 tokens (its 128K window) on llama-small-server.
+mkdir -p ~/models/gemma3-4b
+cp /path/to/Gemma-3-4B-Q4_K_M.gguf ~/models/gemma3-4b/
 # Set INFERENCE_BIND_ADDRESS=0.0.0.0 and a long INFERENCE_API_KEY for remote access.
 bash scripts/install.sh
 ```
@@ -172,7 +172,7 @@ bash scripts/install.sh
 Runtime settings live in `inference/config.py`. Only the settings explicitly parsed from the
 environment there are configurable via env; everything else is a code-controlled default (marked
 † in the table: change it in `inference/config.py`, not the environment). The default
-`docker-compose.yml` runs llama-small-server (qwen3.5-4b, automation/default) in its own container
+`docker-compose.yml` runs llama-small-server (gemma3-4b, automation/default) in its own container
 and points the gateway at it with `LLAMACPP_URL=http://llama-small-server:8080`; the larger coding
 model (Nemotron-30B-A3B) runs on the profile-gated llama-moe-server. Model files are discovered
 under the code-controlled `MODEL_DIRECTORY`; Compose bind-mounts the host `./models` directory
@@ -204,8 +204,8 @@ read-only at `/models`. Highlights:
 | `OLLAMA_URL` † | `http://ollama:11434` | Backend base URL. |
 | `LLAMACPP_URL` | *(empty)* | Optional llama.cpp backend URL. |
 | `LLAMACPP_MANAGED` † | `false` | Launch and supervise a local llama-server child. |
-| `LLAMACPP_MODEL` † / `LLAMACPP_ALIAS` † | `~/models/qwen3.5-4b/Qwen3.5-4B-Q4_K_M.gguf` / `qwen3.5-4b` | Native managed mode GGUF file or first split shard, and public model ID. |
-| `LLAMA_MODEL` † | `/models/qwen3.5-4b/Qwen3.5-4B-Q4_K_M.gguf` | Containerized engine's GGUF path **inside** the container (`/models/...`). Empty auto-selects the first GGUF; pin it to skip incompatible or split models. |
+| `LLAMACPP_MODEL` † / `LLAMACPP_ALIAS` † | `~/models/gemma3-4b/gemma-3-4b-it-Q4_K_M.gguf` / `gemma3-4b` | Native managed mode GGUF file or first split shard, and public model ID. |
+| `LLAMA_MODEL` † | `/models/gemma3-4b/gemma-3-4b-it-Q4_K_M.gguf` | Containerized engine's GGUF path **inside** the container (`/models/...`). Empty auto-selects the first GGUF; pin it to skip incompatible or split models. |
 | `LLAMACPP_MODEL_MAP` | *(empty)* | Optional `id=/path/model.gguf;id2=/path/other.gguf` profiles for managed model switching. |
 | `MODEL_DIRECTORY` † | `~/models` | Host directory mounted at `/models` in the engine container; also the recursive scan root for native managed mode. `~` is expanded to the OS home. |
 | `LLAMACPP_THREADS` † / `LLAMACPP_BATCH_THREADS` † | physical cores | Generation and prompt-processing CPU threads; defaults avoid SMT oversubscription. |
@@ -219,7 +219,7 @@ read-only at `/models`. Highlights:
 | `LLAMACPP_METRICS` † | `true` | Expose llama-server's Prometheus endpoint (slot/cache/token telemetry). |
 | `LLAMACPP_MLOCK` † | `false` | Lock model weights in RAM on CPU workstations; avoid on memory-constrained hosts. |
 | `LLAMACPP_REASONING_FORMAT` † | *(empty)* | `auto`, `none` or `deepseek`; separates reasoning from content in streamed deltas. |
-| `LLAMACPP_ROPE_SCALING` / `LLAMACPP_ROPE_SCALE` | *(empty)* / `0` | Optional native managed-mode RoPE extension (`linear` or `yarn` with a factor). The default Qwen3.5-4B profile needs none (native 128K window). |
+| `LLAMACPP_ROPE_SCALING` / `LLAMACPP_ROPE_SCALE` | *(empty)* / `0` | Optional native managed-mode RoPE extension (`linear` or `yarn` with a factor). The default Gemma-3-4B profile needs none (native 128K window). |
 | `LLAMACPP_POOLING` / `EMBEDDING_MODEL` † | `mean` via `LLAMA_EXTRA_ARGS` / `nomic-embed-text` (providers mode) | Embedding pooling mode and public embedding model ID. In providers mode embeddings use the dedicated nomic engine; legacy single-engine mode serves them from the small engine. |
 | `LLAMACPP_CACHE_PROMPT` † / `LLAMACPP_CACHE_RAM_MIB` † | `true` / `0` | Prompt-cache switch and optional RAM bound. |
 | `LLAMACPP_CACHE_REUSE` † | `0` | Minimum chunk size (tokens) for prefix reuse between related prompts. |
@@ -313,8 +313,8 @@ sudo install -m 0755 /tmp/llama.cpp/build/bin/llama-server /usr/local/bin/llama-
 
 The official [llama.cpp build guide](https://github.com/ggml-org/llama.cpp/blob/master/docs/build.md)
 documents CPU/BLAS options. Copy
-`.env.workstation.example` to `.env`; it already pins the Qwen3.5-4B Q4_K_M GGUF, its
-`qwen3.5-4b` alias and the native 128K context. Tune memory/threads to fit the workstation.
+`.env.workstation.example` to `.env`; it already pins the Gemma-3-4B Q4_K_M GGUF, its
+`gemma3-4b` alias and the native 128K context. Tune memory/threads to fit the workstation.
 For split GGUFs, point the model
 path at the first shard (the `...00001-of-....gguf` file); llama.cpp resolves the sibling shards.
 
@@ -358,7 +358,7 @@ from the served alias (runtime default model), and `INFERENCE_API_KEY` as the AP
 curl http://127.0.0.1:8080/v1/chat/completions \
   -H "Authorization: Bearer $INFERENCE_API_KEY" \
   -H 'Content-Type: application/json' \
-  -d '{"model":"qwen3.5-4b","messages":[{"role":"user","content":"Reply with OK"}],"max_tokens":32}'
+  -d '{"model":"gemma3-4b","messages":[{"role":"user","content":"Reply with OK"}],"max_tokens":32}'
 ```
 
 Managed llama.cpp estimates memory from GGUF file size, architecture-specific KV and recurrent
@@ -463,7 +463,7 @@ Constrained 2-vCPU / 10-GiB hosts (such as a small homelab VM) should retain the
 CPU limits onto a 2-vCPU VM without benchmarking and host-headroom checks.
 
 The default `MAX_LOADED_MODELS=1` is intentionally conservative. The default profile loads only
-`qwen3.5-4b` on the small engine (embeddings via the dedicated nomic engine in providers mode;
+`gemma3-4b` on the small engine (embeddings via the dedicated nomic engine in providers mode;
 `--embedding --pooling mean` retained on the small engine for legacy single-backend mode). Benchmark any second
 model on the actual VM before raising this limit, because weights and 256K KV memory compete for
 the engine budget. For higher embedding volume, use the opt-in dedicated-engine profile below.
@@ -485,10 +485,32 @@ Both profiles preserve:
 
 Configured models:
 
-- `qwen3.5-4b` — default automation model (Qwen3.5-4B Q4_K_M, native 128K context, reasoning off; llama-small-server)
+- `gemma3-4b` — default automation model (Gemma-3-4B Q4_K_M, native 128K context, reasoning off; llama-small-server)
 - `nemotron-30b-a3b` — on-demand coding model (MoE, compose profile `moe`; llama-moe-server)
 - `qwen3:1.7b`, `qwen3:4b`, `qwen3:8b` — optional legacy Ollama profiles, not loaded by default
 - embeddings — `nomic-embed-text` dedicated engine with `mean` pooling
+
+### Swapping the small-engine model
+
+The model id lives in exactly two deployment files (tests read it from
+`settings`, docs mention it descriptively):
+
+1. `docker-compose.yml` → `llama-small-server`: `LLAMA_MODEL=/models/<dir>/<file>.gguf`,
+   `LLAMA_ALIAS=<id>`, `LLAMA_CTX_SIZE=<native context>`.
+2. `config/providers.yaml` (deployment-local, gitignored; copy the example):
+   the `models.<id>` route (`provider: local`, `upstream_model: <id>`,
+   `context_length`) and the `default`/`automation` aliases.
+
+Then recreate the engine and **explicitly restart the gateway** (Compose does
+not recreate a container when only a mounted file changes):
+
+```sh
+docker compose up -d --no-deps llama-small-server
+docker restart jarvis-inference
+curl -s -H "Authorization: Bearer $INFERENCE_API_KEY" http://127.0.0.1:8080/ready
+```
+
+`models/manifest.yaml` records the reviewed GGUF digest and its context.
 
 ### Optional dedicated embedding engine
 
@@ -503,7 +525,7 @@ docker compose -f docker-compose.yml -f docker-compose.nomic-embeddings.yml up -
 ```
 
 This starts `jarvis-embed-server` on loopback port 8082 (2K context, `mean` pooling) and switches
-the gateway to provider routing: chat still goes to `qwen3.5-4b`, embeddings go to
+the gateway to provider routing: chat still goes to `gemma3-4b`, embeddings go to
 `nomic-embed-text`. The embedding provider is optional, so a temporary outage degrades `/ready`
 without taking chat down. Unset `INFERENCE_PROVIDERS_CONFIG` to return to the shared-model default.
 
@@ -883,7 +905,7 @@ This rebuilds the gateway while preserving the Ollama model volume.
 
 ## Model integrity
 
-`models/manifest.yaml` is the deployment model record. The default `qwen3.5-4b` entry pins
+`models/manifest.yaml` is the deployment model record. The default `gemma3-4b` entry pins
 the reviewed Q4_K_M GGUF SHA-256 and its 131072-token context. Model digest changes should be reviewed
 deliberately rather than silently accepted.
 
