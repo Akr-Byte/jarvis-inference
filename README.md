@@ -490,6 +490,28 @@ Configured models:
 - `qwen3:1.7b`, `qwen3:4b`, `qwen3:8b` — optional legacy Ollama profiles, not loaded by default
 - embeddings — `nomic-embed-text` dedicated engine with `mean` pooling
 
+### Swapping the small-engine model
+
+The model id lives in exactly two deployment files (tests read it from
+`settings`, docs mention it descriptively):
+
+1. `docker-compose.yml` → `llama-small-server`: `LLAMA_MODEL=/models/<dir>/<file>.gguf`,
+   `LLAMA_ALIAS=<id>`, `LLAMA_CTX_SIZE=<native context>`.
+2. `config/providers.yaml` (deployment-local, gitignored; copy the example):
+   the `models.<id>` route (`provider: local`, `upstream_model: <id>`,
+   `context_length`) and the `default`/`automation` aliases.
+
+Then recreate the engine and **explicitly restart the gateway** (Compose does
+not recreate a container when only a mounted file changes):
+
+```sh
+docker compose up -d --no-deps llama-small-server
+docker restart jarvis-inference
+curl -s -H "Authorization: Bearer $INFERENCE_API_KEY" http://127.0.0.1:8080/ready
+```
+
+`models/manifest.yaml` records the reviewed GGUF digest and its context.
+
 ### Optional dedicated embedding engine
 
 The shared GGUF is intentionally kept for low-volume embeddings. If retrieval volume grows, add a
