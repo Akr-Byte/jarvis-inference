@@ -43,15 +43,18 @@ def _available_model_ids() -> set[str]:
 def _route_available(route) -> bool:
     """Whether the route can currently serve requests.
 
-    Image-generation routes are passthrough services (sd-server): their
-    backend catalog is a placeholder, so provider health decides. Other
-    routes check the upstream model (or a fallback) against the last
-    model-state refresh.
+    Passthrough service routes (sd-server, tts-server, whisper-server) have a
+    placeholder backend catalog, so provider health decides. Other routes check
+    the upstream model (or a fallback) against the last model-state refresh.
     """
     registry = scheduler.registry
     if registry is None:
         return True
-    if route.supports("image_generation"):
+    service_only = route.supports("image_generation") or (
+        (route.supports("audio_speech") or route.supports("audio_transcription"))
+        and not (route.supports("chat") or route.supports("embeddings"))
+    )
+    if service_only:
         runtime = registry.provider(route.provider)
         return runtime is None or runtime.last_health is not False
     available = _available_model_ids()

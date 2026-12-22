@@ -42,6 +42,8 @@ CAPABILITIES = frozenset(
         "vision",
         "reasoning",
         "image_generation",
+        "audio_speech",
+        "audio_transcription",
     }
 )
 # Provider-specific names are normalized at parse time so routing, fallbacks
@@ -57,6 +59,12 @@ CAPABILITY_ALIASES = {
     "structured": "structured_output",
     "image": "vision",
     "multimodal": "vision",
+    "tts": "audio_speech",
+    "speech": "audio_speech",
+    "speech_synthesis": "audio_speech",
+    "stt": "audio_transcription",
+    "asr": "audio_transcription",
+    "transcription": "audio_transcription",
 }
 
 
@@ -478,10 +486,13 @@ def _validate_aliases(
             route.supports("chat")
             or route.supports("embeddings")
             or route.supports("image_generation")
+            or route.supports("audio_speech")
+            or route.supports("audio_transcription")
         ):
             raise _error(
                 source,
-                f"aliases.{alias} target '{target}' must support chat, embeddings, or image_generation",
+                f"aliases.{alias} target '{target}' must support chat, embeddings, "
+                "image_generation, audio_speech, or audio_transcription",
             )
 
 

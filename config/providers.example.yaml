@@ -34,6 +34,21 @@ providers:
     # the provider shows unhealthy forever in /ready and the UI.
     api_key_env: SD_SERVER_API_KEY
 
+  # Optional speech/transcription engines (see modules/tts-server and
+  # modules/whisper-server). They are plain HTTP services with /health.
+  tts:
+    type: llamacpp
+    base_url: http://tts-server:8080
+    required: false
+    max_concurrency: 1
+    api_key_env: TTS_SERVER_API_KEY
+  whisper:
+    type: llamacpp
+    base_url: http://whisper-server:8080
+    required: false
+    max_concurrency: 1
+    api_key_env: WHISPER_SERVER_API_KEY
+
   # Optional remote OpenAI-compatible provider. An unhealthy optional provider
   # degrades health reporting but does not make /ready return 503.
   remote:
@@ -77,6 +92,16 @@ models:
     upstream_model: sdxl-turbo
     capabilities: [image_generation]
 
+  speech-local:
+    provider: tts
+    upstream_model: speech-local
+    capabilities: [audio_speech]
+
+  whisper-local:
+    provider: whisper
+    upstream_model: whisper-local
+    capabilities: [audio_transcription]
+
   remote-chat:
     provider: remote
     upstream_model: gpt-4o-mini
@@ -105,5 +130,7 @@ aliases:
   coding: claude-chat
   embeddings: text-embedding-3-small
   image: sd-image
+  speech: speech-local
+  transcription: whisper-local
 
 embedding_model: text-embedding-3-small

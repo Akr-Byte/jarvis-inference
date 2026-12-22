@@ -21,6 +21,7 @@ from jarvis_core import (
 from starlette.datastructures import Headers
 
 from inference.api import _setup_log_file_permissions, router
+from inference.api.audio import close_audio_clients
 from inference.api.images import close_sd_clients
 from inference.config import (
     _validate_limits,
@@ -171,6 +172,10 @@ async def lifespan(_: FastAPI):
     await runtime.stop()
     try:
         await close_sd_clients()
+    except Exception:
+        pass
+    try:
+        await close_audio_clients()
     except Exception:
         pass
 

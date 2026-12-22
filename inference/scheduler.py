@@ -1304,6 +1304,24 @@ class Scheduler:
             if queued:
                 await self._release()
 
+    def validate_service_capability(self, model: str, capability: str) -> None:
+        """Best-effort capability guard for non-chat passthrough services.
+
+        Legacy single-backend mode has no provider document, so there is
+        nothing to validate. With a registry, the requested role must resolve
+        to a route that declares the capability.
+        """
+        if self._registry is None:
+            return
+        route = self._registry.route(model)
+        if route is None or not route.supports(capability):
+            raise InferenceError(
+                "UNKNOWN_MODEL",
+                f"Model '{model}' does not support {capability}",
+                False,
+                400,
+            )
+
     @asynccontextmanager
     async def admit_service_task(
         self,
@@ -1868,10 +1886,13 @@ class Scheduler:
             route_runtime = registry.provider(route.provider)
             if route_runtime is None:
                 return False
-            if route.supports("image_generation"):
-                # Passthrough image services (sd-server) do not dispatch by
-                # model name: the gateway forwards the payload as-is, so the
-                # backend's model catalog is a placeholder ("sd-cpp-local").
+            if route.supports("image_generation") or (
+                (route.supports("audio_speech") or route.supports("audio_transcription"))
+                and not (route.supports("chat") or route.supports("embeddings"))
+            ):
+                # Passthrough services (sd-server, tts-server, whisper-server) do
+                # not dispatch by model name: the gateway forwards the payload
+                # as-is, so the backend's model catalog is a placeholder.
                 # Provider health alone decides availability.
                 return (
                     health_by_name.get(route.provider, False)

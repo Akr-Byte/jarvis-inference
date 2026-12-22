@@ -296,3 +296,31 @@ def test_parse_context_length_and_validation() -> None:
         doc["models"]["qwen3:1.7b"]["context_length"] = bad
         with pytest.raises(ProviderConfigError, match="positive integer"):
             parse_provider_document(doc)
+
+
+def test_audio_capabilities_and_aliases_are_supported() -> None:
+    assert normalize_capability("tts") == "audio_speech"
+    assert normalize_capability("speech") == "audio_speech"
+    assert normalize_capability("stt") == "audio_transcription"
+    assert normalize_capability("whisper") == "whisper"
+    assert "audio_speech" in CAPABILITIES
+    assert "audio_transcription" in CAPABILITIES
+
+    document = _document()
+    document["providers"]["tts"] = {"type": "llamacpp", "base_url": "http://tts:8080"}
+    document["providers"]["whisper"] = {"type": "llamacpp", "base_url": "http://whisper:8080"}
+    document["models"]["speech-local"] = {
+        "provider": "tts",
+        "upstream_model": "speech-local",
+        "capabilities": ["audio_speech"],
+    }
+    document["models"]["whisper-local"] = {
+        "provider": "whisper",
+        "upstream_model": "whisper-local",
+        "capabilities": ["audio_transcription"],
+    }
+    document["aliases"] = {"speech": "speech-local", "transcription": "whisper-local"}
+    parsed = parse_provider_document(document)
+    assert parsed.models["speech-local"].supports("audio_speech")
+    assert parsed.models["whisper-local"].supports("audio_transcription")
+    assert parsed.aliases["speech"] == "speech-local"

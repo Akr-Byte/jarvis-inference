@@ -240,6 +240,32 @@ class Settings:
             or "http://host.docker.internal:8095"
         )
     )
+    # Optional speech synthesis engine (TTS) fronted by this gateway.
+    tts_server_url: str = field(
+        default_factory=lambda: (
+            os.getenv("TTS_SERVER_URL", "http://tts-server:8080").strip().rstrip("/")
+            or "http://tts-server:8080"
+        )
+    )
+    tts_server_api_key: str = field(
+        default_factory=lambda: os.getenv("TTS_SERVER_API_KEY", "").strip()
+    )
+    tts_timeout_seconds: float = field(
+        default_factory=lambda: _env_float("TTS_TIMEOUT_SECONDS", 300.0)
+    )
+    # Optional speech-to-text engine (whisper.cpp server) fronted by this gateway.
+    whisper_server_url: str = field(
+        default_factory=lambda: (
+            os.getenv("WHISPER_SERVER_URL", "http://whisper-server:8080").strip().rstrip("/")
+            or "http://whisper-server:8080"
+        )
+    )
+    whisper_server_api_key: str = field(
+        default_factory=lambda: os.getenv("WHISPER_SERVER_API_KEY", "").strip()
+    )
+    whisper_timeout_seconds: float = field(
+        default_factory=lambda: _env_float("WHISPER_TIMEOUT_SECONDS", 1800.0)
+    )
     admin_api_key: str = field(
         default_factory=lambda: os.getenv("INFERENCE_ADMIN_API_KEY", "").strip()
     )

@@ -212,3 +212,34 @@ If services did not start automatically:
 ```bash
 docker compose up -d
 ```
+
+## Audio engines (optional)
+
+Speech and transcription engines are opt-in:
+
+```bash
+docker compose --profile audio up -d --build tts-server whisper-server jarvis-inference
+```
+
+Checks:
+
+```bash
+curl -sS http://127.0.0.1:8080/v1/inference/audio-status   # gateway view
+curl -sS http://127.0.0.1:8097/health                     # tts-server
+curl -sS http://127.0.0.1:8098/health                     # whisper-server
+```
+
+Common causes:
+
+- **401 from an engine** - `TTS_SERVER_API_KEY` / `WHISPER_SERVER_API_KEY` in the
+  gateway and engine environments do not match.
+- **tts-server degraded** - neither espeak-ng nor a Piper model is available;
+  the image ships espeak-ng, so check the container started correctly.
+- **whisper-server degraded** - `WHISPER_MODEL_PATH` is unset or the model is
+  not mounted under `~/models`.
+- **502 from the gateway** - the engine container is not running or its URL is
+  wrong; chat/embeddings are unaffected because audio providers are optional.
+
+FFmpeg video composition is not part of this gateway; use the media production
+service for that.
+

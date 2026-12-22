@@ -187,6 +187,8 @@ read-only at `/models`. Highlights:
 | `SD_SERVER_API_KEY` | *(empty)* | Shared secret for the optional sd-server illustration engine; must match the Newsroom deployment's `SD_SERVER_API_KEY`. |
 | `SD_SERVER_PORT` | `8095` | Host port published for sd-server (compose `${SD_SERVER_PORT:-8095}`). |
 | `SD_BIND_HOST` | `0.0.0.0` | Host publish address for sd-server (`${SD_BIND_HOST:-0.0.0.0}`); set `127.0.0.1` for a local-only posture. |
+| `TTS_SERVER_API_KEY` | *(empty)* | Shared secret for the optional tts-server speech engine. |
+| `WHISPER_SERVER_API_KEY` | *(empty)* | Shared secret for the optional whisper-server transcription engine. |
 | `INFERENCE_ALLOW_INSECURE_NO_AUTH` | `false` | Fail-closed development escape hatch; production startup requires the key. |
 | `MAX_CONCURRENT_REQUESTS` | `1` | Active inference slots. |
 | `MAX_QUEUE_SIZE` | `8` | Waiting requests; the active generation is tracked separately. |
@@ -277,9 +279,10 @@ Provider behavior:
 - `/v1/models` lists every configured public route, including embedding-only models. Capabilities
   and provider ownership remain available in `/v1/capabilities` and `/v1/providers`.
 - Model `capabilities` use a canonical vocabulary: `chat`, `streaming`, `embeddings`, `tools`,
-  `structured_output`, `vision`. Provider-specific aliases such as `function_calling`, `json_mode`
-  and `image` are normalized when the provider document is parsed, including fallback compatibility
-  checks, so clients always see the same names.
+  `structured_output`, `vision`, `image_generation`, `audio_speech`, `audio_transcription`.
+  Provider-specific aliases such as `function_calling`, `json_mode`, `image`, `tts` and `stt` are
+  normalized when the provider document is parsed, including fallback compatibility checks, so
+  clients always see the same names.
 
 Manual smoke test against a real OpenAI-compatible endpoint (set the model ID to one configured in
 `config/providers.yaml`):
@@ -543,6 +546,33 @@ set `SD_BIND_HOST=127.0.0.1` for a local-only posture) hard-capped at 6 CPUs so
 LLM inference always wins contention on shared hosts; benchmarked at
 ~44s/image under load at 6 threads. Consumers reach it cross-VM via a
 configurable URL (Newsroom: `SD_SERVER_URL`, mirroring `INFERENCE_BASE_URL`).
+
+## Optional speech engines (tts-server / whisper-server)
+
+Compose profile `audio` defines two CPU-capped engines so the gateway can serve
+speech without embedding model runtimes:
+
+- `tts-server` - OpenAI-compatible `POST /v1/audio/speech`. Uses Piper when
+  `PIPER_MODEL_PATH` points at a mounted voice model, otherwise espeak-ng.
+  Returns WAV by default; MP3/Opus/AAC/FLAC are converted with FFmpeg.
+- `whisper-server` - OpenAI-compatible `POST /v1/audio/transcriptions` around
+  whisper.cpp. Mount a GGML model and set `WHISPER_MODEL_PATH`; the image builds
+  `whisper-cli` from source.
+
+Start them and rebuild the gateway:
+
+```bash
+# In .env: TTS_SERVER_API_KEY=..., WHISPER_SERVER_API_KEY=...
+docker compose --profile audio up -d --build tts-server whisper-server jarvis-inference
+```
+
+The gateway exposes `POST /v1/audio/speech`, `POST /v1/audio/transcriptions`
+and `GET /v1/inference/audio-status`. Routes live in `config/providers.yaml` as
+`speech-local` (alias `speech`) and `whisper-local` (alias `transcription`).
+Requests still go through tenant auth, scheduler admission and run accounting.
+The engines are optional (`required: false`); when they are not running, audio
+routes are simply unavailable and `/ready` is unaffected. Keep FFmpeg video
+composition in the consuming media service, not in this gateway.
 
 ## Queueing and CPU-only operation
 
