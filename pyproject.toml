@@ -9,7 +9,7 @@ description = "Production-grade local inference gateway for the Jarvis stack"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
-  "fastapi==0.168.0",
+  "fastapi==0.168.3",
   "jarvis-agent-core==0.23.4",
   "httpx==0.29.0",
   "prometheus-client==0.26.0",
