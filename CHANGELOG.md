@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- Audio passthrough capabilities: `audio_speech` and `audio_transcription` provider routes plus OpenAI-compatible `POST /v1/audio/speech`, `POST /v1/audio/transcriptions` and `GET /v1/inference/audio-status`. Requests are scheduler-admitted and run-accounted like image passthrough. Optional `tts-server` (Piper/espeak) and `whisper-server` (whisper.cpp) engines live under `modules/` behind the Compose `audio` profile; FFmpeg video composition stays in consuming media services.
+
 ### Changed
 
 - The always-on small engine now serves **Qwen3-8B** (Q4_K_M) instead of Qwen3.5-4B: it scored best in the newsroom review/planning benchmark (1.0/1.0 accuracy vs 0.667/0.75, 11.6 s vs 26.8 s average review latency) and keeps the same role aliases (`default`/`automation`). Context is its native 32768 tokens (was 131072 on the 4B); the coding MoE engine is unchanged.

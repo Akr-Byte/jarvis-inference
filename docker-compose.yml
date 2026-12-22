@@ -151,6 +151,64 @@ services:
       retries: 30
       start_period: 180s
 
+  # Optional speech synthesis engine (profile "audio"). The gateway proxies
+  # /v1/audio/speech here; espeak-ng works out of the box, Piper needs a model.
+  tts-server:
+    build:
+      context: ./modules/tts-server
+    container_name: jarvis-tts-server
+    restart: unless-stopped
+    profiles: ["audio"]
+    init: true
+    ports:
+      - "${TTS_BIND_HOST:-127.0.0.1}:${TTS_SERVER_PORT:-8097}:8080"
+    cpus: 4
+    mem_limit: 4g
+    pids_limit: 128
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - ~/models:/models:ro
+    environment:
+      TTS_SERVER_API_KEY: ${TTS_SERVER_API_KEY:-}
+      TTS_VOICE: ${TTS_VOICE:-en}
+      PIPER_MODEL_PATH: ${PIPER_MODEL_PATH:-}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  # Optional whisper.cpp engine (profile "audio"). Models are mounted, not baked.
+  whisper-server:
+    build:
+      context: ./modules/whisper-server
+      args:
+        WHISPER_CPP_REF: ${WHISPER_CPP_REF:-master}
+    container_name: jarvis-whisper-server
+    restart: unless-stopped
+    profiles: ["audio"]
+    init: true
+    ports:
+      - "${WHISPER_BIND_HOST:-127.0.0.1}:${WHISPER_SERVER_PORT:-8098}:8080"
+    cpus: 6
+    mem_limit: 8g
+    pids_limit: 256
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - ~/models:/models:ro
+    environment:
+      WHISPER_MODEL_PATH: ${WHISPER_MODEL_PATH:-}
+      WHISPER_SERVER_API_KEY: ${WHISPER_SERVER_API_KEY:-}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
   jarvis-inference:
     image: jarvis-inference
     build:
@@ -218,6 +276,12 @@ services:
       SD_SERVER_API_KEY: ${SD_SERVER_API_KEY:-}
       SD_TIMEOUT_SECONDS: ${SD_TIMEOUT_SECONDS:-600}
       SD_CORS_ORIGIN: ${SD_CORS_ORIGIN:-http://host.docker.internal:8095}
+      TTS_SERVER_URL: http://tts-server:8080
+      TTS_SERVER_API_KEY: ${TTS_SERVER_API_KEY:-}
+      TTS_TIMEOUT_SECONDS: ${TTS_TIMEOUT_SECONDS:-300}
+      WHISPER_SERVER_URL: http://whisper-server:8080
+      WHISPER_SERVER_API_KEY: ${WHISPER_SERVER_API_KEY:-}
+      WHISPER_TIMEOUT_SECONDS: ${WHISPER_TIMEOUT_SECONDS:-1800}
       INFERENCE_PROVIDERS_CONFIG: /etc/jarvis/providers.yaml
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/ready', timeout=3)"]
