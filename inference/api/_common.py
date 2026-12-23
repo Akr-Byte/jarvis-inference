@@ -177,7 +177,7 @@ def _safe_attribution(value: str | None, *, limit: int = 128) -> str | None:
 
 
 _KNOWN_SOURCES = frozenset(
-    {"opencode", "ai-stack", "forge", "newsroom", "jarvis-cli", "jarvis-agent-core"}
+    {"opencode", "ai-stack", "forge", "newsroom", "jarvis-cli", "jarvis-agent-core", "lumora"}
 )
 _SOURCE_ALIASES = {
     "jarvis-agent-cli": "jarvis-cli",

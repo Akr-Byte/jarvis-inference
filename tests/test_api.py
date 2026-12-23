@@ -921,6 +921,7 @@ def test_source_from_user_agent() -> None:
     assert _source_from_user_agent("newsroom") == "newsroom"
     assert _source_from_user_agent("newsroom-validator") == "newsroom-validator"
     assert _source_from_user_agent("opencode/1.2.3") == "opencode"
+    assert _source_from_user_agent("lumora/0.1.0") == "lumora"
     assert _source_from_user_agent("python-httpx/0.28") == "python-httpx"
     assert _source_from_user_agent("") == "unknown"
     assert _source_from_user_agent(None) == "unknown"
