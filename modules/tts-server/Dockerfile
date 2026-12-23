@@ -7,7 +7,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 RUN apt-get update \
     && apt-get install -y --no-install-recommends espeak-ng ffmpeg \
     && rm -rf /var/lib/apt/lists/* \
-    && pip install "fastapi==0.168.0" "uvicorn[standard]==0.56.0" "pydantic==2.14.4"
+    && pip install "fastapi==0.168.0" "uvicorn[standard]==0.56.0" "pydantic==2.14.4" "piper-tts==1.9.2"
 
 WORKDIR /app
 COPY server.py ./
