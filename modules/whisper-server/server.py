@@ -56,6 +56,12 @@ def health() -> dict[str, object]:
     }
 
 
+def _work_paths(workdir: Path, filename: str) -> tuple[Path, Path]:
+    """Distinct upload and converted-audio paths (FFmpeg refuses input == output)."""
+    suffix = Path(filename or "").suffix or ".bin"
+    return workdir / f"upload{suffix}", workdir / "converted.wav"
+
+
 def _convert(source: Path, output: Path) -> None:
     result = subprocess.run(
         [
@@ -171,9 +177,8 @@ async def transcribe(
 
     with tempfile.TemporaryDirectory(prefix="lumora-whisper-") as raw_dir:
         workdir = Path(raw_dir)
-        source = workdir / f"input{Path(file.filename or '').suffix or '.bin'}"
+        source, wav = _work_paths(workdir, file.filename or "")
         source.write_bytes(data)
-        wav = workdir / "input.wav"
         _convert(source, wav)
         prefix = workdir / "result"
         command = [
