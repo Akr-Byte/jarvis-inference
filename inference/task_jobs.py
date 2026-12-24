@@ -504,13 +504,6 @@ async def _batch_adapter(request: TaskRequest, job_id: str, tenant: str | None) 
     return {"steps": results, "step_count": len(results), "usage": {"billed_cost_usd": total_cost}}
 
 
-class _TaskManagerProxy:
-    def update_progress(self, job_id: str, status: str, detail: dict[str, Any]) -> None:
-        manager = globals().get("task_manager")
-        if manager is not None:
-            manager.update_progress(job_id, status, detail)
-
-
 task_manager = TaskManager()
 register_task_adapter("chat", _chat_adapter)
 register_task_adapter("vision", _chat_adapter)
