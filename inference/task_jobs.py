@@ -273,7 +273,11 @@ class TaskManager:
         job = _load(job_id)
         if job is None or job.status in _TERMINAL:
             return
-        job.progress = 0.5 if status.lower() == "processing" else max(job.progress, 0.1)
+        requested = detail.get("progress")
+        if isinstance(requested, (int, float)):
+            job.progress = max(job.progress, min(0.99, max(0.0, float(requested))))
+        else:
+            job.progress = 0.5 if status.lower() == "processing" else max(job.progress, 0.1)
         _save(job)
 
     def cancel(self, job_id: str, tenant: str | None) -> TaskJob | None:
@@ -654,6 +658,7 @@ async def _batch_adapter(request: TaskRequest, job_id: str, tenant: str | None) 
             else:
                 cost_unknown = True
             pending.remove(key)
+        task_manager.update_progress(job_id, "processing", {"progress": len(results) / len(by_id)})
     return {"steps": results, "step_count": len(results), "usage": {"billed_cost_usd": None if cost_unknown else total_cost}}
 
 
