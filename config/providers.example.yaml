@@ -64,7 +64,7 @@ providers:
     # For a mounted secret instead of an environment variable, set:
     # api_key_file: /run/secrets/openai-key
 
-  # Native (non-OpenAI-compatible) providers. Credentials never go in this
+  # Optional Runway video generation. Configure RUNWAYML_API_SECRET securely.\n  runway:\n    type: runway\n    base_url: https://api.dev.runwayml.com\n    api_key_env: RUNWAYML_API_SECRET\n    required: false\n    max_concurrency: 2\n\n  # Native (non-OpenAI-compatible) providers. Credentials never go in this
   # document: use api_key_env or api_key_file as with any other provider.
   claude:
     type: anthropic
