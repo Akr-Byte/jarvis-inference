@@ -228,7 +228,9 @@ class TaskManager:
                 try:
                     await task
                 except asyncio.CancelledError:
-                    raise
+                    current = asyncio.current_task()
+                    if current is not None and current.cancelling():
+                        raise
                 finally:
                     self._running.pop(job_id, None)
             finally:
@@ -413,7 +415,7 @@ async def _kling_adapter(request: TaskRequest, job_id: str, tenant: str | None) 
         kind = "image_to_video" if payload.get("contents") or payload.get("image_url") else "text_to_video"
     if kind == "text_to_video" and not payload.get("prompt"):
         raise InferenceError("INVALID_TASK_INPUT", "prompt is required", False, 400)
-    if kind == "image_to_video" and not payload.get("contents"):
+    if kind == "image_to_video" and not payload.get("contents") and getattr(runtime.backend, "name", "") == "kling":
         image_url = payload.pop("image_url", None)
         if not image_url:
             raise InferenceError("INVALID_TASK_INPUT", "contents or image_url is required", False, 400)
