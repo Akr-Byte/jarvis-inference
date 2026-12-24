@@ -479,6 +479,7 @@ async def _batch_adapter(request: TaskRequest, job_id: str, tenant: str | None) 
             raise InferenceError("INVALID_TASK_INPUT", f"duplicate id or unsupported kind in step {step['id']}", False, 400)
         by_id[step["id"]] = step
     results: dict[str, Any] = {}
+    total_cost = 0.0
     pending = set(by_id)
     while pending:
         ready = [key for key in pending if set(by_id[key].get("depends_on") or []).issubset(results)]
@@ -488,12 +489,17 @@ async def _batch_adapter(request: TaskRequest, job_id: str, tenant: str | None) 
             step = by_id[key]
             child = request.model_copy(update={"kind": step["kind"], "model": step.get("model") or None, "input": _resolve_refs(step.get("input") or {}, results)})
             child = child.model_copy(update={"model": _route_task_model(child)})
-            return key, await _ADAPTERS[step["kind"]](child, f"{job_id}_{key}", tenant)
+            result = await _ADAPTERS[step["kind"]](child, f"{job_id}_{key}", tenant)
+            from inference.billing import estimate_cost
+            cost = estimate_cost(child, child.model, result)
+            return key, result, cost
         completed = await asyncio.gather(*(run_step(key) for key in ready))
-        for key, result in completed:
+        for key, result, cost in completed:
             results[key] = result
+            if cost is not None:
+                total_cost += cost
             pending.remove(key)
-    return {"steps": results, "step_count": len(results)}
+    return {"steps": results, "step_count": len(results), "usage": {"billed_cost_usd": total_cost}}
 
 
 class _TaskManagerProxy:
