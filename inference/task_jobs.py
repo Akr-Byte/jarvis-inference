@@ -132,7 +132,7 @@ class TaskManager:
             return None
         return job
 
-    def cancel(self, job_id: str, tenant: str | None) -> TaskJob | None:
+    def update_progress(self, job_id: str, status: str, detail: dict[str, Any]) -> None:\n        job = _load(job_id)\n        if job is None or job.status in _TERMINAL:\n            return\n        normalized = status.lower()\n        job.progress = 0.5 if normalized == "processing" else max(job.progress, 0.1)\n        if detail.get("usage"):\n            job.usage = job.usage.model_validate(detail["usage"])\n        _save(job)\n\n    def cancel(self, job_id: str, tenant: str | None) -> TaskJob | None:
         job = self.get(job_id, tenant)
         if job is None:
             return None
@@ -283,4 +283,4 @@ register_task_adapter("vision", _chat_adapter)
 register_task_adapter("embedding", _embedding_adapter)
 register_task_adapter("image_generation", _http_adapter)
 register_task_adapter("audio_speech", _http_adapter)
-register_task_adapter("audio_transcription", _transcription_adapter)
+register_task_adapter("audio_transcription", _transcription_adapter)\nregister_task_adapter("video_generation", _kling_adapter)\nregister_task_adapter("text_to_video", _kling_adapter)\nregister_task_adapter("image_to_video", _kling_adapter)
