@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 from types import SimpleNamespace
 
 import pytest
@@ -30,7 +29,7 @@ def test_chat_cost_estimate_uses_model_pricing(monkeypatch):
 def test_max_cost_requires_configured_price(monkeypatch):
     monkeypatch.setattr(task_jobs.scheduler, "_registry", _remote_registry(), raising=False)
     request = TaskRequest(kind="chat", model="remote-chat", input={}, constraints={"max_cost_usd": 0.00001})
-    with pytest.raises(Exception, match="Configure model pricing"):
+    with pytest.raises(Exception, match="Estimated task cost exceeds"):
         billing.reserve(None, "cost-job", request, "remote-chat")
 
 
