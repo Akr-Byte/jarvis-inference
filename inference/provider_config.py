@@ -44,6 +44,13 @@ CAPABILITIES = frozenset(
         "image_generation",
         "audio_speech",
         "audio_transcription",
+        "image_editing",
+        "video_generation",
+        "image_to_video",
+        "text_to_video",
+        "ocr",
+        "reranking",
+        "batch",
     }
 )
 # Provider-specific names are normalized at parse time so routing, fallbacks
@@ -65,6 +72,15 @@ CAPABILITY_ALIASES = {
     "stt": "audio_transcription",
     "asr": "audio_transcription",
     "transcription": "audio_transcription",
+    "image_edit": "image_editing",
+    "inpainting": "image_editing",
+    "video": "video_generation",
+    "text2video": "text_to_video",
+    "t2v": "text_to_video",
+    "i2v": "image_to_video",
+    "optical_character_recognition": "ocr",
+    "rank": "reranking",
+    "rerank": "reranking",
 }
 
 
