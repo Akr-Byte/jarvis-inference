@@ -49,6 +49,7 @@ for _route_module in (
     "chat",
     "images",
     "audio",
+    "tasks",
     "system_stats",
 ):
     _importlib.import_module(f"inference.api.{_route_module}")
