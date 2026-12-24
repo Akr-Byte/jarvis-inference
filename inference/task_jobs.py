@@ -27,7 +27,7 @@ from inference.task_contracts import TaskJob, TaskRequest
 logger = logging.getLogger(__name__)
 TaskAdapter = Callable[[TaskRequest, str, str | None], Awaitable[dict[str, Any]]]
 _TERMINAL = {"succeeded", "failed", "cancelled"}
-_MEMORY: dict[str, dict[str, Any]] = {}
+_MEMORY: dict[str, dict[str, Any]] = {}\n_INPUTS: dict[str, dict[str, Any]] = {}
 _ADAPTERS: dict[str, TaskAdapter] = {}
 
 
