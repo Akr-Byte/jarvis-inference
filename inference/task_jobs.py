@@ -218,11 +218,14 @@ class TaskManager:
         while True:
             job_id = await self._queue.get()
             try:
-                if job_id in self._running:
-                    continue
                 task = asyncio.create_task(self._execute(job_id), name=f"task-{job_id}")
                 self._running[job_id] = task
-                task.add_done_callback(lambda _task, key=job_id: self._running.pop(key, None))
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    raise
+                finally:
+                    self._running.pop(job_id, None)
             finally:
                 self._queue.task_done()
 
