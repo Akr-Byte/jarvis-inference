@@ -6,8 +6,8 @@ from statistics import median
 from typing import Any
 
 from inference.runs import list_runs
-from inference.scheduler import scheduler
 from inference.config import settings
+from inference.scheduler import scheduler
 
 
 def benchmark_summary(*, limit: int = 500, tenant: str | None = None) -> list[dict[str, Any]]:
