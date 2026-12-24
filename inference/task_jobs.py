@@ -284,11 +284,16 @@ class TaskManager:
             return job
         task = self._running.get(job_id)
         if task is not None:
+            job.status = "cancelled"
+            job.completed_at = datetime.now(UTC)
+            _save(job)
             task.cancel()
+            asyncio.create_task(self._record_run(job))
         else:
             job.status = "cancelled"
             job.completed_at = datetime.now(UTC)
             _save(job)
+            asyncio.create_task(self._record_run(job))
             request_data = _INPUTS.get(job_id)
             store = _store()
             if request_data is None and store is not None:
