@@ -11,8 +11,8 @@ from typing import Any
 
 from inference.backends.anthropic import AnthropicBackend
 from inference.backends.gemini import GeminiBackend
-from inference.backends.llamacpp import LlamaCppBackend
 from inference.backends.kling import KlingVideoBackend
+from inference.backends.llamacpp import LlamaCppBackend
 from inference.backends.ollama import OllamaBackend
 from inference.backends.openai_compatible import OpenAICompatibleBackend
 from inference.circuit import CircuitBreaker
