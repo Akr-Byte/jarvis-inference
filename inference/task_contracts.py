@@ -8,7 +8,7 @@ compatible endpoints.
 
 from __future__ import annotations
 
-from datetime import datetime, UTC
+from datetime import UTC, datetime
 from typing import Any, Literal
 from uuid import uuid4
 
