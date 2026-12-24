@@ -167,6 +167,7 @@ class SharedStore:
     def settle_budget(self, task_id: str, actual: float) -> None:
         """Release a reservation and atomically book the final USD spend."""
         import json
+
         with _lock:
             assert self._conn
             key = f"budget_reservation:{task_id}"
