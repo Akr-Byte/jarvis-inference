@@ -5,9 +5,12 @@ import asyncio
 import base64
 import json
 import logging
+import ipaddress
+import socket
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -134,6 +137,36 @@ def _require_local_service_provider(model: str, kind: str) -> None:
             False,
             400,
         )
+
+
+async def _notify_callback(url: str | None, job: TaskJob) -> None:
+    if not url:
+        return
+    try:
+        parsed = urlsplit(url)
+        if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
+            return
+        addresses = await asyncio.to_thread(
+            socket.getaddrinfo, parsed.hostname, parsed.port or 443, type=socket.SOCK_STREAM
+        )
+        if not addresses or any(not ipaddress.ip_address(item[4][0]).is_global for item in addresses):
+            return
+        payload = {
+            "id": job.id,
+            "object": job.object,
+            "kind": job.kind,
+            "status": job.status,
+            "progress": job.progress,
+            "result": job.result,
+            "error": job.error,
+            "usage": job.usage.model_dump(mode="json"),
+        }
+        async with httpx.AsyncClient(timeout=5.0, trust_env=False, follow_redirects=False) as client:
+            response = await client.post(url, json=payload)
+            if response.status_code >= 400:
+                logger.warning("task callback returned HTTP %s for %s", response.status_code, job.id)
+    except Exception:
+        logger.warning("task callback delivery failed for %s", job.id, exc_info=True)
 
 
 class TaskManager:
@@ -277,9 +310,11 @@ class TaskManager:
             if request_data is None and store is not None:
                 request_data = store.kv_get(f"inference_task_input:{job_id}")
             tenant = job.metadata.get("tenant") or None
+            callback_url = None
             from inference import billing
             try:
                 request = TaskRequest.model_validate(request_data or {})
+                callback_url = request.callback_url
                 request = request.model_copy(update={"model": _route_task_model(request)})
                 job.model = request.model
                 job.provider = self._provider_for(request.model)
@@ -342,6 +377,7 @@ class TaskManager:
                 await self._record_run(job)
             finally:
                 _delete_input(job_id)
+                await _notify_callback(callback_url, _load(job_id) or job)
 
     async def _record_run(self, job: TaskJob) -> None:
         try:
