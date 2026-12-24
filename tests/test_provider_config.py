@@ -326,7 +326,6 @@ def test_audio_capabilities_and_aliases_are_supported() -> None:
     assert parsed.aliases["speech"] == "speech-local"
 
 
-
 def test_video_provider_types_and_model_pricing_are_supported() -> None:
     raw = _document()
     raw["providers"]["kling"] = {
@@ -365,7 +364,6 @@ def test_model_pricing_rejects_negative_values() -> None:
     raw["models"]["gpt-4o-mini"]["input_cost_per_million_tokens"] = -0.1
     with pytest.raises(ProviderConfigError, match="non-negative number"):
         parse_provider_document(raw)
-
 
 
 def test_provider_example_declares_video_adapters_and_modalities() -> None:
