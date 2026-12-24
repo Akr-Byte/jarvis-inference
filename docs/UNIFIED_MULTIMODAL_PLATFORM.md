@@ -120,3 +120,6 @@ Kling uses the current document API: POST `/text-to-video/{model}` or `/image-to
 - Per-model optional price fields: `input_cost_per_million_tokens`, `output_cost_per_million_tokens`, `image_cost_usd`, `video_cost_per_second_usd`, and `audio_cost_per_second_usd`. These are operator-supplied prices; no provider price is assumed.
 - `INFERENCE_TENANT_BUDGET_USD` accepts comma-separated `tenant=amount` entries, e.g. `tenant-a=25,tenant-b=100`. Reservations and settlement are transactional in the shared SQLite store. A task-level `max_cost_usd` rejects estimates above its cap. Configure model pricing to enforce accurate hosted spend estimates.
 - Automatic selection uses capability declarations and historical benchmark records; with insufficient samples, policy locality is the deterministic cold-start preference.
+
+
+Runway is also supported as a video provider. Configure `type: runway`, base URL `https://api.dev.runwayml.com`, and secret environment variable `RUNWAYML_API_SECRET`. The adapter submits to `/v1/text_to_video` or `/v1/image_to_video`, polls `/v1/tasks/{id}`, and sends the required `X-Runway-Version: 2024-11-06` header. Cancelling a running Runway job also requests provider-side task cancellation.
