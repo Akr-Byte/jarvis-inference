@@ -47,7 +47,9 @@ def estimate_cost(request: TaskRequest, model: str | None, result: dict[str, Any
                 return None
             total += estimate
         if result and isinstance(result.get("usage"), dict):
-            return float(result["usage"].get("billed_cost_usd") or total)
+            actual = result["usage"].get("billed_cost_usd")
+            if actual is not None:
+                return float(actual)
         return total
     route = registry.route(model) if registry is not None and model else None
     runtime = registry.provider(route.provider) if registry is not None and route is not None else None
