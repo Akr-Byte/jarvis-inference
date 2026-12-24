@@ -83,6 +83,8 @@ def _route_task_model(request: TaskRequest) -> str:
             raise InferenceError("ROUTE_UNAVAILABLE", "Hosted routing requires a provider registry", False, 400)
         return request.model or (settings.embedding_model if request.kind == "embedding" else settings.default_model)
     capability = _CAPABILITY[request.kind]
+    if request.kind == "video_generation":
+        capability = "image_to_video" if request.input.get("image_url") or request.input.get("contents") else "text_to_video"
     required = {capability}
     if request.kind == "ocr":
         required.update({"chat", "vision"})
