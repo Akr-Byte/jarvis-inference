@@ -5,8 +5,8 @@ from collections import defaultdict
 from statistics import median
 from typing import Any
 
-from inference.runs import list_runs
 from inference.config import settings
+from inference.runs import list_runs
 from inference.scheduler import scheduler
 
 
