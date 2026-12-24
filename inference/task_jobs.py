@@ -6,6 +6,7 @@ import base64
 import ipaddress
 import json
 import logging
+import os
 import socket
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
@@ -196,10 +197,19 @@ class TaskManager:
                         _INPUTS[job.id] = input_value
                         self._queue.put_nowait(job.id)
                 elif job.status in {"routing", "running"}:
+                    try:
+                        worker_pid = int(job.metadata.get("worker_pid") or 0)
+                        if worker_pid and worker_pid != os.getpid():
+                            os.kill(worker_pid, 0)
+                            continue
+                    except (ProcessLookupError, ValueError):
+                        pass
+                    except PermissionError:
+                        continue
                     store.settle_budget(job.id, 0)
                     _delete_input(job.id)
                     job.status = "failed"
-                    job.error = {"code": "WORKER_RESTARTED", "message": "Worker restarted before task completion", "retryable": True}
+                    job.error = {"code": "WORKER_RESTARTED", "message": "Worker stopped before task completion", "retryable": True}
                     job.completed_at = datetime.now(UTC)
                     _save(job)
         self._workers = [
@@ -308,13 +318,20 @@ class TaskManager:
 
     async def _execute(self, job_id: str) -> None:
         async with self._execution_limit:
-            job = _load(job_id)
-            if job is None or job.status != "queued":
-                return
-            job.status = "routing"
-            job.started_at = datetime.now(UTC)
-            _save(job)
             store = _store()
+            if store is not None:
+                claimed = store.claim_task(job_id, os.getpid())
+                if claimed is None:
+                    return
+                job = TaskJob.model_validate(claimed)
+                _MEMORY[job_id] = claimed
+            else:
+                job = _load(job_id)
+                if job is None or job.status != "queued":
+                    return
+                job.status = "routing"
+                job.started_at = datetime.now(UTC)
+                _save(job)
             request_data = _INPUTS.get(job_id)
             if request_data is None and store is not None:
                 request_data = store.kv_get(f"inference_task_input:{job_id}")
