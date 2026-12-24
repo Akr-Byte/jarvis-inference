@@ -199,7 +199,9 @@ class TaskManager:
                 job = TaskJob.model_validate(value)
                 _MEMORY[job.id] = value
                 if job.status == "queued" and not self._queue.full():
-                    input_value = store.kv_get(f"inference_task_input:{job.id}")
+                    input_value = _INPUTS.get(job.id)
+                    if input_value is None and store is not None:
+                        input_value = store.kv_get(f"inference_task_input:{job.id}")
                     if isinstance(input_value, dict):
                         _INPUTS[job.id] = input_value
                         self._queue.put_nowait(job.id)
@@ -213,7 +215,8 @@ class TaskManager:
                         pass
                     except PermissionError:
                         continue
-                    store.settle_budget(job.id, 0)
+                    if store is not None:
+                        store.settle_budget(job.id, 0)
                     _delete_input(job.id)
                     job.status = "failed"
                     job.error = {"code": "WORKER_RESTARTED", "message": "Worker stopped before task completion", "retryable": True}
