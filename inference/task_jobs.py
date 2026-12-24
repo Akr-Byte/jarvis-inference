@@ -92,6 +92,9 @@ def _route_task_model(request: TaskRequest) -> str:
     elif request.kind == "reranking":
         required.add("chat")
     policy = request.constraints.policy
+    explicit_route = registry.route(request.model) if request.model else None
+    if request.model and explicit_route is None:
+        raise InferenceError("UNKNOWN_MODEL", f"Unknown model route '{request.model}'", False, 400)
     candidates = []
     for route in registry.routes.values():
         if not all(route.supports(item) for item in required):
@@ -104,7 +107,7 @@ def _route_task_model(request: TaskRequest) -> str:
             continue
         if policy == "hosted_only" and local:
             continue
-        if request.model and route.id != request.model:
+        if explicit_route is not None and route.id != explicit_route.id:
             continue
         candidates.append((route, local))
     if not candidates:
