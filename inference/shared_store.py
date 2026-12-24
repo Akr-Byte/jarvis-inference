@@ -95,7 +95,7 @@ class SharedStore:
         with _lock:
             assert self._conn
             rows = self._conn.execute(
-                "SELECT key,value FROM kv WHERE key LIKE ?", (prefix.replace("%", "\\%") + "%",)
+                "SELECT key,value FROM kv WHERE substr(key,1,?) = ?", (len(prefix), prefix)
             ).fetchall()
         result: dict[str, Any] = {}
         for key, value in rows:
