@@ -1,4 +1,5 @@
 """Kling asynchronous video generation adapter (Kling document API)."""
+
 from __future__ import annotations
 
 import asyncio
