@@ -1,4 +1,5 @@
 """Historical benchmark scoring and capability-aware automatic model selection."""
+
 from __future__ import annotations
 
 from collections import defaultdict
