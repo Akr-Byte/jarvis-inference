@@ -6,7 +6,7 @@ from statistics import median
 from typing import Any
 
 from inference.runs import list_runs
-from inference.scheduler import scheduler
+from inference.scheduler import scheduler\nfrom inference.config import settings
 
 
 def benchmark_summary(*, limit: int = 500, tenant: str | None = None) -> list[dict[str, Any]]:
@@ -34,7 +34,7 @@ def benchmark_summary(*, limit: int = 500, tenant: str | None = None) -> list[di
 def select_model(capability: str, policy: str = "prefer_local", tenant: str | None = None) -> str:
     registry = getattr(scheduler, "_registry", None)
     if registry is None:
-        return scheduler._legacy_route("default").model
+        return settings.default_model
     stats = {row["model"]: row for row in benchmark_summary(tenant=tenant)}
     candidates = []
     local_types = {"llamacpp", "ollama", "local", "sd", "tts", "whisper"}
