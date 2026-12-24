@@ -1096,6 +1096,7 @@ class Scheduler:
         tenant: str | None = None,
         actor: str | None = None,
         source: str | None = None,
+        allow_fallback: bool = True,
     ) -> dict[str, Any]:
         model = str(payload.get("model") or settings.default_model)
         model_manager.validate_chat(model)
