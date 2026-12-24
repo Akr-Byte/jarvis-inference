@@ -356,6 +356,11 @@ class TaskManager:
                 job.status = "running"
                 _save(job)
                 result = await adapter(request, job.id, tenant)
+                latest = _load(job.id)
+                if latest is not None and latest.status == "cancelled":
+                    billing.settle(tenant, job_id, 0)
+                    await self._record_run(latest)
+                    return
                 actual = billing.estimate_cost(request, request.model, result)
                 if actual is None:
                     actual = estimate
