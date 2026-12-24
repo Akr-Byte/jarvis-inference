@@ -238,6 +238,8 @@ class TaskManager:
             request_data = _INPUTS.get(job_id)
             if request_data is None and store is not None:
                 request_data = store.kv_get(f"inference_task_input:{job_id}")
+            tenant = job.metadata.get("tenant") or None
+            from inference import billing
             try:
                 request = TaskRequest.model_validate(request_data or {})
                 request = request.model_copy(update={"model": _route_task_model(request)})
@@ -245,18 +247,27 @@ class TaskManager:
                 job.provider = self._provider_for(request.model)
                 _save(job)
                 await self._admit_resources(request, job.provider)
+                estimate = billing.reserve(tenant, job_id, request, request.model)
+                job.usage.estimated_cost_usd = estimate
+                _save(job)
                 adapter = _ADAPTERS.get(request.kind)
                 if adapter is None:
                     raise InferenceError("CAPABILITY_UNSUPPORTED", f"No adapter for {request.kind}", False, 400)
                 job.status = "running"
                 _save(job)
-                result = await adapter(request, job.id, job.metadata.get("tenant") or None)
+                result = await adapter(request, job.id, tenant)
+                actual = billing.estimate_cost(request, request.model, result)
+                if actual is None:
+                    actual = estimate
+                job.usage.billed_cost_usd = actual
+                billing.settle(tenant, job_id, actual)
                 job.result = result
                 job.progress = 1
                 job.status = "succeeded"
                 job.completed_at = datetime.now(UTC)
                 _save(job)
             except asyncio.CancelledError:
+                billing.settle(tenant, job_id, 0)
                 current = _load(job_id)
                 if current and current.status not in _TERMINAL:
                     current.status = "cancelled"
@@ -264,11 +275,13 @@ class TaskManager:
                     _save(current)
                 raise
             except InferenceError as exc:
+                billing.settle(tenant, job_id, 0)
                 job.status = "failed"
                 job.error = {"code": exc.code, "message": exc.message, "retryable": exc.retryable}
                 job.completed_at = datetime.now(UTC)
                 _save(job)
             except Exception as exc:
+                billing.settle(tenant, job_id, 0)
                 logger.exception("task execution failed: %s", job_id)
                 job.status = "failed"
                 job.error = {"code": "TASK_EXECUTION_FAILED", "message": type(exc).__name__}
