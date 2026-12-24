@@ -54,11 +54,21 @@ def _save(job: TaskJob) -> None:
 
 
 def _load(job_id: str) -> TaskJob | None:
-    value = _MEMORY.get(job_id)
-    if value is None:
-        store = _store()
-        value = store.kv_get(f"inference_task:{job_id}") if store is not None else None
-    return TaskJob.model_validate(value) if isinstance(value, dict) else None
+    store = _store()
+    value = store.kv_get(f"inference_task:{job_id}") if store is not None else None
+    if not isinstance(value, dict):
+        value = _MEMORY.get(job_id)
+    if isinstance(value, dict):
+        _MEMORY[job_id] = value
+        return TaskJob.model_validate(value)
+    return None
+
+
+def _delete_input(job_id: str) -> None:
+    _INPUTS.pop(job_id, None)
+    store = _store()
+    if store is not None:
+        store.kv_delete(f"inference_task_input:{job_id}")
 
 
 def _route_task_model(request: TaskRequest) -> str:
@@ -152,6 +162,7 @@ class TaskManager:
                         self._queue.put_nowait(job.id)
                 elif job.status in {"routing", "running"}:
                     store.settle_budget(job.id, 0)
+                    _delete_input(job.id)
                     job.status = "failed"
                     job.error = {"code": "WORKER_RESTARTED", "message": "Worker restarted before task completion", "retryable": True}
                     job.completed_at = datetime.now(UTC)
@@ -233,6 +244,7 @@ class TaskManager:
             job.status = "cancelled"
             job.completed_at = datetime.now(UTC)
             _save(job)
+            _delete_input(job_id)
         return _load(job_id)
 
     async def _work(self) -> None:
@@ -328,6 +340,8 @@ class TaskManager:
                 job.completed_at = datetime.now(UTC)
                 _save(job)
                 await self._record_run(job)
+            finally:
+                _delete_input(job_id)
 
     async def _record_run(self, job: TaskJob) -> None:
         try:
