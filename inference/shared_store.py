@@ -98,6 +98,57 @@ class SharedStore:
                 continue
         return result
 
+    def reserve_budget(self, tenant: str, task_id: str, amount: float, limit: float) -> bool:
+        """Atomically reserve estimated spend against a tenant USD budget."""
+        import json
+        with _lock:
+            assert self._conn
+            reservation_key = f"budget_reservation:{task_id}"
+            existing = self._conn.execute("SELECT value FROM kv WHERE key=?", (reservation_key,)).fetchone()
+            if existing:
+                return True
+            budget_key = f"budget:{tenant}"
+            row = self._conn.execute("SELECT value FROM kv WHERE key=?", (budget_key,)).fetchone()
+            state = json.loads(row[0]) if row else {"spent": 0.0, "reserved": 0.0}
+            if float(state.get("spent", 0)) + float(state.get("reserved", 0)) + amount > limit:
+                return False
+            state["reserved"] = float(state.get("reserved", 0)) + amount
+            state["limit"] = limit
+            now = _now()
+            self._conn.execute(
+                "INSERT INTO kv(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",
+                (budget_key, json.dumps(state), now),
+            )
+            self._conn.execute(
+                "INSERT INTO kv(key,value,updated_at) VALUES(?,?,?)",
+                (reservation_key, json.dumps({"tenant": tenant, "amount": amount}), now),
+            )
+            self._conn.commit()
+            return True
+
+    def settle_budget(self, task_id: str, actual: float) -> None:
+        """Release a reservation and atomically book the final USD spend."""
+        import json
+        with _lock:
+            assert self._conn
+            key = f"budget_reservation:{task_id}"
+            row = self._conn.execute("SELECT value FROM kv WHERE key=?", (key,)).fetchone()
+            if row is None:
+                return
+            reservation = json.loads(row[0])
+            budget_key = f"budget:{reservation['tenant']}"
+            budget_row = self._conn.execute("SELECT value FROM kv WHERE key=?", (budget_key,)).fetchone()
+            state = json.loads(budget_row[0]) if budget_row else {"spent": 0.0, "reserved": 0.0}
+            state["reserved"] = max(0.0, float(state.get("reserved", 0)) - float(reservation["amount"]))
+            state["spent"] = float(state.get("spent", 0)) + max(0.0, actual)
+            now = _now()
+            self._conn.execute(
+                "INSERT INTO kv(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",
+                (budget_key, json.dumps(state), now),
+            )
+            self._conn.execute("DELETE FROM kv WHERE key=?", (key,))
+            self._conn.commit()
+
     def incr(self, key: str, amount: int = 1) -> int:
         with _lock:
             assert self._conn
