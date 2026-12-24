@@ -66,6 +66,8 @@ def estimate_cost(request: TaskRequest, model: str | None, result: dict[str, Any
 def reserve(tenant: str | None, task_id: str, request: TaskRequest, model: str | None) -> float | None:
     estimate = estimate_cost(request, model)
     cap = request.constraints.max_cost_usd
+    if cap is not None and estimate is None:
+        raise InferenceError("COST_ESTIMATE_UNAVAILABLE", "Configure model pricing before setting max_cost_usd", False, 400)
     if cap is not None and estimate is not None and estimate > cap:
         raise InferenceError("COST_LIMIT_EXCEEDED", "Estimated task cost exceeds max_cost_usd", False, 400)
     limits = _tenant_limits()
