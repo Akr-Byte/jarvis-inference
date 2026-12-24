@@ -21,14 +21,20 @@ def _remote_registry():
 
 def test_chat_cost_estimate_uses_model_pricing(monkeypatch):
     monkeypatch.setattr(task_jobs.scheduler, "_registry", _remote_registry(), raising=False)
-    request = TaskRequest(kind="chat", model="remote-chat", input={"messages": [{"role": "user", "content": "hello"}]})
-    cost = billing.estimate_cost(request, "remote-chat", {"usage": {"prompt_tokens": 10, "completion_tokens": 20}})
+    request = TaskRequest(
+        kind="chat", model="remote-chat", input={"messages": [{"role": "user", "content": "hello"}]}
+    )
+    cost = billing.estimate_cost(
+        request, "remote-chat", {"usage": {"prompt_tokens": 10, "completion_tokens": 20}}
+    )
     assert cost == pytest.approx(0.0001)
 
 
 def test_max_cost_requires_configured_price(monkeypatch):
     monkeypatch.setattr(task_jobs.scheduler, "_registry", _remote_registry(), raising=False)
-    request = TaskRequest(kind="chat", model="remote-chat", input={}, constraints={"max_cost_usd": 0.00001})
+    request = TaskRequest(
+        kind="chat", model="remote-chat", input={}, constraints={"max_cost_usd": 0.00001}
+    )
     with pytest.raises(Exception, match="Estimated task cost exceeds"):
         billing.reserve(None, "cost-job", request, "remote-chat")
 
@@ -58,12 +64,24 @@ async def test_batch_adapter_executes_dependencies_and_references(monkeypatch):
         return None
 
     monkeypatch.setattr(task_jobs, "_route_task_model", lambda request: "local-chat")
-    monkeypatch.setattr(task_jobs.task_manager, "_admit_resources", no_resource_wait.__get__(task_jobs.task_manager))
+    monkeypatch.setattr(
+        task_jobs.task_manager, "_admit_resources", no_resource_wait.__get__(task_jobs.task_manager)
+    )
     monkeypatch.setitem(task_jobs._ADAPTERS, "chat", fake_adapter)
-    request = TaskRequest(kind="batch", input={"steps": [
-        {"id": "first", "kind": "chat", "input": {"text": "hello"}},
-        {"id": "second", "kind": "chat", "depends_on": ["first"], "input": {"previous": {"$ref": "first"}}},
-    ]})
+    request = TaskRequest(
+        kind="batch",
+        input={
+            "steps": [
+                {"id": "first", "kind": "chat", "input": {"text": "hello"}},
+                {
+                    "id": "second",
+                    "kind": "chat",
+                    "depends_on": ["first"],
+                    "input": {"previous": {"$ref": "first"}},
+                },
+            ]
+        },
+    )
     result = await task_jobs._batch_adapter(request, "batch-job", None)
     assert result["step_count"] == 2
     assert result["steps"]["second"]["echo"]["previous"]["echo"]["text"] == "hello"
