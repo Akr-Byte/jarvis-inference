@@ -186,7 +186,7 @@ class TaskManager:
         self._closed = False
         store = _store()
         if store is not None:
-            for key, value in store.kv_list("inference_task:").items():
+            for _key, value in store.kv_list("inference_task:").items():
                 if not isinstance(value, dict):
                     continue
                 job = TaskJob.model_validate(value)
@@ -360,7 +360,16 @@ class TaskManager:
                     raise InferenceError("CAPABILITY_UNSUPPORTED", f"No adapter for {request.kind}", False, 400)
                 job.status = "running"
                 _save(job)
-                result = await adapter(request, job.id, tenant)
+                if request.constraints.max_latency_seconds is not None:
+                    try:
+                        result = await asyncio.wait_for(
+                            adapter(request, job.id, tenant),
+                            timeout=request.constraints.max_latency_seconds,
+                        )
+                    except TimeoutError as exc:
+                        raise InferenceError("TASK_TIMEOUT", "Task exceeded max_latency_seconds", True, 504) from exc
+                else:
+                    result = await adapter(request, job.id, tenant)
                 latest = _load(job.id)
                 if latest is not None and latest.status == "cancelled":
                     billing.settle(tenant, job_id, 0)
