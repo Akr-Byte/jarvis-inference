@@ -71,10 +71,15 @@ def _route_task_model(request: TaskRequest) -> str:
             raise InferenceError("ROUTE_UNAVAILABLE", "Hosted routing requires a provider registry", False, 400)
         return request.model or (settings.embedding_model if request.kind == "embedding" else settings.default_model)
     capability = _CAPABILITY[request.kind]
+    required = {capability}
+    if request.kind == "ocr":
+        required.update({"chat", "vision"})
+    elif request.kind == "reranking":
+        required.add("chat")
     policy = request.constraints.policy
     candidates = []
     for route in registry.routes.values():
-        if not route.supports(capability):
+        if not all(route.supports(item) for item in required):
             continue
         runtime = registry.provider(route.provider)
         if runtime is None:
