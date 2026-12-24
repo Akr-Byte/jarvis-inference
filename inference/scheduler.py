@@ -1886,7 +1886,7 @@ class Scheduler:
             route_runtime = registry.provider(route.provider)
             if route_runtime is None:
                 return False
-            if route.supports("image_generation") or (
+            if route.supports("image_generation") or route.supports("video_generation") or (
                 (route.supports("audio_speech") or route.supports("audio_transcription"))
                 and not (route.supports("chat") or route.supports("embeddings"))
             ):
