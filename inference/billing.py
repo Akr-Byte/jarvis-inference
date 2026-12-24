@@ -106,3 +106,18 @@ def settle(tenant: str | None, task_id: str, actual: float | None) -> None:
         state = _MEMORY_BUDGETS.setdefault(owner, {"spent": 0.0, "reserved": 0.0, "limit": 0.0})
         state["reserved"] = max(0.0, state["reserved"] - reserved)
         state["spent"] += amount
+
+
+def budget_status(tenant: str | None) -> dict[str, float] | None:
+    if not tenant:
+        return None
+    from inference.shared_store import get_shared_store
+    store = get_shared_store()
+    state = store.kv_get(f"budget:{tenant}") if store is not None else _MEMORY_BUDGETS.get(tenant)
+    if not isinstance(state, dict):
+        limit = _tenant_limits().get(tenant)
+        return {"limit_usd": limit, "spent_usd": 0.0, "reserved_usd": 0.0} if limit is not None else None
+    limit = float(state.get("limit", 0))
+    spent = float(state.get("spent", 0))
+    reserved = float(state.get("reserved", 0))
+    return {"limit_usd": limit, "spent_usd": spent, "reserved_usd": reserved, "available_usd": max(0.0, limit - spent - reserved)}
