@@ -631,6 +631,7 @@ async def _batch_adapter(request: TaskRequest, job_id: str, tenant: str | None) 
         by_id[step["id"]] = step
     results: dict[str, Any] = {}
     total_cost = 0.0
+    cost_unknown = False
     pending = set(by_id)
     while pending:
         ready = [key for key in pending if set(by_id[key].get("depends_on") or []).issubset(results)]
@@ -650,8 +651,10 @@ async def _batch_adapter(request: TaskRequest, job_id: str, tenant: str | None) 
             results[key] = result
             if cost is not None:
                 total_cost += cost
+            else:
+                cost_unknown = True
             pending.remove(key)
-    return {"steps": results, "step_count": len(results), "usage": {"billed_cost_usd": total_cost}}
+    return {"steps": results, "step_count": len(results), "usage": {"billed_cost_usd": None if cost_unknown else total_cost}}
 
 
 task_manager = TaskManager()
