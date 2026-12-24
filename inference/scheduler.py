@@ -1887,9 +1887,13 @@ class Scheduler:
             route_runtime = registry.provider(route.provider)
             if route_runtime is None:
                 return False
-            if route.supports("image_generation") or route.supports("video_generation") or (
-                (route.supports("audio_speech") or route.supports("audio_transcription"))
-                and not (route.supports("chat") or route.supports("embeddings"))
+            if (
+                route.supports("image_generation")
+                or route.supports("video_generation")
+                or (
+                    (route.supports("audio_speech") or route.supports("audio_transcription"))
+                    and not (route.supports("chat") or route.supports("embeddings"))
+                )
             ):
                 # Passthrough services (sd-server, tts-server, whisper-server) do
                 # not dispatch by model name: the gateway forwards the payload
