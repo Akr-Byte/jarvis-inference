@@ -324,3 +324,44 @@ def test_audio_capabilities_and_aliases_are_supported() -> None:
     assert parsed.models["speech-local"].supports("audio_speech")
     assert parsed.models["whisper-local"].supports("audio_transcription")
     assert parsed.aliases["speech"] == "speech-local"
+
+
+
+def test_video_provider_types_and_model_pricing_are_supported() -> None:
+    raw = _document()
+    raw["providers"]["kling"] = {
+        "type": "kling",
+        "base_url": "https://api-singapore.klingai.com",
+        "api_key_env": "KLING_API_KEY",
+        "required": False,
+    }
+    raw["providers"]["runway"] = {
+        "type": "runway",
+        "base_url": "https://api.dev.runwayml.com",
+        "api_key_env": "RUNWAYML_API_SECRET",
+        "required": False,
+    }
+    raw["models"]["kling-video"] = {
+        "provider": "kling",
+        "upstream_model": "kling-3.0",
+        "capabilities": ["video_generation", "text_to_video"],
+        "video_cost_per_second_usd": 0.08,
+    }
+    raw["models"]["runway-video"] = {
+        "provider": "runway",
+        "upstream_model": "gen4_turbo",
+        "capabilities": ["video_generation", "image_to_video"],
+        "video_cost_per_second_usd": 0.10,
+    }
+    parsed = parse_provider_document(raw)
+    assert parsed.providers["kling"].type == "kling"
+    assert parsed.providers["runway"].type == "runway"
+    assert parsed.models["kling-video"].video_cost_per_second_usd == 0.08
+    assert parsed.models["runway-video"].video_cost_per_second_usd == 0.10
+
+
+def test_model_pricing_rejects_negative_values() -> None:
+    raw = _document()
+    raw["models"]["gpt-4o-mini"]["input_cost_per_million_tokens"] = -0.1
+    with pytest.raises(ProviderConfigError, match="non-negative number"):
+        parse_provider_document(raw)
