@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from inference import billing, task_jobs
-from inference.task_contracts import TaskRequest
+from inference.task_contracts import TaskJob, TaskRequest
 
 
 def _remote_registry():
@@ -71,11 +71,8 @@ async def test_batch_adapter_executes_dependencies_and_references(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_callback_rejects_non_https_without_network():
-    from inference.task_jobs import _notify_callback
-    from inference.task_contracts import TaskJob
-
     job = TaskJob(kind="chat")
-    await _notify_callback("http://127.0.0.1/hook", job)
+    await task_jobs._notify_callback("http://127.0.0.1/hook", job)
 
 
 @pytest.mark.asyncio
