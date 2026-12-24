@@ -82,7 +82,6 @@ def test_batch_reference_rejects_unknown_ids():
         task_jobs._resolve_refs({"$ref": "missing"}, {})
 
 
-
 def test_shared_store_claim_is_atomic_and_single_use(tmp_path):
     from inference.shared_store import SharedStore
 
