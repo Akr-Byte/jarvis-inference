@@ -146,6 +146,10 @@ class ProviderRegistry:
                     max_connections=connections,
                     name=config.name,
                 )
+            elif config.type == "kling":
+                backend = KlingVideoBackend(
+                    config.base_url, api_key=api_key, timeout_seconds=timeout
+                )
             elif config.type == "gemini":
                 backend = GeminiBackend(
                     config.base_url,
