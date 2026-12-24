@@ -101,9 +101,7 @@ def estimate_cost(
     if request.kind in {"chat", "vision", "ocr", "reranking"}:
         source = json.dumps(request.input, ensure_ascii=False)
         input_tokens = int(
-            usage.get("prompt_tokens")
-            or usage.get("input_tokens")
-            or max(1, len(source) // 3)
+            usage.get("prompt_tokens") or usage.get("input_tokens") or max(1, len(source) // 3)
         )
         output_tokens = int(
             usage.get("completion_tokens")
@@ -209,6 +207,7 @@ def budget_status(tenant: str | None) -> dict[str, float] | None:
     if not tenant:
         return None
     from inference.shared_store import get_shared_store
+
     store = get_shared_store()
     state = store.kv_get(f"budget:{tenant}") if store is not None else _MEMORY_BUDGETS.get(tenant)
     if not isinstance(state, dict):
