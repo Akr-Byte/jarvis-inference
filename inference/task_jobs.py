@@ -135,6 +135,7 @@ class TaskManager:
                         _INPUTS[job.id] = input_value
                         self._queue.put_nowait(job.id)
                 elif job.status in {"routing", "running"}:
+                    store.settle_budget(job.id, 0)
                     job.status = "failed"
                     job.error = {"code": "WORKER_RESTARTED", "message": "Worker restarted before task completion", "retryable": True}
                     job.completed_at = datetime.now(UTC)
