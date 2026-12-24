@@ -14,7 +14,6 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
 
-
 TaskKind = Literal[
     "chat",
     "embedding",
