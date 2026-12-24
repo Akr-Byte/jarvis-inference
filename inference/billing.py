@@ -1,4 +1,5 @@
 """Per-model USD estimation and per-tenant spend reservations."""
+
 from __future__ import annotations
 
 import json
@@ -75,9 +76,7 @@ def estimate_cost(
         return total
     route = registry.route(model) if registry is not None and model else None
     runtime = (
-        registry.provider(route.provider)
-        if registry is not None and route is not None
-        else None
+        registry.provider(route.provider) if registry is not None and route is not None else None
     )
     if runtime is not None and runtime.config.type in {
         "llamacpp",
@@ -96,7 +95,9 @@ def estimate_cost(
             return None
         source = json.dumps(request.input, ensure_ascii=False)
         input_tokens = int(
-            usage.get("prompt_tokens") or usage.get("input_tokens") or max(1, len(source) // 3)
+            usage.get("prompt_tokens")
+            or usage.get("input_tokens")
+            or max(1, len(source) // 3)
         )
         return input_tokens * route.input_cost_per_million_tokens / 1_000_000
     if request.kind in {"chat", "vision", "ocr", "reranking"}:
@@ -167,6 +168,7 @@ def reserve(
         amount = min(amount, cap)
     if tenant is not None and limit is not None:
         from inference.shared_store import get_shared_store
+
         store = get_shared_store()
         if store is not None:
             allowed = store.reserve_budget(tenant, task_id, amount, limit)
@@ -188,6 +190,7 @@ def reserve(
 def settle(tenant: str | None, task_id: str, actual: float | None) -> None:
     amount = max(0.0, actual or 0.0)
     from inference.shared_store import get_shared_store
+
     store = get_shared_store()
     if store is not None:
         store.settle_budget(task_id, amount)
