@@ -3,6 +3,7 @@
 Clients submit one vendor-neutral task shape, then poll or cancel its durable
 job identifier. Tenant ownership is enforced on every read/mutation.
 """
+
 from __future__ import annotations
 
 import time
@@ -30,9 +31,7 @@ async def submit_task(request: Request, authorization: str | None = Header(defau
 
 
 @router.get("/v1/tasks/{job_id}")
-async def get_task(
-    job_id: str, request: Request, authorization: str | None = Header(default=None)
-):
+async def get_task(job_id: str, request: Request, authorization: str | None = Header(default=None)):
     tenant = await _auth(_bearer(authorization), request)
     job = task_manager.get(job_id, tenant)
     if job is None:
@@ -52,9 +51,7 @@ async def cancel_task(
 
 
 @router.get("/v1/capabilities")
-async def list_capabilities(
-    request: Request, authorization: str | None = Header(default=None)
-):
+async def list_capabilities(request: Request, authorization: str | None = Header(default=None)):
     await _auth(_bearer(authorization), request)
     registry = getattr(scheduler, "_registry", None)
     if registry is None:
@@ -79,9 +76,7 @@ async def list_capabilities(
 
 
 @router.get("/v1/benchmarks")
-async def list_benchmarks(
-    request: Request, authorization: str | None = Header(default=None)
-):
+async def list_benchmarks(request: Request, authorization: str | None = Header(default=None)):
     tenant = await _auth(_bearer(authorization), request)
     from inference.model_selection import benchmark_summary
 
@@ -89,9 +84,7 @@ async def list_benchmarks(
 
 
 @router.get("/v1/usage/budget")
-async def tenant_budget(
-    request: Request, authorization: str | None = Header(default=None)
-):
+async def tenant_budget(request: Request, authorization: str | None = Header(default=None)):
     tenant = await _auth(_bearer(authorization), request)
     if tenant is None:
         raise HTTPException(403, "tenant budget is available only for tenant credentials")
@@ -101,9 +94,7 @@ async def tenant_budget(
 
 
 @router.post("/v1/benchmarks/run")
-async def run_benchmarks(
-    request: Request, authorization: str | None = Header(default=None)
-):
+async def run_benchmarks(request: Request, authorization: str | None = Header(default=None)):
     _require_admin(request)
     try:
         body = await request.json()
@@ -133,9 +124,7 @@ async def run_benchmarks(
                     "model": model,
                     "stream": False,
                     "max_tokens": 64,
-                    "messages": [
-                        {"role": "user", "content": "Reply with exactly: benchmark-ok"}
-                    ],
+                    "messages": [{"role": "user", "content": "Reply with exactly: benchmark-ok"}],
                 },
                 source="admin-benchmark",
                 allow_fallback=False,
