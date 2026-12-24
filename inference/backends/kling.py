@@ -108,7 +108,12 @@ class KlingVideoBackend:
             if status == "succeeded":
                 return {"provider": "kling", "provider_task_id": task_id, "output": row}
             if status == "failed":
-                raise InferenceError(\n                    "PROVIDER_TASK_FAILED",\n                    str(row.get("message") or "Kling generation failed"),\n                    False,\n                    502,\n                )
+                raise InferenceError(
+                    "PROVIDER_TASK_FAILED",
+                    str(row.get("message") or "Kling generation failed"),
+                    False,
+                    502,
+                )
         raise InferenceError(
             "PROVIDER_TIMEOUT", "Kling generation exceeded the task deadline", True, 504
         )
