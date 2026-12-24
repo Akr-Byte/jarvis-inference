@@ -277,6 +277,13 @@ class TaskManager:
             job.status = "cancelled"
             job.completed_at = datetime.now(UTC)
             _save(job)
+            request_data = _INPUTS.get(job_id)
+            store = _store()
+            if request_data is None and store is not None:
+                request_data = store.kv_get(f"inference_task_input:{job_id}")
+            if isinstance(request_data, dict):
+                callback = TaskRequest.model_validate(request_data).callback_url
+                asyncio.create_task(_notify_callback(callback, job))
             _delete_input(job_id)
         return _load(job_id)
 
