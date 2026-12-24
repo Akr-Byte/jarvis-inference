@@ -123,3 +123,6 @@ Kling uses the current document API: POST `/text-to-video/{model}` or `/image-to
 
 
 Runway is also supported as a video provider. Configure `type: runway`, base URL `https://api.dev.runwayml.com`, and secret environment variable `RUNWAYML_API_SECRET`. The adapter submits to `/v1/text_to_video` or `/v1/image_to_video`, polls `/v1/tasks/{id}`, and sends the required `X-Runway-Version: 2024-11-06` header. Cancelling a running Runway job also requests provider-side task cancellation.
+
+
+Task submission also accepts an optional HTTPS `callback_url`. The gateway rejects non-HTTPS URLs and targets resolving to non-public IP addresses, disables redirects, and sends a terminal job payload after completion or cancellation. Task inputs are deleted from the task-input store after terminal processing; job results and usage remain available for polling and audit. Shared SQLite claims use an atomic status transition so the same queued job is not executed twice by competing workers.
