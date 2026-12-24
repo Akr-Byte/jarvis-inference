@@ -260,6 +260,16 @@ class TaskManager:
                 if actual is None:
                     actual = estimate
                 job.usage.billed_cost_usd = actual
+                usage = result.get("usage") if isinstance(result, dict) else None
+                if isinstance(usage, dict):
+                    job.usage.input_tokens = int(usage.get("prompt_tokens") or usage.get("input_tokens") or 0)
+                    job.usage.output_tokens = int(usage.get("completion_tokens") or usage.get("output_tokens") or 0)
+                    job.usage.audio_seconds = float(usage.get("audio_seconds") or 0)
+                    job.usage.video_seconds = float(usage.get("video_seconds") or 0)
+                if request.kind in {"image_generation", "image_editing"} and isinstance(result, dict):
+                    job.usage.output_images = len(result.get("images") or [])
+                if request.kind in {"video_generation", "text_to_video", "image_to_video"}:
+                    job.usage.video_seconds = float((request.input.get("settings") or {}).get("duration") or request.input.get("duration") or 0)
                 billing.settle(tenant, job_id, actual)
                 job.result = result
                 job.progress = 1
