@@ -65,3 +65,12 @@ async def list_benchmarks(request: Request, authorization: str | None = Header(d
     tenant = await _auth(_bearer(authorization), request)
     from inference.model_selection import benchmark_summary
     return {"object": "list", "data": benchmark_summary(tenant=tenant)}
+
+
+@router.get("/v1/usage/budget")
+async def tenant_budget(request: Request, authorization: str | None = Header(default=None)):
+    tenant = await _auth(_bearer(authorization), request)
+    if tenant is None:
+        raise HTTPException(403, "tenant budget is available only for tenant credentials")
+    from inference.billing import budget_status
+    return budget_status(tenant) or {"configured": False}
