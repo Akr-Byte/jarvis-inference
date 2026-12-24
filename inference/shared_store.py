@@ -136,6 +136,7 @@ class SharedStore:
     def reserve_budget(self, tenant: str, task_id: str, amount: float, limit: float) -> bool:
         """Atomically reserve estimated spend against a tenant USD budget."""
         import json
+
         with _lock:
             assert self._conn
             reservation_key = f"budget_reservation:{task_id}"
