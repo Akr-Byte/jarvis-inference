@@ -105,6 +105,34 @@ class SharedStore:
                 continue
         return result
 
+    def claim_task(self, task_id: str, worker_pid: int) -> dict[str, Any] | None:
+        """Atomically claim a queued job so multiple gateway workers cannot execute it twice."""
+        key = f"inference_task:{task_id}"
+        with _lock:
+            assert self._conn
+            self._conn.execute("BEGIN IMMEDIATE")
+            row = self._conn.execute("SELECT value FROM kv WHERE key=?", (key,)).fetchone()
+            if row is None:
+                self._conn.rollback()
+                return None
+            try:
+                job = json.loads(row[0])
+            except ValueError:
+                self._conn.rollback()
+                return None
+            if job.get("status") != "queued":
+                self._conn.rollback()
+                return None
+            job["status"] = "routing"
+            job["started_at"] = _now_str()
+            job.setdefault("metadata", {})["worker_pid"] = str(worker_pid)
+            self._conn.execute(
+                "UPDATE kv SET value=?,updated_at=? WHERE key=?",
+                (json.dumps(job), _now(), key),
+            )
+            self._conn.commit()
+            return job
+
     def reserve_budget(self, tenant: str, task_id: str, amount: float, limit: float) -> bool:
         """Atomically reserve estimated spend against a tenant USD budget."""
         import json
