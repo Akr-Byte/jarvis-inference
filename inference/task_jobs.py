@@ -234,9 +234,9 @@ async def _embedding_adapter(request: TaskRequest, job_id: str, tenant: str | No
 
 async def _http_adapter(request: TaskRequest, job_id: str, tenant: str | None) -> dict[str, Any]:
     kind = request.kind
-    if kind == "image_generation":
+    if kind in {"image_generation", "image_editing"}:
         base = settings.sd_server_url
-        path = "/sdapi/v1/txt2img"
+        path = "/sdapi/v1/img2img" if kind == "image_editing" else "/sdapi/v1/txt2img"
         payload = request.input
         api_key = settings.sd_server_api_key
     elif kind == "audio_speech":
@@ -247,7 +247,7 @@ async def _http_adapter(request: TaskRequest, job_id: str, tenant: str | None) -
     else:
         raise InferenceError("CAPABILITY_UNSUPPORTED", f"No configured service adapter for {kind}", False, 400)
     model = request.model or ("image" if kind == "image_generation" else "speech")
-    scheduler.validate_service_capability(model, "image_generation" if kind == "image_generation" else "audio_speech")
+    scheduler.validate_service_capability(model, "image_editing" if kind == "image_editing" else ("image_generation" if kind == "image_generation" else "audio_speech"))
     async with scheduler.admit_service_task(model=model, request_id=job_id, kind=kind, tenant=tenant, source="unified-task"):
         async with httpx.AsyncClient(timeout=settings.sd_timeout_seconds if kind == "image_generation" else settings.tts_timeout_seconds, trust_env=False) as client:
             response = await client.post(f"{base}{path}", json=payload, headers={"Authorization": f"Bearer {api_key}"} if api_key else {})
@@ -282,5 +282,8 @@ register_task_adapter("chat", _chat_adapter)
 register_task_adapter("vision", _chat_adapter)
 register_task_adapter("embedding", _embedding_adapter)
 register_task_adapter("image_generation", _http_adapter)
+register_task_adapter("image_editing", _http_adapter)
 register_task_adapter("audio_speech", _http_adapter)
 register_task_adapter("audio_transcription", _transcription_adapter)\nregister_task_adapter("video_generation", _kling_adapter)\nregister_task_adapter("text_to_video", _kling_adapter)\nregister_task_adapter("image_to_video", _kling_adapter)
+register_task_adapter("ocr", _ocr_adapter)
+register_task_adapter("reranking", _rerank_adapter)
