@@ -118,6 +118,23 @@ class TaskManager:
         if self._workers and all(not worker.done() for worker in self._workers):
             return
         self._closed = False
+        store = _store()
+        if store is not None:
+            for key, value in store.kv_list("inference_task:").items():
+                if not isinstance(value, dict):
+                    continue
+                job = TaskJob.model_validate(value)
+                _MEMORY[job.id] = value
+                if job.status == "queued" and not self._queue.full():
+                    input_value = store.kv_get(f"inference_task_input:{job.id}")
+                    if isinstance(input_value, dict):
+                        _INPUTS[job.id] = input_value
+                        self._queue.put_nowait(job.id)
+                elif job.status in {"routing", "running"}:
+                    job.status = "failed"
+                    job.error = {"code": "WORKER_RESTARTED", "message": "Worker restarted before task completion", "retryable": True}
+                    job.completed_at = datetime.now(UTC)
+                    _save(job)
         self._workers = [
             asyncio.create_task(self._work(), name=f"inference-task-worker-{index}")
             for index in range(max(1, min(4, settings.max_concurrent_requests)))
