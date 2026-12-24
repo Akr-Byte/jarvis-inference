@@ -303,6 +303,7 @@ class TaskManager:
                 job.status = "succeeded"
                 job.completed_at = datetime.now(UTC)
                 _save(job)
+                await self._record_run(job)
             except asyncio.CancelledError:
                 billing.settle(tenant, job_id, 0)
                 current = _load(job_id)
@@ -310,6 +311,7 @@ class TaskManager:
                     current.status = "cancelled"
                     current.completed_at = datetime.now(UTC)
                     _save(current)
+                    await self._record_run(current)
                 raise
             except InferenceError as exc:
                 billing.settle(tenant, job_id, 0)
@@ -317,6 +319,7 @@ class TaskManager:
                 job.error = {"code": exc.code, "message": exc.message, "retryable": exc.retryable}
                 job.completed_at = datetime.now(UTC)
                 _save(job)
+                await self._record_run(job)
             except Exception as exc:
                 billing.settle(tenant, job_id, 0)
                 logger.exception("task execution failed: %s", job_id)
@@ -324,6 +327,35 @@ class TaskManager:
                 job.error = {"code": "TASK_EXECUTION_FAILED", "message": type(exc).__name__}
                 job.completed_at = datetime.now(UTC)
                 _save(job)
+                await self._record_run(job)
+
+    async def _record_run(self, job: TaskJob) -> None:
+        try:
+            from inference.runs import arecord_run
+            usage = job.usage
+            wall = 0.0
+            if job.started_at is not None and job.completed_at is not None:
+                wall = max(0.0, (job.completed_at - job.started_at).total_seconds())
+            await arecord_run({
+                "run_id": job.id,
+                "request_id": job.id,
+                "model": job.model or "batch",
+                "provider": job.provider or "multi",
+                "kind": job.kind,
+                "status": job.status,
+                "tenant": job.metadata.get("tenant") or None,
+                "source": job.metadata.get("source") or "unified-task",
+                "prompt_tokens": usage.input_tokens,
+                "completion_tokens": usage.output_tokens,
+                "total_tokens": usage.input_tokens + usage.output_tokens,
+                "latency_ms": int(wall * 1000),
+                "wall_seconds": round(wall, 4),
+                "estimated_cost_usd": usage.estimated_cost_usd,
+                "billed_cost_usd": usage.billed_cost_usd,
+                "usage": usage.model_dump(mode="json"),
+            })
+        except Exception:
+            logger.debug("task run accounting failed for %s", job.id, exc_info=True)
 
     def _provider_for(self, model: str | None) -> str | None:
         registry = getattr(scheduler, "_registry", None)
