@@ -85,12 +85,12 @@ models:
     upstream_model: gemma3-4b
     context_length: 131072
     # Capability enforcement is honored: declare what the upstream supports.
-    capabilities: [chat, streaming, structured_output, tools, reasoning, vision]
+    capabilities: [chat, streaming, structured_output, tools, reasoning, vision, ocr, reranking]
 
   sd-image:
     provider: sd
     upstream_model: sdxl-turbo
-    capabilities: [image_generation]
+    capabilities: [image_generation, image_editing]
 
   speech-local:
     provider: tts
