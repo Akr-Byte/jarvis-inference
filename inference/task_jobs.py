@@ -136,6 +136,7 @@ def _route_task_model(request: TaskRequest) -> str:
     from inference.model_selection import benchmark_summary
 
     stats = {row["model"]: row for row in benchmark_summary(limit=300)}
+
     def score(item):
         route, local = item
         sample = stats.get(route.id, {})
@@ -151,6 +152,7 @@ def _route_task_model(request: TaskRequest) -> str:
         tps = float(sample.get("median_tokens_per_second") or 0)
         latency = float(sample.get("median_latency_ms") or 1e9)
         return locality, -success, -tps, latency, route.id
+
     return sorted(candidates, key=score)[0][0].id
 
 
@@ -718,8 +720,10 @@ async def _kling_adapter(request: TaskRequest, job_id: str, tenant: str | None) 
         payload["contents"] = [{"type": "first_frame", "url": image_url}]
         if payload.get("prompt"):
             payload["contents"].insert(0, {"type": "prompt", "text": payload.pop("prompt")})
+
     def progress(status: str, detail: dict[str, Any]) -> None:
         task_manager.update_progress(job_id, status, detail)
+
     async def generate():
         return await runtime.backend.generate(
             kind=kind,
@@ -728,8 +732,10 @@ async def _kling_adapter(request: TaskRequest, job_id: str, tenant: str | None) 
             timeout_seconds=request.constraints.max_latency_seconds or 1200,
             progress=progress,
         )
+
     if runtime.semaphore is None:
         return await generate()
+
     async with runtime.semaphore:
         return await generate()
 
@@ -849,6 +855,7 @@ async def _batch_adapter(request: TaskRequest, job_id: str, tenant: str | None) 
                 False,
                 400,
             )
+
         async def run_step(key: str):
             step = by_id[key]
             child = request.model_copy(
@@ -862,8 +869,10 @@ async def _batch_adapter(request: TaskRequest, job_id: str, tenant: str | None) 
             await task_manager._admit_resources(child, task_manager._provider_for(child.model))
             result = await _ADAPTERS[step["kind"]](child, f"{job_id}_{key}", tenant)
             from inference.billing import estimate_cost
+
             cost = estimate_cost(child, child.model, result)
             return key, result, cost
+
         completed = await asyncio.gather(*(run_step(key) for key in ready))
         for key, result, cost in completed:
             results[key] = result
