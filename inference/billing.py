@@ -31,6 +31,24 @@ def _tenant_limits() -> dict[str, float]:
 def estimate_cost(request: TaskRequest, model: str | None, result: dict[str, Any] | None = None) -> float | None:
     from inference.scheduler import scheduler
     registry = getattr(scheduler, "_registry", None)
+    if request.kind == "batch":
+        steps = request.input.get("steps") or []
+        total = 0.0
+        for step in steps:
+            if not isinstance(step, dict) or step.get("kind") not in {"chat", "vision", "embedding", "image_generation", "image_editing", "video_generation", "text_to_video", "image_to_video", "audio_speech", "audio_transcription", "ocr", "reranking"}:
+                return None
+            child = TaskRequest(kind=step["kind"], model=step.get("model") or model, input=step.get("input") or {}, constraints=request.constraints)
+            child_model = child.model
+            if child_model is None and registry is not None:
+                from inference.task_jobs import _route_task_model
+                child_model = _route_task_model(child)
+            estimate = estimate_cost(child, child_model)
+            if estimate is None:
+                return None
+            total += estimate
+        if result and isinstance(result.get("usage"), dict):
+            return float(result["usage"].get("billed_cost_usd") or total)
+        return total
     route = registry.route(model) if registry is not None and model else None
     runtime = registry.provider(route.provider) if registry is not None and route is not None else None
     if runtime is not None and runtime.config.type in {"llamacpp", "ollama", "local", "sd", "tts", "whisper"}:
