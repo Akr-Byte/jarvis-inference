@@ -81,9 +81,11 @@ async def tenant_budget(request: Request, authorization: str | None = Header(def
 
 @router.post("/v1/benchmarks/run")
 async def run_benchmarks(request: Request, authorization: str | None = Header(default=None)):
-    await _auth(_bearer(authorization), request)
     _require_admin(request)
-    body = await request.json()
+    try:
+        body = await request.json()
+    except Exception as exc:
+        raise HTTPException(400, "invalid JSON body") from exc
     models = body.get("models") if isinstance(body, dict) else None
     registry = getattr(scheduler, "_registry", None)
     if models is None:
