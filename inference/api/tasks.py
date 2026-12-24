@@ -5,10 +5,12 @@ job identifier. Tenant ownership is enforced on every read/mutation.
 """
 from __future__ import annotations
 
+import time
+
 from fastapi import Header, HTTPException, Request
 
 from inference.api._common import _source_from_user_agent, router
-from inference.api.auth import _auth, _bearer
+from inference.api.auth import _auth, _bearer, _require_admin
 from inference.task_contracts import TaskRequest
 from inference.config import settings
 from inference.task_jobs import task_manager
@@ -75,3 +77,34 @@ async def tenant_budget(request: Request, authorization: str | None = Header(def
         raise HTTPException(403, "tenant budget is available only for tenant credentials")
     from inference.billing import budget_status
     return budget_status(tenant) or {"configured": False}
+
+
+@router.post("/v1/benchmarks/run")
+async def run_benchmarks(request: Request, authorization: str | None = Header(default=None)):
+    await _auth(_bearer(authorization), request)
+    _require_admin(request)
+    body = await request.json()
+    models = body.get("models") if isinstance(body, dict) else None
+    registry = getattr(__import__("inference.scheduler", fromlist=["scheduler"]).scheduler, "_registry", None)
+    if models is None:
+        models = [route.id for route in registry.routes.values() if route.supports("chat")] if registry else [settings.default_model]
+    if not isinstance(models, list) or not models or len(models) > 20 or not all(isinstance(model, str) for model in models):
+        raise HTTPException(400, "models must be a non-empty array of at most 20 model ids")
+    from inference.scheduler import scheduler
+    results = []
+    for model in models:
+        started = time.perf_counter()
+        try:
+            response = await scheduler.chat(
+                {"model": model, "stream": False, "max_tokens": 64,
+                 "messages": [{"role": "user", "content": "Reply with exactly: benchmark-ok"}]},
+                source="admin-benchmark", allow_fallback=False,
+            )
+            results.append({"model": model, "status": "succeeded",
+                            "latency_ms": round((time.perf_counter() - started) * 1000, 2),
+                            "usage": response.get("usage", {})})
+        except Exception as exc:
+            results.append({"model": model, "status": "failed",
+                            "latency_ms": round((time.perf_counter() - started) * 1000, 2),
+                            "error": type(exc).__name__})
+    return {"object": "benchmark_run", "data": results}
