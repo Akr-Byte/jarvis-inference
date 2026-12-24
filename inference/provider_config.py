@@ -107,7 +107,7 @@ _PROVIDER_KEYS = frozenset(
     }
 )
 _MODEL_KEYS = frozenset(
-    {"provider", "upstream_model", "capabilities", "fallback", "sampling", "context_length"}
+    {"provider", "upstream_model", "capabilities", "fallback", "sampling", "context_length", "input_cost_per_million_tokens", "output_cost_per_million_tokens", "image_cost_usd", "video_cost_per_second_usd", "audio_cost_per_second_usd"}
 )
 _TOP_LEVEL_KEYS = frozenset({"providers", "models", "embedding_model", "aliases"})
 
@@ -142,6 +142,11 @@ class ModelRoute:
     # Advertised context window for discovery clients (Hermes/Forge/OpenCode
     # size their windows from /v1/models). None = gateway-wide default.
     context_length: int | None = None
+    input_cost_per_million_tokens: float | None = None
+    output_cost_per_million_tokens: float | None = None
+    image_cost_usd: float | None = None
+    video_cost_per_second_usd: float | None = None
+    audio_cost_per_second_usd: float | None = None
 
     def supports(self, capability: str) -> bool:
         return capability in self.capabilities
@@ -427,6 +432,14 @@ def _parse_model(model_id: str, raw: Any, source: str | None) -> ModelRoute:
     context_length = _positive_int(
         data.get("context_length"), f"models.{model_id}.context_length", source
     )
+    def price(field: str) -> float | None:
+        value = data.get(field)
+        if value is None:
+            return None
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
+            raise _error(source, f"models.{model_id}.{field} must be a non-negative number")
+        return float(value)
+
     if "context_length" in data and context_length is None:
         raise _error(source, f"models.{model_id}.context_length must be a positive integer")
     return ModelRoute(
@@ -434,6 +447,11 @@ def _parse_model(model_id: str, raw: Any, source: str | None) -> ModelRoute:
         provider=provider,
         upstream_model=upstream or model_id,
         context_length=context_length,
+        input_cost_per_million_tokens=price("input_cost_per_million_tokens"),
+        output_cost_per_million_tokens=price("output_cost_per_million_tokens"),
+        image_cost_usd=price("image_cost_usd"),
+        video_cost_per_second_usd=price("video_cost_per_second_usd"),
+        audio_cost_per_second_usd=price("audio_cost_per_second_usd"),
         capabilities=_parse_capabilities(
             data.get("capabilities"), f"models.{model_id}.capabilities", source
         ),
