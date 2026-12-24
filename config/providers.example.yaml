@@ -64,6 +64,14 @@ providers:
     # For a mounted secret instead of an environment variable, set:
     # api_key_file: /run/secrets/openai-key
 
+  # Optional Kling video generation. Configure KLING_API_KEY securely.
+  kling:
+    type: kling
+    base_url: https://api-singapore.klingai.com
+    api_key_env: KLING_API_KEY
+    required: false
+    max_concurrency: 2
+
   # Optional Runway video generation. Configure RUNWAYML_API_SECRET securely.
   runway:
     type: runway
@@ -110,6 +118,26 @@ models:
     upstream_model: whisper-local
     capabilities: [audio_transcription]
 
+  kling-text-to-video:
+    provider: kling
+    upstream_model: kling-3.0
+    capabilities: [video_generation, text_to_video]
+
+  kling-image-to-video:
+    provider: kling
+    upstream_model: kling-3.0
+    capabilities: [video_generation, image_to_video]
+
+  runway-text-to-video:
+    provider: runway
+    upstream_model: gen4_turbo
+    capabilities: [video_generation, text_to_video]
+
+  runway-image-to-video:
+    provider: runway
+    upstream_model: gen4_turbo
+    capabilities: [video_generation, image_to_video]
+
   remote-chat:
     provider: remote
     upstream_model: gpt-4o-mini
@@ -138,6 +166,7 @@ aliases:
   coding: claude-chat
   embeddings: text-embedding-3-small
   image: sd-image
+  video: kling-text-to-video
   speech: speech-local
   transcription: whisper-local
 
