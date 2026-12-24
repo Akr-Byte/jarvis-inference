@@ -139,7 +139,9 @@ class SharedStore:
         with _lock:
             assert self._conn
             reservation_key = f"budget_reservation:{task_id}"
-            existing = self._conn.execute("SELECT value FROM kv WHERE key=?", (reservation_key,)).fetchone()
+            existing = self._conn.execute(
+                "SELECT value FROM kv WHERE key=?", (reservation_key,)
+            ).fetchone()
             if existing:
                 return True
             budget_key = f"budget:{tenant}"
@@ -172,9 +174,13 @@ class SharedStore:
                 return
             reservation = json.loads(row[0])
             budget_key = f"budget:{reservation['tenant']}"
-            budget_row = self._conn.execute("SELECT value FROM kv WHERE key=?", (budget_key,)).fetchone()
+            budget_row = self._conn.execute(
+                "SELECT value FROM kv WHERE key=?", (budget_key,)
+            ).fetchone()
             state = json.loads(budget_row[0]) if budget_row else {"spent": 0.0, "reserved": 0.0}
-            state["reserved"] = max(0.0, float(state.get("reserved", 0)) - float(reservation["amount"]))
+            state["reserved"] = max(
+                0.0, float(state.get("reserved", 0)) - float(reservation["amount"])
+            )
             state["spent"] = float(state.get("spent", 0)) + max(0.0, actual)
             now = _now()
             self._conn.execute(
