@@ -58,6 +58,12 @@ def estimate_cost(request: TaskRequest, model: str | None, result: dict[str, Any
     if route is None:
         return 0.0 if registry is None else None
     usage = (result or {}).get("usage") if isinstance((result or {}).get("usage"), dict) else {}
+    if request.kind == "embedding":
+        if route.input_cost_per_million_tokens is None:
+            return None
+        source = json.dumps(request.input, ensure_ascii=False)
+        input_tokens = int(usage.get("prompt_tokens") or usage.get("input_tokens") or max(1, len(source) // 3))
+        return input_tokens * route.input_cost_per_million_tokens / 1_000_000
     if request.kind in {"chat", "vision", "ocr", "reranking"}:
         source = json.dumps(request.input, ensure_ascii=False)
         input_tokens = int(usage.get("prompt_tokens") or usage.get("input_tokens") or max(1, len(source) // 3))
