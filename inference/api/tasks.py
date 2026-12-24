@@ -14,6 +14,7 @@ from inference.api.auth import _auth, _bearer, _require_admin
 from inference.task_contracts import TaskRequest
 from inference.config import settings
 from inference.task_jobs import task_manager
+from inference.scheduler import scheduler
 
 
 @router.post("/v1/tasks", status_code=202)
@@ -85,12 +86,11 @@ async def run_benchmarks(request: Request, authorization: str | None = Header(de
     _require_admin(request)
     body = await request.json()
     models = body.get("models") if isinstance(body, dict) else None
-    registry = getattr(__import__("inference.scheduler", fromlist=["scheduler"]).scheduler, "_registry", None)
+    registry = getattr(scheduler, "_registry", None)
     if models is None:
         models = [route.id for route in registry.routes.values() if route.supports("chat")] if registry else [settings.default_model]
     if not isinstance(models, list) or not models or len(models) > 20 or not all(isinstance(model, str) for model in models):
         raise HTTPException(400, "models must be a non-empty array of at most 20 model ids")
-    from inference.scheduler import scheduler
     results = []
     for model in models:
         started = time.perf_counter()
