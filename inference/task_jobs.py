@@ -110,6 +110,22 @@ def _route_task_model(request: TaskRequest) -> str:
     return sorted(candidates, key=score)[0][0].id
 
 
+def _require_local_service_provider(model: str, kind: str) -> None:
+    """Prevent service passthrough adapters from violating a hosted-only route."""
+    registry = getattr(scheduler, "_registry", None)
+    if registry is None:
+        return
+    route = registry.route(model)
+    runtime = registry.provider(route.provider) if route is not None else None
+    if runtime is None or runtime.config.type not in _LOCAL_PROVIDER_TYPES:
+        raise InferenceError(
+            "CAPABILITY_UNSUPPORTED",
+            f"No provider-specific {kind} adapter is registered for the selected route",
+            False,
+            400,
+        )
+
+
 class TaskManager:
     def __init__(self) -> None:
         self._queue: asyncio.Queue[str] = asyncio.Queue(maxsize=max(1, settings.max_queue_size))
@@ -371,6 +387,7 @@ async def _http_adapter(request: TaskRequest, job_id: str, tenant: str | None) -
         raise InferenceError("CAPABILITY_UNSUPPORTED", f"No configured service adapter for {kind}", False, 400)
     model = request.model or ("image" if kind.startswith("image") else "speech")
     scheduler.validate_service_capability(model, capability)
+    _require_local_service_provider(model, kind)
     async with scheduler.admit_service_task(model=model, request_id=job_id, kind=kind, tenant=tenant, source="unified-task"):
         async with httpx.AsyncClient(timeout=timeout, trust_env=False) as client:
             response = await client.post(f"{base}{path}", json=request.input, headers={"Authorization": f"Bearer {api_key}"} if api_key else {})
@@ -391,6 +408,7 @@ async def _transcription_adapter(request: TaskRequest, job_id: str, tenant: str 
         raise InferenceError("INVALID_TASK_INPUT", "audio_base64 is invalid", False, 400) from exc
     model = request.model or "transcription"
     scheduler.validate_service_capability(model, "audio_transcription")
+    _require_local_service_provider(model, "audio_transcription")
     async with scheduler.admit_service_task(model=model, request_id=job_id, kind="audio_transcription", tenant=tenant, source="unified-task"):
         async with httpx.AsyncClient(timeout=settings.whisper_timeout_seconds, trust_env=False) as client:
             response = await client.post(
