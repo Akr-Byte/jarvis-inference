@@ -4,8 +4,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from inference.task_contracts import TaskRequest
 from inference import task_jobs
+from inference.task_contracts import TaskRequest
 
 
 class FakeRoute:
