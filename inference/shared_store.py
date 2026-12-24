@@ -83,6 +83,21 @@ class SharedStore:
         except ValueError:
             return default
 
+    def kv_list(self, prefix: str) -> dict[str, Any]:
+        """Return persisted JSON values whose keys start with prefix."""
+        with _lock:
+            assert self._conn
+            rows = self._conn.execute(
+                "SELECT key,value FROM kv WHERE key LIKE ?", (prefix.replace("%", "\\%") + "%",)
+            ).fetchall()
+        result: dict[str, Any] = {}
+        for key, value in rows:
+            try:
+                result[str(key)] = json.loads(value)
+            except ValueError:
+                continue
+        return result
+
     def incr(self, key: str, amount: int = 1) -> int:
         with _lock:
             assert self._conn
