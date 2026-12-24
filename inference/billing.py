@@ -95,14 +95,16 @@ def estimate_cost(
             return None
         source = json.dumps(request.input, ensure_ascii=False)
         input_tokens = int(
-            usage.get("prompt_tokens")
-            or usage.get("input_tokens")
-            or max(1, len(source) // 3)
+            usage.get("prompt_tokens") or usage.get("input_tokens") or max(1, len(source) // 3)
         )
         return input_tokens * route.input_cost_per_million_tokens / 1_000_000
     if request.kind in {"chat", "vision", "ocr", "reranking"}:
         source = json.dumps(request.input, ensure_ascii=False)
-        input_tokens = int(usage.get("prompt_tokens") or usage.get("input_tokens") or max(1, len(source) // 3))
+        input_tokens = int(
+            usage.get("prompt_tokens")
+            or usage.get("input_tokens")
+            or max(1, len(source) // 3)
+        )
         output_tokens = int(
             usage.get("completion_tokens")
             or usage.get("output_tokens")
