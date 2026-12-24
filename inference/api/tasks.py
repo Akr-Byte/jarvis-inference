@@ -11,10 +11,10 @@ from fastapi import Header, HTTPException, Request
 
 from inference.api._common import _source_from_user_agent, router
 from inference.api.auth import _auth, _bearer, _require_admin
-from inference.task_contracts import TaskRequest
 from inference.config import settings
-from inference.task_jobs import task_manager
 from inference.scheduler import scheduler
+from inference.task_contracts import TaskRequest
+from inference.task_jobs import task_manager
 
 
 @router.post("/v1/tasks", status_code=202)
@@ -50,7 +50,6 @@ async def cancel_task(job_id: str, request: Request, authorization: str | None =
 @router.get("/v1/capabilities")
 async def list_capabilities(request: Request, authorization: str | None = Header(default=None)):
     await _auth(_bearer(authorization), request)
-    from inference.scheduler import scheduler
     registry = getattr(scheduler, "_registry", None)
     if registry is None:
         return {"providers": {}, "models": [{"id": settings.default_model, "capabilities": ["chat"]}]}
