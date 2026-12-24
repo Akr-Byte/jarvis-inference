@@ -1,20 +1,13 @@
-"""Asynchronous, persistent task execution shared by all AKRBYTE products.
-
-The manager owns job state and lifecycle. Modality adapters are registered at
-startup; the built-in adapters cover chat, vision, embeddings and the existing
-local SD/TTS/Whisper services. Provider-specific adapters can be registered
-without changing the public task API.
-"""
+"""Unified asynchronous task execution and modality adapter registry."""
 from __future__ import annotations
 
 import asyncio
 import base64
 import json
 import logging
-import time
-import uuid
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
+from statistics import median
 from typing import Any
 
 import httpx
@@ -27,12 +20,21 @@ from inference.task_contracts import TaskJob, TaskRequest
 logger = logging.getLogger(__name__)
 TaskAdapter = Callable[[TaskRequest, str, str | None], Awaitable[dict[str, Any]]]
 _TERMINAL = {"succeeded", "failed", "cancelled"}
-_MEMORY: dict[str, dict[str, Any]] = {}\n_INPUTS: dict[str, dict[str, Any]] = {}
+_MEMORY: dict[str, dict[str, Any]] = {}
+_INPUTS: dict[str, dict[str, Any]] = {}
 _ADAPTERS: dict[str, TaskAdapter] = {}
+_CAPABILITY = {
+    "chat": "chat", "vision": "vision", "embedding": "embeddings",
+    "image_generation": "image_generation", "image_editing": "image_editing",
+    "video_generation": "video_generation", "image_to_video": "image_to_video",
+    "text_to_video": "text_to_video", "audio_speech": "audio_speech",
+    "audio_transcription": "audio_transcription", "ocr": "ocr",
+    "reranking": "reranking",
+}
+_LOCAL_PROVIDER_TYPES = {"llamacpp", "ollama", "local", "sd", "tts", "whisper"}
 
 
 def register_task_adapter(kind: str, adapter: TaskAdapter) -> None:
-    """Register an async modality adapter. Registration is deterministic by kind."""
     _ADAPTERS[kind] = adapter
 
 
@@ -44,63 +46,103 @@ def _store():
         return None
 
 
-def _key(job_id: str) -> str:
-    return f"inference_task:{job_id}"
-
-
 def _save(job: TaskJob) -> None:
     value = job.model_dump(mode="json")
     _MEMORY[job.id] = value
     store = _store()
     if store is not None:
-        store.kv_set(_key(job.id), value)
-    if job.metadata.get("idempotency_key"):
-        _MEMORY[f"idempotency:{job.metadata['tenant'] or 'shared'}:{job.metadata['idempotency_key']}"] = {"id": job.id}
+        store.kv_set(f"inference_task:{job.id}", value)
 
 
 def _load(job_id: str) -> TaskJob | None:
     value = _MEMORY.get(job_id)
     if value is None:
         store = _store()
-        value = store.kv_get(_key(job_id)) if store is not None else None
-    if not isinstance(value, dict):
-        return None
-    return TaskJob.model_validate(value)
+        value = store.kv_get(f"inference_task:{job_id}") if store is not None else None
+    return TaskJob.model_validate(value) if isinstance(value, dict) else None
+
+
+def _route_task_model(request: TaskRequest) -> str:
+    if request.kind == "batch":
+        return request.model or settings.default_model
+    registry = getattr(scheduler, "_registry", None)
+    if registry is None:
+        if request.constraints.policy in {"hosted_only", "prefer_hosted"}:
+            raise InferenceError("ROUTE_UNAVAILABLE", "Hosted routing requires a provider registry", False, 400)
+        return request.model or (settings.embedding_model if request.kind == "embedding" else settings.default_model)
+    capability = _CAPABILITY[request.kind]
+    policy = request.constraints.policy
+    candidates = []
+    for route in registry.routes.values():
+        if not route.supports(capability):
+            continue
+        runtime = registry.provider(route.provider)
+        if runtime is None:
+            continue
+        local = runtime.config.type in _LOCAL_PROVIDER_TYPES
+        if policy == "local_only" and not local:
+            continue
+        if policy == "hosted_only" and local:
+            continue
+        if request.model and route.id != request.model:
+            continue
+        candidates.append((route, local))
+    if not candidates:
+        raise InferenceError("ROUTE_UNAVAILABLE", f"No {capability} route satisfies policy '{policy}'", False, 400)
+    if request.model:
+        return candidates[0][0].id
+    # Historical latency, throughput and reliability form the benchmark score.
+    from inference.model_selection import benchmark_summary
+    stats = {row["model"]: row for row in benchmark_summary(limit=300)}
+    def score(item):
+        route, local = item
+        sample = stats.get(route.id, {})
+        locality = 0 if ((policy in {"prefer_local", "local_only"} and local) or
+                         (policy in {"prefer_hosted", "hosted_only"} and not local)) else 1
+        success = float(sample.get("success_rate") or 0) if sample.get("samples", 0) >= 3 else 0
+        tps = float(sample.get("median_tokens_per_second") or 0)
+        latency = float(sample.get("median_latency_ms") or 1e9)
+        return locality, -success, -tps, latency, route.id
+    return sorted(candidates, key=score)[0][0].id
 
 
 class TaskManager:
     def __init__(self) -> None:
         self._queue: asyncio.Queue[str] = asyncio.Queue(maxsize=max(1, settings.max_queue_size))
-        self._worker: asyncio.Task | None = None
+        self._workers: list[asyncio.Task] = []
         self._running: dict[str, asyncio.Task] = {}
-        self._cancelled: set[str] = set()
-        self._closed = False
+        self._closed = True
+        self._execution_limit = asyncio.Semaphore(max(1, min(4, settings.max_concurrent_requests)))
 
     def start(self) -> None:
-        if self._worker is None or self._worker.done():
-            self._closed = False
-            self._worker = asyncio.create_task(self._work(), name="inference-task-worker")
+        if self._workers and all(not worker.done() for worker in self._workers):
+            return
+        self._closed = False
+        self._workers = [
+            asyncio.create_task(self._work(), name=f"inference-task-worker-{index}")
+            for index in range(max(1, min(4, settings.max_concurrent_requests)))
+        ]
 
     async def close(self) -> None:
         self._closed = True
         for task in tuple(self._running.values()):
             task.cancel()
-        if self._worker is not None:
-            self._worker.cancel()
-            try:
-                await self._worker
-            except asyncio.CancelledError:
-                pass
-            self._worker = None
+        for worker in self._workers:
+            worker.cancel()
+        if self._workers:
+            await asyncio.gather(*self._workers, return_exceptions=True)
+        if self._running:
+            await asyncio.gather(*self._running.values(), return_exceptions=True)
+        self._workers.clear()
+        self._running.clear()
 
     def submit(self, request: TaskRequest, tenant: str | None, source: str) -> TaskJob:
         if self._closed:
-            raise InferenceError("TASK_SERVICE_UNAVAILABLE", "Task worker is shutting down", True, 503)
+            raise InferenceError("TASK_SERVICE_UNAVAILABLE", "Task worker is not running", True, 503)
         if request.idempotency_key:
             key = f"idempotency:{tenant or 'shared'}:{request.idempotency_key}"
-            previous = _MEMORY.get(key)
             store = _store()
-            previous = previous or (store.kv_get(key) if store is not None else None)
+            previous = _MEMORY.get(key) or (store.kv_get(key) if store is not None else None)
             if isinstance(previous, dict) and previous.get("id"):
                 existing = self.get(previous["id"], tenant)
                 if existing is not None:
@@ -113,11 +155,14 @@ class TaskManager:
             metadata={**request.metadata, "tenant": tenant or "", "source": source,
                       "idempotency_key": request.idempotency_key or ""},
         )
+        _INPUTS[job.id] = request.model_dump(mode="json")
+        store = _store()
+        if store is not None:
+            store.kv_set(f"inference_task_input:{job.id}", _INPUTS[job.id])
         _save(job)
         if request.idempotency_key:
             value = {"id": job.id}
             _MEMORY[f"idempotency:{tenant or 'shared'}:{request.idempotency_key}"] = value
-            store = _store()
             if store is not None:
                 store.kv_set(f"idempotency:{tenant or 'shared'}:{request.idempotency_key}", value)
         self._queue.put_nowait(job.id)
@@ -128,17 +173,21 @@ class TaskManager:
         if job is None:
             return None
         owner = job.metadata.get("tenant") or None
-        if tenant is not None and owner != tenant:
-            return None
-        return job
+        return job if tenant is None or owner == tenant else None
 
-    def update_progress(self, job_id: str, status: str, detail: dict[str, Any]) -> None:\n        job = _load(job_id)\n        if job is None or job.status in _TERMINAL:\n            return\n        normalized = status.lower()\n        job.progress = 0.5 if normalized == "processing" else max(job.progress, 0.1)\n        if detail.get("usage"):\n            job.usage = job.usage.model_validate(detail["usage"])\n        _save(job)\n\n    def cancel(self, job_id: str, tenant: str | None) -> TaskJob | None:
+    def update_progress(self, job_id: str, status: str, detail: dict[str, Any]) -> None:
+        job = _load(job_id)
+        if job is None or job.status in _TERMINAL:
+            return
+        job.progress = 0.5 if status.lower() == "processing" else max(job.progress, 0.1)
+        _save(job)
+
+    def cancel(self, job_id: str, tenant: str | None) -> TaskJob | None:
         job = self.get(job_id, tenant)
         if job is None:
             return None
         if job.status in _TERMINAL:
             return job
-        self._cancelled.add(job_id)
         task = self._running.get(job_id)
         if task is not None:
             task.cancel()
@@ -152,73 +201,99 @@ class TaskManager:
         while True:
             job_id = await self._queue.get()
             try:
-                if job_id in self._cancelled:
+                if job_id in self._running:
                     continue
-                job = _load(job_id)
-                if job is None or job.status != "queued":
-                    continue
-                task = asyncio.create_task(self._execute(job), name=f"task-{job_id}")
+                task = asyncio.create_task(self._execute(job_id), name=f"task-{job_id}")
                 self._running[job_id] = task
-                try:
-                    await task
-                except asyncio.CancelledError:
-                    current = _load(job_id)
-                    if current and current.status not in _TERMINAL:
-                        current.status = "cancelled"
-                        current.completed_at = datetime.now(UTC)
-                        _save(current)
-                finally:
-                    self._running.pop(job_id, None)
+                task.add_done_callback(lambda _task, key=job_id: self._running.pop(key, None))
             finally:
                 self._queue.task_done()
 
-    async def _execute(self, job: TaskJob) -> None:
-        job.status = "routing"
-        job.started_at = datetime.now(UTC)
-        _save(job)
-        request_data = job.metadata.get("_request")
-        # Request payload is stored separately so public job metadata never
-        # leaks prompt data; persistent job state contains the execution input.
-        store = _store()
-        persisted = store.kv_get(f"inference_task_input:{job.id}") if store is not None else None
-        request = TaskRequest.model_validate(persisted or request_data or {})
-        adapter = _ADAPTERS.get(request.kind)
-        if adapter is None:
-            job.status = "failed"
-            job.error = {"code": "CAPABILITY_UNSUPPORTED", "message": f"No adapter registered for {request.kind}"}
-            job.completed_at = datetime.now(UTC)
+    async def _execute(self, job_id: str) -> None:
+        async with self._execution_limit:
+            job = _load(job_id)
+            if job is None or job.status != "queued":
+                return
+            job.status = "routing"
+            job.started_at = datetime.now(UTC)
             _save(job)
+            store = _store()
+            request_data = _INPUTS.get(job_id)
+            if request_data is None and store is not None:
+                request_data = store.kv_get(f"inference_task_input:{job_id}")
+            try:
+                request = TaskRequest.model_validate(request_data or {})
+                request = request.model_copy(update={"model": _route_task_model(request)})
+                job.model = request.model
+                job.provider = self._provider_for(request.model)
+                _save(job)
+                await self._admit_resources(request, job.provider)
+                adapter = _ADAPTERS.get(request.kind)
+                if adapter is None:
+                    raise InferenceError("CAPABILITY_UNSUPPORTED", f"No adapter for {request.kind}", False, 400)
+                job.status = "running"
+                _save(job)
+                result = await adapter(request, job.id, job.metadata.get("tenant") or None)
+                job.result = result
+                job.progress = 1
+                job.status = "succeeded"
+                job.completed_at = datetime.now(UTC)
+                _save(job)
+            except asyncio.CancelledError:
+                current = _load(job_id)
+                if current and current.status not in _TERMINAL:
+                    current.status = "cancelled"
+                    current.completed_at = datetime.now(UTC)
+                    _save(current)
+                raise
+            except InferenceError as exc:
+                job.status = "failed"
+                job.error = {"code": exc.code, "message": exc.message, "retryable": exc.retryable}
+                job.completed_at = datetime.now(UTC)
+                _save(job)
+            except Exception as exc:
+                logger.exception("task execution failed: %s", job_id)
+                job.status = "failed"
+                job.error = {"code": "TASK_EXECUTION_FAILED", "message": type(exc).__name__}
+                job.completed_at = datetime.now(UTC)
+                _save(job)
+
+    def _provider_for(self, model: str | None) -> str | None:
+        registry = getattr(scheduler, "_registry", None)
+        route = registry.route(model) if registry is not None and model else None
+        return route.provider if route else None
+
+    async def _admit_resources(self, request: TaskRequest, provider: str | None) -> None:
+        registry = getattr(scheduler, "_registry", None)
+        runtime = registry.provider(provider) if registry is not None and provider else None
+        local = runtime is None or runtime.config.type in _LOCAL_PROVIDER_TYPES
+        if not local:
             return
-        try:
-            job.status = "running"
-            _save(job)
-            result = await adapter(request, job.id, job.metadata.get("tenant") or None)
-            job.result = result
-            job.progress = 1
-            job.status = "succeeded"
-            job.completed_at = datetime.now(UTC)
-            _save(job)
-        except asyncio.CancelledError:
-            raise
-        except InferenceError as exc:
-            job.status = "failed"
-            job.error = {"code": exc.code, "message": exc.message, "retryable": exc.retryable}
-            job.completed_at = datetime.now(UTC)
-            _save(job)
-        except Exception as exc:
-            logger.exception("task execution failed: %s", job.id)
-            job.status = "failed"
-            job.error = {"code": "TASK_EXECUTION_FAILED", "message": type(exc).__name__}
-            job.completed_at = datetime.now(UTC)
-            _save(job)
+        from inference import resources
+        deadline = asyncio.get_running_loop().time() + min(60.0, request.constraints.max_latency_seconds or 60.0)
+        while True:
+            resources.admit_request()
+            available = resources.memory_available_gb()
+            required = request.constraints.max_memory_gib or settings.memory_headroom_gb
+            if available >= required:
+                import psutil
+                cpu = await asyncio.to_thread(psutil.cpu_percent, 0.2)
+                limit = request.constraints.max_cpu_percent or 90.0
+                if cpu <= limit:
+                    return
+            if asyncio.get_running_loop().time() >= deadline:
+                raise InferenceError("RESOURCE_PRESSURE", "Local resource limits prevented task admission", True, 503)
+            await asyncio.sleep(2)
 
 
 async def _chat_adapter(request: TaskRequest, job_id: str, tenant: str | None) -> dict[str, Any]:
     payload = dict(request.input)
-    payload["model"] = request.model or payload.get("model") or settings.default_model
-    if request.kind == "vision":
-        payload.setdefault("stream", False)
-    return await scheduler.chat(payload, request_id=job_id, tenant=tenant, source="unified-task", allow_fallback=request.constraints.allow_fallback and request.constraints.policy not in {"local_only", "hosted_only"})
+    payload["model"] = request.model or settings.default_model
+    payload.setdefault("stream", False)
+    return await scheduler.chat(
+        payload, request_id=job_id, tenant=tenant, source="unified-task",
+        allow_fallback=request.constraints.allow_fallback and request.constraints.policy not in {"local_only", "hosted_only"},
+    )
 
 
 async def _embedding_adapter(request: TaskRequest, job_id: str, tenant: str | None) -> dict[str, Any]:
@@ -229,40 +304,36 @@ async def _embedding_adapter(request: TaskRequest, job_id: str, tenant: str | No
         raise InferenceError("INVALID_TASK_INPUT", "embedding input must be a string or list of strings", False, 400)
     model = request.model or settings.embedding_model
     vectors = await scheduler.embeddings(model, texts, request_id=job_id, source="unified-task")
-    return {"object": "list", "data": [{"object": "embedding", "index": i, "embedding": v} for i, v in enumerate(vectors)], "model": model}
+    return {"object": "list", "data": [{"object": "embedding", "index": i, "embedding": vector} for i, vector in enumerate(vectors)], "model": model}
 
 
 async def _http_adapter(request: TaskRequest, job_id: str, tenant: str | None) -> dict[str, Any]:
     kind = request.kind
     if kind in {"image_generation", "image_editing"}:
-        base = settings.sd_server_url
-        path = "/sdapi/v1/img2img" if kind == "image_editing" else "/sdapi/v1/txt2img"
-        payload = request.input
-        api_key = settings.sd_server_api_key
+        base, path, api_key = settings.sd_server_url, ("/sdapi/v1/img2img" if kind == "image_editing" else "/sdapi/v1/txt2img"), settings.sd_server_api_key
+        timeout = settings.sd_timeout_seconds
+        capability = kind
     elif kind == "audio_speech":
-        base = settings.tts_server_url
-        path = "/v1/audio/speech"
-        payload = request.input
-        api_key = settings.tts_server_api_key
+        base, path, api_key = settings.tts_server_url, "/v1/audio/speech", settings.tts_server_api_key
+        timeout, capability = settings.tts_timeout_seconds, kind
     else:
         raise InferenceError("CAPABILITY_UNSUPPORTED", f"No configured service adapter for {kind}", False, 400)
-    model = request.model or ("image" if kind == "image_generation" else "speech")
-    scheduler.validate_service_capability(model, "image_editing" if kind == "image_editing" else ("image_generation" if kind == "image_generation" else "audio_speech"))
+    model = request.model or ("image" if kind.startswith("image") else "speech")
+    scheduler.validate_service_capability(model, capability)
     async with scheduler.admit_service_task(model=model, request_id=job_id, kind=kind, tenant=tenant, source="unified-task"):
-        async with httpx.AsyncClient(timeout=settings.sd_timeout_seconds if kind == "image_generation" else settings.tts_timeout_seconds, trust_env=False) as client:
-            response = await client.post(f"{base}{path}", json=payload, headers={"Authorization": f"Bearer {api_key}"} if api_key else {})
+        async with httpx.AsyncClient(timeout=timeout, trust_env=False) as client:
+            response = await client.post(f"{base}{path}", json=request.input, headers={"Authorization": f"Bearer {api_key}"} if api_key else {})
     if response.status_code >= 400:
         raise InferenceError("UPSTREAM_ERROR", f"{kind} provider returned HTTP {response.status_code}", True, 502)
-    content_type = response.headers.get("content-type", "")
-    if "json" in content_type:
+    if "json" in response.headers.get("content-type", ""):
         return response.json()
-    return {"content_type": content_type, "data_base64": base64.b64encode(response.content).decode("ascii")}
+    return {"content_type": response.headers.get("content-type", "application/octet-stream"), "data_base64": base64.b64encode(response.content).decode("ascii")}
 
 
 async def _transcription_adapter(request: TaskRequest, job_id: str, tenant: str | None) -> dict[str, Any]:
     encoded = request.input.get("audio_base64")
     if not isinstance(encoded, str):
-        raise InferenceError("INVALID_TASK_INPUT", "audio_base64 is required for transcription", False, 400)
+        raise InferenceError("INVALID_TASK_INPUT", "audio_base64 is required", False, 400)
     try:
         audio = base64.b64decode(encoded, validate=True)
     except ValueError as exc:
@@ -271,10 +342,112 @@ async def _transcription_adapter(request: TaskRequest, job_id: str, tenant: str 
     scheduler.validate_service_capability(model, "audio_transcription")
     async with scheduler.admit_service_task(model=model, request_id=job_id, kind="audio_transcription", tenant=tenant, source="unified-task"):
         async with httpx.AsyncClient(timeout=settings.whisper_timeout_seconds, trust_env=False) as client:
-            response = await client.post(f"{settings.whisper_server_url}/v1/audio/transcriptions", files={"file": ("audio.bin", audio, "application/octet-stream")}, data={"model": model}, headers={"Authorization": f"Bearer {settings.whisper_server_api_key}"} if settings.whisper_server_api_key else {})
+            response = await client.post(
+                f"{settings.whisper_server_url}/v1/audio/transcriptions",
+                files={"file": ("audio.bin", audio, "application/octet-stream")},
+                data={"model": model},
+                headers={"Authorization": f"Bearer {settings.whisper_server_api_key}"} if settings.whisper_server_api_key else {},
+            )
     if response.status_code >= 400:
-        raise InferenceError("UPSTREAM_ERROR", f"transcription provider returned HTTP {response.status_code}", True, 502)
+        raise InferenceError("UPSTREAM_ERROR", "transcription provider returned an error", True, 502)
     return response.json()
+
+
+async def _kling_adapter(request: TaskRequest, job_id: str, tenant: str | None) -> dict[str, Any]:
+    registry = getattr(scheduler, "_registry", None)
+    route = registry.route(request.model or "") if registry is not None else None
+    runtime = registry.provider(route.provider) if route is not None else None
+    if runtime is None or not hasattr(runtime.backend, "generate"):
+        raise InferenceError("PROVIDER_UNAVAILABLE", "Configured video provider has no task adapter", False, 503)
+    kind, payload = request.kind, dict(request.input)
+    if kind == "video_generation":
+        kind = "image_to_video" if payload.get("contents") or payload.get("image_url") else "text_to_video"
+    if kind == "text_to_video" and not payload.get("prompt"):
+        raise InferenceError("INVALID_TASK_INPUT", "prompt is required", False, 400)
+    if kind == "image_to_video" and not payload.get("contents"):
+        image_url = payload.pop("image_url", None)
+        if not image_url:
+            raise InferenceError("INVALID_TASK_INPUT", "contents or image_url is required", False, 400)
+        payload["contents"] = [{"type": "first_frame", "url": image_url}]
+        if payload.get("prompt"):
+            payload["contents"].insert(0, {"type": "prompt", "text": payload.pop("prompt")})
+    def progress(status: str, detail: dict[str, Any]) -> None:
+        task_manager.update_progress(job_id, status, detail)
+    return await runtime.backend.generate(
+        kind=kind, model=route.upstream_model, payload=payload,
+        timeout_seconds=request.constraints.max_latency_seconds or 1200, progress=progress,
+    )
+
+
+async def _ocr_adapter(request: TaskRequest, job_id: str, tenant: str | None) -> dict[str, Any]:
+    payload = request.input
+    image = payload.get("image_url") or payload.get("image") or payload.get("image_base64")
+    if not image:
+        raise InferenceError("INVALID_TASK_INPUT", "image_url or image_base64 is required", False, 400)
+    image_url = image if str(image).startswith(("http", "data:")) else f"data:image/png;base64,{image}"
+    instruction = str(payload.get("instruction") or "Extract all visible text exactly and preserve reading order.")
+    return await _chat_adapter(request.model_copy(update={"kind": "vision", "input": {
+        "messages": [{"role": "user", "content": [{"type": "text", "text": instruction}, {"type": "image_url", "image_url": {"url": image_url}}]}]
+    }}), job_id, tenant)
+
+
+async def _rerank_adapter(request: TaskRequest, job_id: str, tenant: str | None) -> dict[str, Any]:
+    query, documents = request.input.get("query"), request.input.get("documents")
+    if not isinstance(query, str) or not isinstance(documents, list) or not documents or len(documents) > 100:
+        raise InferenceError("INVALID_TASK_INPUT", "query and 1-100 documents are required", False, 400)
+    prompt = "Rank documents by relevance. Return JSON with results [{index,score}] sorted descending. Scores are 0..1.\n" + json.dumps({"query": query, "documents": documents}, ensure_ascii=False)
+    return await _chat_adapter(request.model_copy(update={"kind": "chat", "input": {
+        "messages": [{"role": "user", "content": prompt}], "response_format": {"type": "json_object"}
+    }}), job_id, tenant)
+
+
+def _resolve_refs(value: Any, results: dict[str, Any]) -> Any:
+    if isinstance(value, dict):
+        if set(value) == {"$ref"}:
+            ref = str(value["$ref"])
+            if ref not in results:
+                raise InferenceError("BATCH_REFERENCE_INVALID", f"Unknown batch reference '{ref}'", False, 400)
+            return results[ref]
+        return {key: _resolve_refs(item, results) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_resolve_refs(item, results) for item in value]
+    return value
+
+
+async def _batch_adapter(request: TaskRequest, job_id: str, tenant: str | None) -> dict[str, Any]:
+    steps = request.input.get("steps")
+    if not isinstance(steps, list) or not 1 <= len(steps) <= 32:
+        raise InferenceError("INVALID_TASK_INPUT", "batch requires 1-32 steps", False, 400)
+    by_id = {}
+    for step in steps:
+        if not isinstance(step, dict) or not isinstance(step.get("id"), str) or not isinstance(step.get("kind"), str):
+            raise InferenceError("INVALID_TASK_INPUT", "each step requires id and kind", False, 400)
+        if step["id"] in by_id or step["kind"] not in _ADAPTERS or step["kind"] == "batch":
+            raise InferenceError("INVALID_TASK_INPUT", f"duplicate id or unsupported kind in step {step['id']}", False, 400)
+        by_id[step["id"]] = step
+    results: dict[str, Any] = {}
+    pending = set(by_id)
+    while pending:
+        ready = [key for key in pending if set(by_id[key].get("depends_on") or []).issubset(results)]
+        if not ready:
+            raise InferenceError("BATCH_DEPENDENCY_CYCLE", "batch has a dependency cycle or unknown dependency", False, 400)
+        async def run_step(key: str):
+            step = by_id[key]
+            child = request.model_copy(update={"kind": step["kind"], "model": step.get("model") or None, "input": _resolve_refs(step.get("input") or {}, results)})
+            child = child.model_copy(update={"model": _route_task_model(child)})
+            return key, await _ADAPTERS[step["kind"]](child, f"{job_id}_{key}", tenant)
+        completed = await asyncio.gather(*(run_step(key) for key in ready))
+        for key, result in completed:
+            results[key] = result
+            pending.remove(key)
+    return {"steps": results, "step_count": len(results)}
+
+
+class _TaskManagerProxy:
+    def update_progress(self, job_id: str, status: str, detail: dict[str, Any]) -> None:
+        manager = globals().get("task_manager")
+        if manager is not None:
+            manager.update_progress(job_id, status, detail)
 
 
 task_manager = TaskManager()
@@ -284,7 +457,10 @@ register_task_adapter("embedding", _embedding_adapter)
 register_task_adapter("image_generation", _http_adapter)
 register_task_adapter("image_editing", _http_adapter)
 register_task_adapter("audio_speech", _http_adapter)
-register_task_adapter("audio_transcription", _transcription_adapter)\nregister_task_adapter("video_generation", _kling_adapter)\nregister_task_adapter("text_to_video", _kling_adapter)\nregister_task_adapter("image_to_video", _kling_adapter)
+register_task_adapter("audio_transcription", _transcription_adapter)
+register_task_adapter("video_generation", _kling_adapter)
+register_task_adapter("text_to_video", _kling_adapter)
+register_task_adapter("image_to_video", _kling_adapter)
 register_task_adapter("ocr", _ocr_adapter)
 register_task_adapter("reranking", _rerank_adapter)
 register_task_adapter("batch", _batch_adapter)
