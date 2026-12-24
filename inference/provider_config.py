@@ -524,11 +524,15 @@ def _validate_aliases(
             or route.supports("image_generation")
             or route.supports("audio_speech")
             or route.supports("audio_transcription")
+            or route.supports("video_generation")
+            or route.supports("image_to_video")
+            or route.supports("text_to_video")
+            or route.supports("reranking")
         ):
             raise _error(
                 source,
                 f"aliases.{alias} target '{target}' must support chat, embeddings, "
-                "image_generation, audio_speech, or audio_transcription",
+                "image_generation, audio_speech, audio_transcription, video_generation, or reranking",
             )
 
 
