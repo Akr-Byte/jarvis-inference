@@ -109,7 +109,19 @@ _PROVIDER_KEYS = frozenset(
     }
 )
 _MODEL_KEYS = frozenset(
-    {"provider", "upstream_model", "capabilities", "fallback", "sampling", "context_length", "input_cost_per_million_tokens", "output_cost_per_million_tokens", "image_cost_usd", "video_cost_per_second_usd", "audio_cost_per_second_usd"}
+    {
+        "provider",
+        "upstream_model",
+        "capabilities",
+        "fallback",
+        "sampling",
+        "context_length",
+        "input_cost_per_million_tokens",
+        "output_cost_per_million_tokens",
+        "image_cost_usd",
+        "video_cost_per_second_usd",
+        "audio_cost_per_second_usd",
+    }
 )
 _TOP_LEVEL_KEYS = frozenset({"providers", "models", "embedding_model", "aliases"})
 
