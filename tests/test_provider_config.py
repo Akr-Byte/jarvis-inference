@@ -365,3 +365,16 @@ def test_model_pricing_rejects_negative_values() -> None:
     raw["models"]["gpt-4o-mini"]["input_cost_per_million_tokens"] = -0.1
     with pytest.raises(ProviderConfigError, match="non-negative number"):
         parse_provider_document(raw)
+
+
+
+def test_provider_example_declares_video_adapters_and_modalities() -> None:
+    example = Path(__file__).resolve().parents[1] / "config" / "providers.example.yaml"
+    clear_provider_cache()
+    document = load_provider_document(example)
+    assert document is not None
+    assert document.providers["kling"].type == "kling"
+    assert document.providers["runway"].type == "runway"
+    assert document.models["kling-text-to-video"].supports("text_to_video")
+    assert document.models["runway-image-to-video"].supports("image_to_video")
+    assert document.models["sd-image"].supports("image_editing")
