@@ -31,6 +31,7 @@ PROVIDER_TYPES = {
     "anthropic": "anthropic",
     "gemini": "gemini",
     "kling": "kling",
+    "runway": "runway",
     "google": "gemini",
 }
 CAPABILITIES = frozenset(
