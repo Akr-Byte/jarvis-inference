@@ -184,9 +184,16 @@ class TaskManager:
         if self._workers and all(not worker.done() for worker in self._workers):
             return
         self._closed = False
+        self._queue = asyncio.Queue(maxsize=max(1, settings.max_queue_size))
+        self._execution_limit = asyncio.Semaphore(max(1, min(4, settings.max_concurrent_requests)))
         store = _store()
-        if store is not None:
-            for _key, value in store.kv_list("inference_task:").items():
+        persisted_jobs = (
+            store.kv_list("inference_task:")
+            if store is not None
+            else {job_id: value for job_id, value in _MEMORY.items() if isinstance(value, dict) and value.get("object") == "inference.task"}
+        )
+        if persisted_jobs:
+            for _key, value in persisted_jobs.items():
                 if not isinstance(value, dict):
                     continue
                 job = TaskJob.model_validate(value)
