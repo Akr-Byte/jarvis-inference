@@ -28,6 +28,7 @@ TaskKind = Literal[
     "audio_transcription",
     "ocr",
     "reranking",
+    "batch",
 ]
 TaskStatus = Literal[
     "queued",
