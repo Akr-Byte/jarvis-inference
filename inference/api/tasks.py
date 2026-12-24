@@ -9,7 +9,7 @@ from fastapi import Header, HTTPException, Request
 
 from inference.api._common import _source_from_user_agent, router
 from inference.api.auth import _auth, _bearer
-from inference.task_contracts import TaskRequest
+from inference.task_contracts import TaskRequest\nfrom inference.config import settings
 from inference.task_jobs import task_manager
 
 
