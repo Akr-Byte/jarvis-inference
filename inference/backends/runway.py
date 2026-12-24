@@ -1,4 +1,5 @@
 """Runway asynchronous video generation adapter."""
+
 from __future__ import annotations
 
 import asyncio
