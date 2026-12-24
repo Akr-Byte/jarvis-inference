@@ -7,7 +7,6 @@ import json
 import logging
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
-from statistics import median
 from typing import Any
 
 import httpx
@@ -421,10 +420,15 @@ async def _kling_adapter(request: TaskRequest, job_id: str, tenant: str | None) 
             payload["contents"].insert(0, {"type": "prompt", "text": payload.pop("prompt")})
     def progress(status: str, detail: dict[str, Any]) -> None:
         task_manager.update_progress(job_id, status, detail)
-    return await runtime.backend.generate(
-        kind=kind, model=route.upstream_model, payload=payload,
-        timeout_seconds=request.constraints.max_latency_seconds or 1200, progress=progress,
-    )
+    async def generate():
+        return await runtime.backend.generate(
+            kind=kind, model=route.upstream_model, payload=payload,
+            timeout_seconds=request.constraints.max_latency_seconds or 1200, progress=progress,
+        )
+    if runtime.semaphore is None:
+        return await generate()
+    async with runtime.semaphore:
+        return await generate()
 
 
 async def _ocr_adapter(request: TaskRequest, job_id: str, tenant: str | None) -> dict[str, Any]:
