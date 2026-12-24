@@ -32,6 +32,9 @@ class FakeRegistry:
     def provider(self, name: str):
         return self.providers.get(name)
 
+    def route(self, name: str):
+        return self.routes.get(name)
+
 
 def test_local_only_policy_never_selects_hosted(monkeypatch):
     monkeypatch.setattr(task_jobs.scheduler, "_registry", FakeRegistry(), raising=False)
