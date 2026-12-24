@@ -58,12 +58,15 @@ class RunwayVideoBackend:
         try:
             while asyncio.get_running_loop().time() < deadline:
                 await asyncio.sleep(5)
-                response = await self._client.get(
-                    f"{self.base_url}/v1/tasks/{quote(str(task_id), safe='')}",
-                    headers=self._headers(),
-                )
-                response.raise_for_status()
-                task = response.json()
+                try:
+                    response = await self._client.get(
+                        f"{self.base_url}/v1/tasks/{quote(str(task_id), safe='')}",
+                        headers=self._headers(),
+                    )
+                    response.raise_for_status()
+                    task = response.json()
+                except httpx.HTTPError as exc:
+                    raise InferenceError("PROVIDER_ERROR", "Runway task polling failed", True, 502) from exc
                 status = str(task.get("status") or "").upper()
                 if progress is not None:
                     progress(status.lower(), task)
