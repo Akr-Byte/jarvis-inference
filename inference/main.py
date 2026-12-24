@@ -31,7 +31,7 @@ from inference.config import (
 )
 from inference.errors import InferenceError
 from inference.llamacpp_runtime import runtime, validate_runtime_tuning
-from inference.scheduler import scheduler
+from inference.scheduler import scheduler\nfrom inference.task_jobs import task_manager
 
 
 def _ids_from_header_getter(get):
