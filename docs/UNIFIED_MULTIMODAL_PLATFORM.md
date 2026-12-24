@@ -94,3 +94,29 @@ usage. A workflow must not bypass per-provider or per-tenant admission limits.
 5. Add benchmark-driven selection and DAG batch execution.
 
 The existing synchronous APIs remain compatibility surfaces throughout rollout.
+
+
+## Implemented task API
+
+The unified asynchronous surface is:
+- `POST /v1/tasks` — submit a `TaskRequest`, returns HTTP 202 and a durable job id.
+- `GET /v1/tasks/{job_id}` — poll state, progress, result, error and usage.
+- `DELETE /v1/tasks/{job_id}` — cancel queued/running work.
+- `GET /v1/capabilities` — discover provider/model capability declarations.
+- `GET /v1/benchmarks` — inspect historical per-model success, median latency and throughput.
+- `GET /v1/usage/budget` — inspect the authenticated tenant's spend budget.
+
+Task jobs and their inputs are persisted in the configured SQLite shared store. Queued jobs are recovered after restart; jobs interrupted while running are marked failed with a retryable worker-restart error. Without `INFERENCE_SHARED_STORE`, persistence is process-local only and does not survive restart.
+
+Supported built-in task adapters include chat, vision, embeddings, SD txt2img/img2img, TTS, Whisper transcription, OCR via a vision-capable chat route, LLM-assisted reranking, Kling text/image-to-video, and dependency-aware batch workflows. Batch input is `{ "steps": [{ "id": "step-id", "kind": "chat", "input": { ... }, "depends_on": [] }] }`; a value shaped as `{ "$ref": "step-id" }` injects a completed step's result. Maximum batch size is 32 steps.
+
+Kling uses the current document API: POST `/text-to-video/{model}` or `/image-to-video/{model}`, then polls GET `/tasks?task_ids=...`. Configure a provider with `type: kling`, `base_url: https://api-singapore.klingai.com`, and `api_key_env: KLING_API_KEY`. The provider supports the model route's `upstream_model` as the Kling model slug.
+
+## Privacy, scheduling and billing configuration
+
+- `local_only` and `hosted_only` policies reject incompatible routes and disable chat fallback, preventing silent privacy-boundary crossings.
+- Local tasks are admitted against the existing memory headroom guard and a CPU ceiling (request override via `max_cpu_percent`, default 90%). Local work waits briefly for headroom and then fails with `RESOURCE_PRESSURE` rather than overcommitting the host.
+- Provider `max_concurrency` limits apply to Kling jobs; all task workers are bounded by the global inference concurrency and queue limits.
+- Per-model optional price fields: `input_cost_per_million_tokens`, `output_cost_per_million_tokens`, `image_cost_usd`, `video_cost_per_second_usd`, and `audio_cost_per_second_usd`. These are operator-supplied prices; no provider price is assumed.
+- `INFERENCE_TENANT_BUDGET_USD` accepts comma-separated `tenant=amount` entries, e.g. `tenant-a=25,tenant-b=100`. Reservations and settlement are transactional in the shared SQLite store. A task-level `max_cost_usd` rejects estimates above its cap. Configure model pricing to enforce accurate hosted spend estimates.
+- Automatic selection uses capability declarations and historical benchmark records; with insufficient samples, policy locality is the deterministic cold-start preference.
