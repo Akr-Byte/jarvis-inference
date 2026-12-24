@@ -13,6 +13,7 @@ from inference.backends.anthropic import AnthropicBackend
 from inference.backends.gemini import GeminiBackend
 from inference.backends.kling import KlingVideoBackend
 from inference.backends.llamacpp import LlamaCppBackend
+from inference.backends.runway import RunwayVideoBackend
 from inference.backends.ollama import OllamaBackend
 from inference.backends.openai_compatible import OpenAICompatibleBackend
 from inference.circuit import CircuitBreaker
@@ -148,6 +149,10 @@ class ProviderRegistry:
                 )
             elif config.type == "kling":
                 backend = KlingVideoBackend(
+                    config.base_url, api_key=api_key, timeout_seconds=timeout
+                )
+            elif config.type == "runway":
+                backend = RunwayVideoBackend(
                     config.base_url, api_key=api_key, timeout_seconds=timeout
                 )
             elif config.type == "gemini":
