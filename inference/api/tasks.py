@@ -30,7 +30,9 @@ async def submit_task(request: Request, authorization: str | None = Header(defau
 
 
 @router.get("/v1/tasks/{job_id}")
-async def get_task(job_id: str, request: Request, authorization: str | None = Header(default=None)):
+async def get_task(
+    job_id: str, request: Request, authorization: str | None = Header(default=None)
+):
     tenant = await _auth(_bearer(authorization), request)
     job = task_manager.get(job_id, tenant)
     if job is None:
@@ -39,7 +41,9 @@ async def get_task(job_id: str, request: Request, authorization: str | None = He
 
 
 @router.delete("/v1/tasks/{job_id}")
-async def cancel_task(job_id: str, request: Request, authorization: str | None = Header(default=None)):
+async def cancel_task(
+    job_id: str, request: Request, authorization: str | None = Header(default=None)
+):
     tenant = await _auth(_bearer(authorization), request)
     job = task_manager.cancel(job_id, tenant)
     if job is None:
@@ -48,40 +52,58 @@ async def cancel_task(job_id: str, request: Request, authorization: str | None =
 
 
 @router.get("/v1/capabilities")
-async def list_capabilities(request: Request, authorization: str | None = Header(default=None)):
+async def list_capabilities(
+    request: Request, authorization: str | None = Header(default=None)
+):
     await _auth(_bearer(authorization), request)
     registry = getattr(scheduler, "_registry", None)
     if registry is None:
-        return {"providers": {}, "models": [{"id": settings.default_model, "capabilities": ["chat"]}]}
+        return {
+            "providers": {},
+            "models": [{"id": settings.default_model, "capabilities": ["chat"]}],
+        }
     return {
         "providers": scheduler.providers_status(),
         "aliases": dict(registry.aliases),
         "models": [
-            {"id": route.id, "provider": route.provider, "upstream_model": route.upstream_model,
-             "capabilities": list(route.capabilities), "fallback": list(route.fallback)}
+            {
+                "id": route.id,
+                "provider": route.provider,
+                "upstream_model": route.upstream_model,
+                "capabilities": list(route.capabilities),
+                "fallback": list(route.fallback),
+            }
             for route in registry.routes.values()
         ],
     }
 
 
 @router.get("/v1/benchmarks")
-async def list_benchmarks(request: Request, authorization: str | None = Header(default=None)):
+async def list_benchmarks(
+    request: Request, authorization: str | None = Header(default=None)
+):
     tenant = await _auth(_bearer(authorization), request)
     from inference.model_selection import benchmark_summary
+
     return {"object": "list", "data": benchmark_summary(tenant=tenant)}
 
 
 @router.get("/v1/usage/budget")
-async def tenant_budget(request: Request, authorization: str | None = Header(default=None)):
+async def tenant_budget(
+    request: Request, authorization: str | None = Header(default=None)
+):
     tenant = await _auth(_bearer(authorization), request)
     if tenant is None:
         raise HTTPException(403, "tenant budget is available only for tenant credentials")
     from inference.billing import budget_status
+
     return budget_status(tenant) or {"configured": False}
 
 
 @router.post("/v1/benchmarks/run")
-async def run_benchmarks(request: Request, authorization: str | None = Header(default=None)):
+async def run_benchmarks(
+    request: Request, authorization: str | None = Header(default=None)
+):
     _require_admin(request)
     try:
         body = await request.json()
@@ -90,23 +112,49 @@ async def run_benchmarks(request: Request, authorization: str | None = Header(de
     models = body.get("models") if isinstance(body, dict) else None
     registry = getattr(scheduler, "_registry", None)
     if models is None:
-        models = [route.id for route in registry.routes.values() if route.supports("chat")] if registry else [settings.default_model]
-    if not isinstance(models, list) or not models or len(models) > 20 or not all(isinstance(model, str) for model in models):
+        models = (
+            [route.id for route in registry.routes.values() if route.supports("chat")]
+            if registry
+            else [settings.default_model]
+        )
+    if (
+        not isinstance(models, list)
+        or not models
+        or len(models) > 20
+        or not all(isinstance(model, str) for model in models)
+    ):
         raise HTTPException(400, "models must be a non-empty array of at most 20 model ids")
     results = []
     for model in models:
         started = time.perf_counter()
         try:
             response = await scheduler.chat(
-                {"model": model, "stream": False, "max_tokens": 64,
-                 "messages": [{"role": "user", "content": "Reply with exactly: benchmark-ok"}]},
-                source="admin-benchmark", allow_fallback=False,
+                {
+                    "model": model,
+                    "stream": False,
+                    "max_tokens": 64,
+                    "messages": [
+                        {"role": "user", "content": "Reply with exactly: benchmark-ok"}
+                    ],
+                },
+                source="admin-benchmark",
+                allow_fallback=False,
             )
-            results.append({"model": model, "status": "succeeded",
-                            "latency_ms": round((time.perf_counter() - started) * 1000, 2),
-                            "usage": response.get("usage", {})})
+            results.append(
+                {
+                    "model": model,
+                    "status": "succeeded",
+                    "latency_ms": round((time.perf_counter() - started) * 1000, 2),
+                    "usage": response.get("usage", {}),
+                }
+            )
         except Exception as exc:
-            results.append({"model": model, "status": "failed",
-                            "latency_ms": round((time.perf_counter() - started) * 1000, 2),
-                            "error": type(exc).__name__})
+            results.append(
+                {
+                    "model": model,
+                    "status": "failed",
+                    "latency_ms": round((time.perf_counter() - started) * 1000, 2),
+                    "error": type(exc).__name__,
+                }
+            )
     return {"object": "benchmark_run", "data": results}
