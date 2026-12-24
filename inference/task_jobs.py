@@ -63,7 +63,7 @@ def _load(job_id: str) -> TaskJob | None:
 
 def _route_task_model(request: TaskRequest) -> str:
     if request.kind == "batch":
-        return request.model or settings.default_model
+        return request.model
     registry = getattr(scheduler, "_registry", None)
     if registry is None:
         if request.constraints.policy in {"hosted_only", "prefer_hosted"}:
@@ -254,7 +254,8 @@ class TaskManager:
                 job.model = request.model
                 job.provider = self._provider_for(request.model)
                 _save(job)
-                await self._admit_resources(request, job.provider)
+                if request.kind != "batch":
+                    await self._admit_resources(request, job.provider)
                 estimate = billing.reserve(tenant, job_id, request, request.model)
                 job.usage.estimated_cost_usd = estimate
                 _save(job)
@@ -489,6 +490,7 @@ async def _batch_adapter(request: TaskRequest, job_id: str, tenant: str | None) 
             step = by_id[key]
             child = request.model_copy(update={"kind": step["kind"], "model": step.get("model") or None, "input": _resolve_refs(step.get("input") or {}, results)})
             child = child.model_copy(update={"model": _route_task_model(child)})
+            await task_manager._admit_resources(child, task_manager._provider_for(child.model))
             result = await _ADAPTERS[step["kind"]](child, f"{job_id}_{key}", tenant)
             from inference.billing import estimate_cost
             cost = estimate_cost(child, child.model, result)
