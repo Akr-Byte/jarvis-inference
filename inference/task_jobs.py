@@ -3,9 +3,9 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import ipaddress
 import json
 import logging
-import ipaddress
 import socket
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
