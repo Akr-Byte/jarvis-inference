@@ -41,3 +41,27 @@ async def cancel_task(job_id: str, request: Request, authorization: str | None =
     if job is None:
         raise HTTPException(404, "task not found")
     return job
+
+
+@router.get("/v1/capabilities")
+async def list_capabilities(request: Request, authorization: str | None = Header(default=None)):
+    await _auth(_bearer(authorization), request)
+    from inference.scheduler import scheduler
+    registry = getattr(scheduler, "_registry", None)
+    if registry is None:
+        return {"providers": {}, "models": [{"id": settings.default_model, "capabilities": ["chat"]}]}
+    return {
+        "providers": scheduler.providers_status(),
+        "models": [
+            {"id": route.id, "provider": route.provider, "upstream_model": route.upstream_model,
+             "capabilities": list(route.capabilities), "fallback": list(route.fallback)}
+            for route in registry.routes.values()
+        ],
+    }
+
+
+@router.get("/v1/benchmarks")
+async def list_benchmarks(request: Request, authorization: str | None = Header(default=None)):
+    tenant = await _auth(_bearer(authorization), request)
+    from inference.model_selection import benchmark_summary
+    return {"object": "list", "data": benchmark_summary(tenant=tenant)}
