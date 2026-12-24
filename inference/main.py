@@ -165,7 +165,12 @@ async def lifespan(_: FastAPI):
     if settings.llamacpp_managed:
         await runtime.start()
     scheduler.start_sweeper()
+    task_manager.start()
     yield
+    try:
+        await asyncio.wait_for(task_manager.close(), timeout=settings.shutdown_timeout_seconds)
+    except TimeoutError:
+        pass
     try:
         await asyncio.wait_for(scheduler.close(), timeout=settings.shutdown_timeout_seconds)
     except TimeoutError:
