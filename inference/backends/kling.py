@@ -31,7 +31,9 @@ class KlingVideoBackend:
 
     def _headers(self) -> dict[str, str]:
         if not self.api_key:
-            raise InferenceError("PROVIDER_UNAVAILABLE", "Kling API key is not configured", False, 503)
+            raise InferenceError(
+                "PROVIDER_UNAVAILABLE", "Kling API key is not configured", False, 503
+            )
         return {"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"}
 
     async def generate(
@@ -50,7 +52,9 @@ class KlingVideoBackend:
             endpoint = f"/image-to-video/{quote(model, safe='.-')}"
             body = dict(payload)
         else:
-            raise InferenceError("CAPABILITY_UNSUPPORTED", f"Kling does not support {kind}", False, 400)
+            raise InferenceError(
+                "CAPABILITY_UNSUPPORTED", f"Kling does not support {kind}", False, 400
+            )
         try:
             response = await self._client.post(
                 self.base_url + endpoint, json=body, headers=self._headers()
@@ -58,12 +62,21 @@ class KlingVideoBackend:
             response.raise_for_status()
             submitted = response.json()
         except httpx.HTTPError as exc:
-            raise InferenceError("PROVIDER_ERROR", "Kling task submission failed", True, 502) from exc
+            raise InferenceError(
+                "PROVIDER_ERROR", "Kling task submission failed", True, 502
+            ) from exc
         if submitted.get("code", 0) not in (0, None):
-            raise InferenceError("PROVIDER_ERROR", str(submitted.get("message") or "Kling rejected task"), False, 502)
+            raise InferenceError(
+                "PROVIDER_ERROR",
+                str(submitted.get("message") or "Kling rejected task"),
+                False,
+                502,
+            )
         task_id = (submitted.get("data") or {}).get("id")
         if not task_id:
-            raise InferenceError("PROVIDER_ERROR", "Kling response did not contain a task id", True, 502)
+            raise InferenceError(
+                "PROVIDER_ERROR", "Kling response did not contain a task id", True, 502
+            )
         deadline = asyncio.get_running_loop().time() + max(1.0, timeout_seconds)
         while asyncio.get_running_loop().time() < deadline:
             await asyncio.sleep(5)
@@ -76,9 +89,16 @@ class KlingVideoBackend:
                 poll.raise_for_status()
                 envelope = poll.json()
             except httpx.HTTPError as exc:
-                raise InferenceError("PROVIDER_ERROR", "Kling task polling failed", True, 502) from exc
+                raise InferenceError(
+                    "PROVIDER_ERROR", "Kling task polling failed", True, 502
+                ) from exc
             if envelope.get("code", 0) not in (0, None):
-                raise InferenceError("PROVIDER_ERROR", str(envelope.get("message") or "Kling polling error"), True, 502)
+                raise InferenceError(
+                    "PROVIDER_ERROR",
+                    str(envelope.get("message") or "Kling polling error"),
+                    True,
+                    502,
+                )
             rows = envelope.get("data") or []
             row = rows[0] if rows else {}
             status = str(row.get("status") or "").lower()
@@ -88,4 +108,6 @@ class KlingVideoBackend:
                 return {"provider": "kling", "provider_task_id": task_id, "output": row}
             if status == "failed":
                 raise InferenceError("PROVIDER_TASK_FAILED", str(row.get("message") or "Kling generation failed"), False, 502)
-        raise InferenceError("PROVIDER_TIMEOUT", "Kling generation exceeded the task deadline", True, 504)
+        raise InferenceError(
+            "PROVIDER_TIMEOUT", "Kling generation exceeded the task deadline", True, 504
+        )
