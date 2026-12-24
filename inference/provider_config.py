@@ -446,6 +446,7 @@ def _parse_model(model_id: str, raw: Any, source: str | None) -> ModelRoute:
     context_length = _positive_int(
         data.get("context_length"), f"models.{model_id}.context_length", source
     )
+
     def price(field: str) -> float | None:
         value = data.get(field)
         if value is None:
