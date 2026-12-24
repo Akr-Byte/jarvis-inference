@@ -55,6 +55,7 @@ async def list_capabilities(request: Request, authorization: str | None = Header
         return {"providers": {}, "models": [{"id": settings.default_model, "capabilities": ["chat"]}]}
     return {
         "providers": scheduler.providers_status(),
+        "aliases": dict(registry.aliases),
         "models": [
             {"id": route.id, "provider": route.provider, "upstream_model": route.upstream_model,
              "capabilities": list(route.capabilities), "fallback": list(route.fallback)}
