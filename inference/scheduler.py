@@ -1117,7 +1117,7 @@ class Scheduler:
                     route, payload, request_id, tenant=tenant, actor=actor, source=source
                 )
             except InferenceError as exc:
-                fallback = self._fallback_route(route, attempted, exc)
+                fallback = self._fallback_route(route, attempted, exc) if allow_fallback else None
                 if fallback is None:
                     raise
                 FALLBACKS.labels(
