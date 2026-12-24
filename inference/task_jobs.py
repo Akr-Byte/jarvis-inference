@@ -218,7 +218,7 @@ async def _chat_adapter(request: TaskRequest, job_id: str, tenant: str | None) -
     payload["model"] = request.model or payload.get("model") or settings.default_model
     if request.kind == "vision":
         payload.setdefault("stream", False)
-    return await scheduler.chat(payload, request_id=job_id, tenant=tenant, source="unified-task")
+    return await scheduler.chat(payload, request_id=job_id, tenant=tenant, source="unified-task", allow_fallback=request.constraints.allow_fallback and request.constraints.policy not in {"local_only", "hosted_only"})
 
 
 async def _embedding_adapter(request: TaskRequest, job_id: str, tenant: str | None) -> dict[str, Any]:
