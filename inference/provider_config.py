@@ -29,7 +29,7 @@ PROVIDER_TYPES = {
     "openai_compatible": "openai_compatible",
     "openai-compatible": "openai_compatible",
     "anthropic": "anthropic",
-    "gemini": "gemini",
+    "gemini": "gemini",\n    "kling": "kling",
     "google": "gemini",
 }
 CAPABILITIES = frozenset(
