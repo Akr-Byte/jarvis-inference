@@ -1,4 +1,5 @@
 """Unified asynchronous task execution and modality adapter registry."""
+
 from __future__ import annotations
 
 import asyncio
@@ -174,12 +175,7 @@ async def _notify_callback(url: str | None, job: TaskJob) -> None:
         return
     try:
         parsed = urlsplit(url)
-        if (
-            parsed.scheme != "https"
-            or not parsed.hostname
-            or parsed.username
-            or parsed.password
-        ):
+        if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
             return
         addresses = await asyncio.to_thread(
             socket.getaddrinfo, parsed.hostname, parsed.port or 443, type=socket.SOCK_STREAM
@@ -409,6 +405,7 @@ class TaskManager:
             tenant = job.metadata.get("tenant") or None
             callback_url = None
             from inference import billing
+
             try:
                 request = TaskRequest.model_validate(request_data or {})
                 callback_url = request.callback_url
@@ -507,6 +504,7 @@ class TaskManager:
     async def _record_run(self, job: TaskJob) -> None:
         try:
             from inference.runs import arecord_run
+
             usage = job.usage
             wall = 0.0
             if job.started_at is not None and job.completed_at is not None:
@@ -549,6 +547,7 @@ class TaskManager:
         if not local:
             return
         from inference import resources
+
         deadline = asyncio.get_running_loop().time() + min(
             60.0, request.constraints.max_latency_seconds or 60.0
         )
@@ -558,6 +557,7 @@ class TaskManager:
             required = request.constraints.max_memory_gib or settings.memory_headroom_gb
             if available >= required:
                 import psutil
+
                 cpu = await asyncio.to_thread(psutil.cpu_percent, 0.2)
                 limit = request.constraints.max_cpu_percent or 90.0
                 if cpu <= limit:
