@@ -83,6 +83,13 @@ class SharedStore:
         except ValueError:
             return default
 
+    def kv_delete(self, key: str) -> None:
+        """Delete one persisted key/value record."""
+        with _lock:
+            assert self._conn
+            self._conn.execute("DELETE FROM kv WHERE key=?", (key,))
+            self._conn.commit()
+
     def kv_list(self, prefix: str) -> dict[str, Any]:
         """Return persisted JSON values whose keys start with prefix."""
         with _lock:
