@@ -31,6 +31,7 @@ jobs:
       - run: python -m ruff format --check .
       - run: bash -n scripts/*.sh
       - run: sh -n modules/llama/entrypoint.sh
+      - run: sh -n modules/stable-diffusion/upstream-entrypoint.sh
       - run: python scripts/check_release_consistency.py
 
   test:
