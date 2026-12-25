@@ -255,7 +255,7 @@ function renderProviders(providers, sys) {
   if (!entries.length) { setHtmlIfChanged('providers', $('providers'), '<p class="muted">No providers reported.</p>'); return; }
   const ctxByProvider = {};
   for (const c of (sys && sys.context_by_provider) || []) ctxByProvider[c.provider] = c;
-  const head = ['Provider','Health','Circuit','Active','Concurrency limit','Backend slots','Models'];
+  const head = ['Provider','Type','Health','Circuit','Active','Concurrency limit','Backend slots','Models'];
   const body = entries.map(([name,p]) => {
     const circuit = p.circuit ? (p.circuit.state || (p.circuit.open ? 'open' : 'closed')) : '-';
     const models = Array.isArray(p.models) ? p.models.join(', ') : '-';
@@ -264,9 +264,12 @@ function renderProviders(providers, sys) {
     const backendSlots = ctx
       ? `${ctx.processing_count}/${ctx.backend_slots} busy · effective ${ctx.effective_limit != null ? ctx.effective_limit : '-'}`
       : '-';
+    const vidHint = (p.type === 'local_video' && !p.health)
+      ? ' title="Install the .[video] extra (diffusers/torch) and a GPU model to enable local video"' : '';
     return '<tr>' +
       `<td>${esc(name)}</td>` +
-      `<td><span class="badge ${p.health ? 'live' : 'err'}">${p.health ? 'healthy' : 'unhealthy'}</span></td>` +
+      `<td class="small">${esc(p.type || '-')}</td>` +
+      `<td${vidHint}><span class="badge ${p.health ? 'live' : 'err'}">${p.health ? 'healthy' : 'unhealthy'}</span></td>` +
       `<td>${esc(circuit)}</td><td class="num">${fmtInt(p.active_requests)}</td>` +
       `<td class="num">${limit!=null ? fmtInt(limit) : '-'}</td>` +
       `<td class="small">${esc(backendSlots)}</td>` +

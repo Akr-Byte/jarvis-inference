@@ -80,7 +80,8 @@ class LocalVideoBackend:
             if os.getenv("INFERENCE_LOCAL_VIDEO_CPU_OFFLOAD", "true").lower() == "true":
                 pipeline.enable_model_cpu_offload()
             else:
-                pipeline.to(os.getenv("INFERENCE_LOCAL_VIDEO_DEVICE", "cuda"))
+                default_device = "cuda" if torch.cuda.is_available() else "cpu"
+                pipeline.to(os.getenv("INFERENCE_LOCAL_VIDEO_DEVICE", default_device))
         except Exception as exc:  # pragma: no cover - requires model/GPU
             raise InferenceError(
                 "PROVIDER_UNAVAILABLE",
