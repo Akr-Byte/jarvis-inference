@@ -82,6 +82,8 @@ chmod 644 config/providers.yaml
 
 # start
 docker compose -f docker-compose.newsroom-vm.yml pull llama-small-server llama-embed-server
+# Optional; pull SD only when image generation is needed:
+docker compose -f docker-compose.newsroom-vm.yml --profile image-generation pull sd-server
 docker compose -f docker-compose.newsroom-vm.yml build jarvis-inference
 docker compose -f docker-compose.newsroom-vm.yml up -d
 
