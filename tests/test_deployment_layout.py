@@ -133,7 +133,6 @@ def test_dedicated_nomic_embedding_engine_is_standard_in_both_profiles() -> None
 def test_provider_config_permissions_allow_container_app_user() -> None:
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     production = (ROOT / "docs" / "PRODUCTION.md").read_text(encoding="utf-8")
-    compose = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
     dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
     script = (ROOT / "scripts" / "test_provider_container.sh").read_text(encoding="utf-8")
 
