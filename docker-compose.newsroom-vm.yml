@@ -5,7 +5,9 @@ name: jarvis-inference
 #
 # Usage:
 #   cp config/providers.nomic-embeddings.example.yaml config/providers.yaml
-#   docker compose -f docker-compose.newsroom-vm.yml up -d --build
+#   docker compose -f docker-compose.newsroom-vm.yml pull llama-small-server llama-embed-server
+  docker compose -f docker-compose.newsroom-vm.yml build jarvis-inference
+  docker compose -f docker-compose.newsroom-vm.yml up -d
 #
 # Notes:
 # - Text chat is the primary load (2 parallel slots). Image generation is
@@ -90,7 +92,7 @@ services:
       start_period: 120s
 
   sd-server:
-    # Expensive C++ engine; opt in so normal text/embedding deployment skips it.
+    # Optional upstream engine; pull/start only with the image-generation profile.
     profiles: ["image-generation"]
     image: ${SD_CPP_IMAGE:-ghcr.io/leejet/stable-diffusion.cpp:master}
     entrypoint: ["/bin/sh", "/opt/jarvis/sd-entrypoint.sh"]
@@ -102,7 +104,6 @@ services:
       - "${SD_BIND_HOST:-0.0.0.0}:${SD_SERVER_PORT:-8095}:8080"
     volumes:
       - ./modules/stable-diffusion/upstream-entrypoint.sh:/opt/jarvis/sd-entrypoint.sh:ro
-      - ./modules/llama/entrypoint.sh:/opt/jarvis/llama-entrypoint.sh:ro
       - ${MODEL_DIRECTORY:-~/models}:/models:ro
     cpus: 2
     mem_limit: 6g
