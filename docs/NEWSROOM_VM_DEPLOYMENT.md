@@ -34,9 +34,7 @@ Swap can reduce the chance of an out-of-memory kill, but it does not make infere
 
 `docker-compose.newsroom-vm.yml` is currently configured as a **larger reference profile**, not a validated 8 GiB profile. Its declared per-container memory limits are 7 GiB (Gemma), 1 GiB (Nomic), 6 GiB (SDXL), and 1 GiB (gateway); these limits are not reservations, but they can collectively exceed the VM's physical RAM. It also configures CPU quotas totaling more than 2 CPUs.
 
-**Do not run `docker compose -f docker-compose.newsroom-vm.yml build jarvis-inference
-docker compose -f docker-compose.newsroom-vm.yml up -d \
-  llama-small-server llama-embed-server jarvis-inference` on the 8 GiB VM**, because that starts the SD service as well. Use the service-specific commands below to start only the text + embedding profile. The current Compose resource limits still need a dedicated small-VM tuning/validation change before treating this file as a turnkey 8 GiB production deployment.
+**Do not use a blanket `docker compose up -d --build` deployment on the 8 GiB VM.** Use the service-specific commands below so only text + embeddings start, and SD remains opt-in behind its profile. The current Compose resource limits still need a dedicated small-VM tuning/validation change before treating this file as a turnkey 8 GiB production deployment.
 
 ### Text + embedding mode (default for the 8 GiB VM)
 
