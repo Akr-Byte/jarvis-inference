@@ -54,6 +54,18 @@ jobs:
       - name: Provider-config container startup smoke test
         if: github.event_name != 'pull_request'
         run: bash scripts/test_provider_container.sh
+      - name: Build and smoke-test OCR sidecar
+        run: |
+          docker build -f modules/ocr-server/Dockerfile -t jarvis-ocr:ci modules/ocr-server
+          docker run -d --name jarvis-ocr-ci -p 127.0.0.1:18096:8080 jarvis-ocr:ci
+          trap 'docker rm -f jarvis-ocr-ci >/dev/null 2>&1 || true' EXIT
+          for attempt in {1..20}; do
+            if curl -fsS http://127.0.0.1:18096/health >/dev/null; then break; fi
+            sleep 2
+          done
+          curl -fsS http://127.0.0.1:18096/health | grep -q '"engine":"tesseract"'
+          python -c "from PIL import Image; Image.new('RGB', (32, 32), 'white').save('/tmp/ocr-smoke.png')"
+          curl -fsS -F "file=@/tmp/ocr-smoke.png" http://127.0.0.1:18096/ocr | grep -q '"engine":"tesseract"'
       - run: python -m pytest -q --cov=inference --cov-report=term-missing --cov-fail-under=70
       - name: Write commit-bound certification manifest
         if: always()
