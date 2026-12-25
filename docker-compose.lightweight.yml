@@ -1,13 +1,13 @@
 name: jarvis-inference
 
-# Newsroom-only VM deployment (gemma3-4b + nomic-embed-text + sdxl-turbo).
+# Lightweight inference profile for small-model automation, scheduled tasks, embeddings and optional image generation.
 # Target: 2 vCPU / 8 GiB RAM / 4 GiB swap. SD is exclusive/on-demand.
 #
 # Usage:
 #   cp config/providers.nomic-embeddings.example.yaml config/providers.yaml
-#   docker compose -f docker-compose.newsroom-vm.yml pull llama-small-server llama-embed-server
-#   docker compose -f docker-compose.newsroom-vm.yml build jarvis-inference
-#   docker compose -f docker-compose.newsroom-vm.yml up -d
+#   docker compose -f docker-compose.lightweight.yml pull llama-small-server llama-embed-server
+#   docker compose -f docker-compose.lightweight.yml build jarvis-inference
+#   docker compose -f docker-compose.lightweight.yml up -d
 #
 # Notes:
 # - Text chat uses one generation slot; embedding has a separate small service.
@@ -24,7 +24,7 @@ services:
     ports:
       - "127.0.0.1:8085:8080"
     volumes:
-      - ${MODEL_DIRECTORY:-~/models}:/models:ro
+      - ${MODEL_DIRECTORY:?Set MODEL_DIRECTORY to an absolute host path}:/models:ro
     cpus: 1.25
     mem_limit: 5500m
     pids_limit: 256
@@ -68,7 +68,7 @@ services:
     ports:
       - "127.0.0.1:8082:8080"
     volumes:
-      - ${MODEL_DIRECTORY:-~/models}:/models:ro
+      - ${MODEL_DIRECTORY:?Set MODEL_DIRECTORY to an absolute host path}:/models:ro
     cpus: 0.25
     mem_limit: 768m
     pids_limit: 128
@@ -97,7 +97,7 @@ services:
     ports:
       - "${SD_BIND_HOST:-0.0.0.0}:${SD_SERVER_PORT:-8095}:8080"
     volumes:
-      - ${MODEL_DIRECTORY:-~/models}:/models:ro
+      - ${MODEL_DIRECTORY:?Set MODEL_DIRECTORY to an absolute host path}:/models:ro
     cpus: 2
     mem_limit: 6g
     pids_limit: 256

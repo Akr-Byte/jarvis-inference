@@ -36,17 +36,17 @@ docker compose -f docker-compose.yml -f docker-compose.nomic-embeddings.yml up -
 Newsroom VM:
 
 ```bash
-docker compose -f docker-compose.newsroom-vm.yml pull llama-small-server llama-embed-server
-docker compose -f docker-compose.newsroom-vm.yml build jarvis-inference
-docker compose -f docker-compose.newsroom-vm.yml up -d
+docker compose -f docker-compose.lightweight.yml pull llama-small-server llama-embed-server
+docker compose -f docker-compose.lightweight.yml build jarvis-inference
+docker compose -f docker-compose.lightweight.yml up -d
 ```
 
 Stable Diffusion remains opt-in behind the `image-generation` profile. Pull
 and start it only when image generation is required:
 
 ```bash
-docker compose -f docker-compose.newsroom-vm.yml --profile image-generation pull sd-server
-docker compose -f docker-compose.newsroom-vm.yml --profile image-generation up -d sd-server
+docker compose -f docker-compose.lightweight.yml --profile image-generation pull sd-server
+docker compose -f docker-compose.lightweight.yml --profile image-generation up -d sd-server
 ```
 
 Do not bake GGUF, VAE, Whisper, TTS or video model weights into runtime

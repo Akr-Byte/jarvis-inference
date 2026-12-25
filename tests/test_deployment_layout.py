@@ -278,7 +278,7 @@ def test_gateway_compose_env_vars_are_actually_read_by_code() -> None:
 
 
 def test_newsroom_compose_is_sized_for_two_vcpu_eight_gib() -> None:
-    compose = yaml.safe_load((ROOT / "docker-compose.newsroom-vm.yml").read_text())
+    compose = yaml.safe_load((ROOT / "docker-compose.lightweight.yml").read_text())
     services = compose["services"]
     chat = services["llama-small-server"]
     embeddings = services["llama-embed-server"]

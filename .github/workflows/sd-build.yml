@@ -5,14 +5,14 @@ on:
     paths:
       - "modules/stable-diffusion/**"
       - "docker-compose.yml"
-      - "docker-compose.newsroom-vm.yml"
+      - "docker-compose.lightweight.yml"
       - ".github/workflows/sd-build.yml"
   push:
     branches: [main]
     paths:
       - "modules/stable-diffusion/**"
       - "docker-compose.yml"
-      - "docker-compose.newsroom-vm.yml"
+      - "docker-compose.lightweight.yml"
   schedule:
     - cron: "23 5 * * 1"
   workflow_dispatch:
