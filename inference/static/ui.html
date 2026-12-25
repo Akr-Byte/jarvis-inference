@@ -154,11 +154,15 @@ nav a{color:#9aa3b2;text-decoration:none;padding:6px 12px;border-radius:999px;bo
     <details open>
       <summary>Playground — run a one-off inference (streaming)</summary>
       <div class="row" style="margin-top:10px">
-        <label class="f">Model<input id="model" placeholder="model" value="qwen3.5-9b" list="modelList" /></label>
+        <label class="f">Model (explicit)<input id="model" placeholder="model (optional when role/workload set)" value="qwen3.5-9b" list="modelList" /></label>
         <datalist id="modelList"></datalist>
+        <label class="f">Model role<select id="modelRole"><option value="">(none)</option><option value="smaller">Smaller (local)</option><option value="coding">Coding (local)</option><option value="remote">Remote (hosted, opt-in)</option></select></label>
+        <label class="f">Workload<select id="workload"><option value="">(none)</option><option value="scheduled_automation">scheduled_automation</option><option value="background_jobs">background_jobs</option><option value="classification">classification</option><option value="summarization">summarization</option><option value="normal_coding">normal_coding</option><option value="complex_coding">complex_coding</option><option value="advanced_reasoning">advanced_reasoning</option><option value="sensitive_private">sensitive_private</option></select></label>
+        <label class="f">Routing policy<select id="routingPolicy"><option value="">(default)</option><option value="local_only">local_only</option><option value="local_first">local_first</option><option value="free_first">free_first</option><option value="lowest_cost">lowest_cost</option><option value="quality_first">quality_first</option><option value="hosted_only">hosted_only</option><option value="premium_allowed">premium_allowed</option><option value="automatic">automatic</option></select></label>
         <label class="f">Max tokens<input id="maxTokens" type="number" placeholder="max tokens" value="256" style="max-width:120px" /></label>
         <label class="f">Temperature<input id="temperature" type="number" step="0.1" placeholder="temperature" value="0.2" style="max-width:120px" /></label>
       </div>
+      <div class="muted small" id="rolesHint" style="margin-top:6px"></div>
       <label class="f" style="margin-top:10px">Prompt<textarea id="prompt">Say hello in one word.</textarea></label>
       <div class="row" style="margin-top:10px">
         <button id="runBtn" onclick="runInference()">Run inference</button>
@@ -466,7 +470,12 @@ async function runInference() {
   let firstTokenAt = null;
   let usage = null;
   try {
-    const body = {model:$('model').value.trim()||'qwen3.5-9b', messages:[{role:'user',content:$('prompt').value}], max_tokens:Number($('maxTokens').value||256), temperature:Number($('temperature').value||0.2), stream:true, stream_options:{include_usage:true}};
+    const body = {model:$('model').value.trim()||undefined, messages:[{role:'user',content:$('prompt').value}], max_tokens:Number($('maxTokens').value||256), temperature:Number($('temperature').value||0.2), stream:true, stream_options:{include_usage:true}};
+    const role=$('modelRole').value; const workload=$('workload').value; const policy=$('routingPolicy').value;
+    if (role) body.model_role = role;
+    if (workload) body.workload = workload;
+    if (policy) body.routing_policy = policy;
+    if (!body.model && !role && !workload) body.model = 'qwen3.5-9b';
     const res = await fetch('/v1/chat/completions', {method:'POST', headers: headers(), body: JSON.stringify(body), signal: _playgroundAbort.signal});
     if (!res.ok) {
       const text = await res.text();

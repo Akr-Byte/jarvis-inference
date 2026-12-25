@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 from typing import Any
 
 from inference.errors import InferenceError
@@ -11,6 +12,7 @@ from inference.task_contracts import TaskRequest
 
 _MEMORY_BUDGETS: dict[str, dict[str, float]] = {}
 _MEMORY_RESERVATIONS: dict[str, tuple[str, float]] = {}
+_BUDGET_LOCK = threading.Lock()
 
 
 def _tenant_limits() -> dict[str, float]:
@@ -174,13 +176,14 @@ def reserve(
         if store is not None:
             allowed = store.reserve_budget(tenant, task_id, amount, limit)
         else:
-            state = _MEMORY_BUDGETS.setdefault(
-                tenant, {"spent": 0.0, "reserved": 0.0, "limit": limit}
-            )
-            allowed = state["spent"] + state["reserved"] + amount <= limit
-            if allowed:
-                state["reserved"] += amount
-                _MEMORY_RESERVATIONS[task_id] = (tenant, amount)
+            with _BUDGET_LOCK:
+                state = _MEMORY_BUDGETS.setdefault(
+                    tenant, {"spent": 0.0, "reserved": 0.0, "limit": limit}
+                )
+                allowed = state["spent"] + state["reserved"] + amount <= limit
+                if allowed:
+                    state["reserved"] += amount
+                    _MEMORY_RESERVATIONS[task_id] = (tenant, amount)
         if not allowed:
             raise InferenceError(
                 "TENANT_BUDGET_EXCEEDED", "Tenant USD budget would be exceeded", False, 429
@@ -196,12 +199,13 @@ def settle(tenant: str | None, task_id: str, actual: float | None) -> None:
     if store is not None:
         store.settle_budget(task_id, amount)
         return
-    reservation = _MEMORY_RESERVATIONS.pop(task_id, None)
-    if reservation:
-        owner, reserved = reservation
-        state = _MEMORY_BUDGETS.setdefault(owner, {"spent": 0.0, "reserved": 0.0, "limit": 0.0})
-        state["reserved"] = max(0.0, state["reserved"] - reserved)
-        state["spent"] += amount
+    with _BUDGET_LOCK:
+        reservation = _MEMORY_RESERVATIONS.pop(task_id, None)
+        if reservation:
+            owner, reserved = reservation
+            state = _MEMORY_BUDGETS.setdefault(owner, {"spent": 0.0, "reserved": 0.0, "limit": 0.0})
+            state["reserved"] = max(0.0, state["reserved"] - reserved)
+            state["spent"] += amount
 
 
 def budget_status(tenant: str | None) -> dict[str, float] | None:

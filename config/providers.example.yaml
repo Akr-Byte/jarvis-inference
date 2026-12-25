@@ -214,7 +214,7 @@ models:
 aliases:
   default: local-chat
   automation: local-chat
-  coding: claude-chat
+  coding: local-chat
   embeddings: text-embedding-3-small
   image: sd-image
   video: kling-text-to-video
@@ -225,7 +225,7 @@ aliases:
 # default; remote is opt-in and must never replace local roles.
 model_roles:
   smaller: local-chat
-  coding: claude-chat
+  coding: local-chat
   # remote: gemini-chat   # uncomment when a hosted remote role is configured
 
 # Workload defaults (scheduled/background remain local-only).

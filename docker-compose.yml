@@ -295,7 +295,10 @@ services:
   # Shares the gateway image (video extra included); HF cache persists
   # in the wan-hf volume. On a GPU host add device reservations and
   # rebuild with a CUDA torch index (see Dockerfile).
+  # Optional local video worker (explicit opt-in). Not started by default.
+  # Enable with: docker compose --profile video up -d wan-server
   wan-server:
+    profiles: ["video"]
     image: jarvis-inference-video
     build:
       context: .
@@ -313,8 +316,7 @@ services:
       INFERENCE_LOCAL_VIDEO_CPU_OFFLOAD: "false"
     volumes:
       # Reuse a host HF cache to avoid re-downloading multi-GB Wan weights.
-      # Default points at the local dev cache; override for a shared model store.
-      - ${WAN_HF_CACHE:-/tmp/opencode/wan-hf}:/cache/hf
+      - ${WAN_HF_CACHE:-~/.cache/huggingface}:/cache/hf
     cpus: 12
     mem_limit: 32g
     healthcheck:

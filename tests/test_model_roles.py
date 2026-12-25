@@ -117,3 +117,15 @@ workloads:
     assert doc.providers["groq"].kind == "groq"
     assert doc.model_roles["smaller"] == "local-chat"
     assert doc.workloads["scheduled_automation"]["policy"] == "local_only"
+
+
+def test_normal_coding_workload_defaults_to_coding_local_first(monkeypatch):
+    monkeypatch.setattr(settings, "default_model", "gemma3-4b")
+    monkeypatch.setattr(settings, "providers_config_file", None)
+    model, policy, role, workload = resolve_model_for_request(
+        model=None, role=None, workload="normal_coding", policy=None
+    )
+    assert role == "coding"
+    assert policy == "local_first"
+    # with no configured coding alias/role, falls back to default (local) model
+    assert model == "gemma3-4b"
