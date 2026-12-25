@@ -6,8 +6,8 @@ name: jarvis-inference
 # Usage:
 #   cp config/providers.nomic-embeddings.example.yaml config/providers.yaml
 #   docker compose -f docker-compose.newsroom-vm.yml pull llama-small-server llama-embed-server
-  docker compose -f docker-compose.newsroom-vm.yml build jarvis-inference
-  docker compose -f docker-compose.newsroom-vm.yml up -d
+#   docker compose -f docker-compose.newsroom-vm.yml build jarvis-inference
+#   docker compose -f docker-compose.newsroom-vm.yml up -d
 #
 # Notes:
 # - Text chat is the primary load (2 parallel slots). Image generation is
