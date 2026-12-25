@@ -54,7 +54,9 @@ async def ocr(
         with Image.open(io.BytesIO(raw)) as source:
             image = source.convert("RGB")
     except Image.DecompressionBombError as exc:
-        raise HTTPException(status_code=413, detail="image dimensions exceed the pixel limit") from exc
+        raise HTTPException(
+            status_code=413, detail="image dimensions exceed the pixel limit"
+        ) from exc
     except UnidentifiedImageError as exc:
         raise HTTPException(status_code=415, detail="invalid image file") from exc
     except OSError as exc:

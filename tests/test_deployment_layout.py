@@ -11,8 +11,14 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def test_production_deployment_layout_is_minimal() -> None:
     assert (ROOT / "docker-compose.yml").is_file()
-    assert sorted(p.name for p in ROOT.glob("docker-compose*.yml")) == ["docker-compose.lightweight.yml", "docker-compose.yml"]
-    assert sorted(p.name for p in ROOT.glob("deploy*.sh")) == ["deploy-full.sh", "deploy-lightweight.sh"]
+    assert sorted(p.name for p in ROOT.glob("docker-compose*.yml")) == [
+        "docker-compose.lightweight.yml",
+        "docker-compose.yml",
+    ]
+    assert sorted(p.name for p in ROOT.glob("deploy*.sh")) == [
+        "deploy-full.sh",
+        "deploy-lightweight.sh",
+    ]
     assert (ROOT / "deploy-full.sh").is_file()
     assert (ROOT / "deploy-lightweight.sh").is_file()
     assert not (ROOT / "docker" / "docker-compose.yml").exists()
@@ -155,7 +161,10 @@ def test_remote_gateway_configuration_is_documented() -> None:
     # Env-driven publish (`${INFERENCE_BIND_HOST:-0.0.0.0}:${INFERENCE_PORT:-8080}:8080`);
     # default keeps the documented remote-gateway posture (LAN peer VM -> 0.0.0.0:8080).
     assert any(p.startswith("${INFERENCE_BIND_HOST") for p in ports)
-    assert "${MODEL_DIRECTORY:?Set MODEL_DIRECTORY to an absolute host path}:/models:ro" in llama["volumes"]
+    assert (
+        "${MODEL_DIRECTORY:?Set MODEL_DIRECTORY to an absolute host path}:/models:ro"
+        in llama["volumes"]
+    )
     assert "LLAMACPP_URL: http://llama-small-server:8080" in compose_text
     assert any(port.startswith("127.0.0.1:8085:8080") for port in llama["ports"])
     assert "LLAMACPP_THREADS=8" in llama["environment"]
@@ -257,7 +266,9 @@ def test_ocr_and_sdxl_are_in_both_canonical_deployments() -> None:
     assert '@app.post("/ocr")' in app
     assert "MAX_UPLOAD" in app
     assert "compare_digest" in app
-    assert "tesseract-ocr-ben" in (ROOT / "modules" / "ocr-server" / "Dockerfile").read_text(encoding="utf-8")
+    assert "tesseract-ocr-ben" in (ROOT / "modules" / "ocr-server" / "Dockerfile").read_text(
+        encoding="utf-8"
+    )
 
 
 def test_gateway_compose_env_vars_are_actually_read_by_code() -> None:
