@@ -3,7 +3,6 @@ FROM python:3.15.2-slim-trixie AS base
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
-    PYTHONOPTIMIZE=2 \
     DEBIAN_FRONTEND=noninteractive
 
 WORKDIR /app
@@ -11,7 +10,7 @@ WORKDIR /app
 # The base image predates CVE-2026-85091; install the patched zlib1g build.
 COPY requirements.txt ./
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends curl zlib1g ca-certificates \
+    && apt-get install -y --no-install-recommends zlib1g ca-certificates \
     && for attempt in 1 2 3 4 5 6; do pip install --no-cache-dir -r requirements.txt && break; if [ "$attempt" -eq 6 ]; then exit 1; fi; echo "pip install failed (attempt $attempt/6); retrying in 20s..."; sleep 20; done \
     && rm -rf /var/lib/apt/lists/*
 
@@ -24,7 +23,6 @@ RUN pip uninstall -y pip \
              /usr/local/lib/python3.15/ensurepip
 
 COPY inference/ ./inference/
-COPY scripts/ ./scripts/
 
 # Run the gateway as an unprivileged user (Trivy DS-0002, defense in depth).
 # Host-mounted provider YAML must be world-readable (0644) for this UID.

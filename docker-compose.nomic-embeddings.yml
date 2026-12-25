@@ -22,7 +22,7 @@ services:
       # Unauthenticated engine: loopback only, clients use the gateway.
       - "127.0.0.1:8082:8080"
     volumes:
-      - ${MODEL_DIRECTORY:-./models}:/models:ro
+      - ${MODEL_DIRECTORY:-~/models}:/models:ro
     cpus: 4
     mem_limit: 4g
     pids_limit: 128
@@ -41,6 +41,9 @@ services:
       start_period: 120s
 
   jarvis-inference:
+    depends_on:
+      llama-embed-server:
+        condition: service_healthy
     volumes:
       - ${INFERENCE_PROVIDERS_CONFIG_HOST:-./config/providers.yaml}:/etc/jarvis/providers.yaml:ro
     environment:

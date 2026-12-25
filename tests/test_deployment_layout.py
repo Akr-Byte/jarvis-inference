@@ -306,3 +306,12 @@ def test_engine_services_use_akrbyte_published_images_without_source_mounts() ->
     assert "modules/llama/entrypoint.sh" not in str(llama.get("volumes", []))
     assert "ghcr.io/akr-byte/jarvis-sd:main" in sd["image"]
     assert "build" not in sd
+
+
+def test_nomic_overlay_uses_same_model_directory_and_waits_for_embeddings() -> None:
+    overlay = yaml.safe_load((ROOT / "docker-compose.nomic-embeddings.yml").read_text())
+    embed = overlay["services"]["llama-embed-server"]
+    gateway = overlay["services"]["jarvis-inference"]
+
+    assert "${MODEL_DIRECTORY:-~/models}:/models:ro" in embed["volumes"]
+    assert gateway["depends_on"]["llama-embed-server"]["condition"] == "service_healthy"
