@@ -9,6 +9,7 @@ on:
       - "docker-compose.yml"
       - "docker-compose.newsroom-vm.yml"
       - "docker-compose.custom-engines.yml"
+      - "docker-compose.newsroom-custom-engines.yml"
   push:
     branches: [main]
     paths:
