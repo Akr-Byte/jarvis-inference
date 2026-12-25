@@ -108,7 +108,7 @@ docker compose -f docker-compose.newsroom-vm.yml ps
 docker compose -f docker-compose.newsroom-vm.yml logs -f jarvis-inference llama-small-server
 
 # restart after config change
-docker compose -f docker-compose.newsroom-vm.yml up -d --build
+docker compose -f docker-compose.newsroom-vm.yml build jarvis-inference && docker compose -f docker-compose.newsroom-vm.yml up -d
 
 # stop
 docker compose -f docker-compose.newsroom-vm.yml down
