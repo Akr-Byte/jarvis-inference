@@ -1,61 +1,203 @@
 # Newsroom VM Deployment (jarvis-inference)
 
-Small VM profile for **Newsroom-only** inference: `gemma3-4b` (text) + `nomic-embed-text` (embeddings) + `sdxl-turbo` (image, secondary/bursty). No MOE/Whisper/TTS/WAN.
+CPU-only deployment guidance for the Newsroom inference VM running **Gemma 3 4B** (chat), **Nomic Embed Text** (embeddings), and optional **SDXL Turbo** (image generation) behind `jarvis-inference`.
 
-## Target VM
+This guide distinguishes the repository's larger reference Compose profile from the actual small VM. Do not assume all services can run concurrently on an 8 GB VM.
 
-- **Recommended:** 3 vCPU / 10 GB RAM / SSD swap 8–16 GB
-- **Minimum:** 2 vCPU / 8 GB RAM only for `gemma + nomic` (no SD)
-- Image generation is less frequent than text; keep SD on-demand and avoid concurrent heavy chat + SD on 10 GB.
+## Actual VM profile and limits
 
-## What the compose includes
+The tested target discussed for the small Proxmox host is:
 
-`docker-compose.newsroom-vm.yml` (config lives in compose/code, not `.env`):
+- Ubuntu Server 24.04 LTS
+- **2 vCPU, 8 GiB RAM**
+- **32 GiB virtual disk**, with the Ubuntu root LVM filesystem expanded to approximately **30 GiB**
+- CPU-only; no GPU or CUDA device
+- Recommended **4 GiB swap** as an OOM safety net, not as a performance upgrade. Check with `swapon --show` before creating swap; do not create a second swap file if one already exists.
+- Docker Engine, Docker Compose v2, Git, and Hugging Face CLI installed on the VM.
 
-| Service | Role | Limit | Key config |
-|---|---|---:|---|
-| `llama-small-server` | gemma3-4b text | 2 CPU / 7 GB | `PARALLEL=2` (2 text slots), `CTX=16384` (8K/slot), `THREADS=2`, `CACHE_RAM_MIB=512` |
-| `llama-embed-server` | nomic-embed-text | 1 CPU / 1 GB | 8K ctx, mean pooling |
-| `sd-server` | SDXL-Turbo image | 2 CPU / 6 GB | bursty/on-demand |
-| `jarvis-inference` | OpenAI-compatible gateway | 0.5 CPU / 1 GB | `MAX_CONTEXT_LENGTH=8192`, `MAX_CONCURRENT_REQUESTS=4` |
+The host discussed for this profile is an Intel Core i5-6500 with 16 GiB total RAM and no discrete GPU. Leave memory and CPU headroom for Proxmox and other VMs.
 
-## Prerequisites (on VM)
+### What is realistic on 2 vCPU / 8 GiB
 
-- Docker Engine + Docker Compose v2
-- `huggingface-cli` (or `hf`) for model downloads: `pip install -U "huggingface_hub[cli]"`
-- GGUF models mounted at `~/models` (or set `MODEL_DIRECTORY`)
+| Workload | Guidance |
+|---|---|
+| Gemma 3 4B Q4_K_M chat | Primary workload; start with one active generation and conservative context/concurrency. |
+| Nomic Embed Text Q8_0 | Small dedicated embedding service; keep batches modest. |
+| SDXL Turbo | Experimental, CPU-only, **on-demand only**. Do not run concurrently with Gemma or embeddings on this VM. |
+| SDXL Base | Not the recommended model for this constrained profile. Prefer testing SDXL Turbo first. |
+
+SDXL Turbo is designed for very few denoising steps (typically 1–4), but that does not make CPU inference lightweight. On a 2-vCPU CPU-only VM, generation may take many minutes and can be slower depending on quantization, build, resolution, and memory pressure. Begin at **512×512**, one image at a time. Treat this as workflow validation, not a production image-generation service.
+
+Swap can reduce the chance of an out-of-memory kill, but it does not make inference faster. Sustained swapping will make generation extremely slow and can affect the Proxmox host.
+
+## Compose profile compatibility — read before deployment
+
+`docker-compose.newsroom-vm.yml` is currently configured as a **larger reference profile**, not a validated 8 GiB profile. Its declared per-container memory limits are 7 GiB (Gemma), 1 GiB (Nomic), 6 GiB (SDXL), and 1 GiB (gateway); these limits are not reservations, but they can collectively exceed the VM's physical RAM. It also configures CPU quotas totaling more than 2 CPUs.
+
+**Do not run `docker compose -f docker-compose.newsroom-vm.yml build jarvis-inference
+docker compose -f docker-compose.newsroom-vm.yml up -d \
+  llama-small-server llama-embed-server jarvis-inference` on the 8 GiB VM**, because that starts the SD service as well. Use the service-specific commands below to start only the text + embedding profile. The current Compose resource limits still need a dedicated small-VM tuning/validation change before treating this file as a turnkey 8 GiB production deployment.
+
+### Text + embedding mode (default for the 8 GiB VM)
+
+Start only the required services; Compose will start their declared dependencies:
+
+```bash
+docker compose -f docker-compose.newsroom-vm.yml pull llama-small-server llama-embed-server
+docker compose -f docker-compose.newsroom-vm.yml build jarvis-inference
+docker compose -f docker-compose.newsroom-vm.yml up -d \
+  llama-small-server llama-embed-server jarvis-inference
+```
+
+Keep one chat generation active at a time. Do not increase context, parallel slots, batch sizes, or cache sizes without measuring RAM, latency, and host pressure.
+
+### Image-generation mode (exclusive, on-demand)
+
+Stop the text/embedding services before starting SDXL Turbo:
+
+```bash
+docker compose -f docker-compose.newsroom-vm.yml stop \
+  jarvis-inference llama-small-server llama-embed-server
+
+docker compose -f docker-compose.newsroom-vm.yml --profile image-generation build sd-server
+docker compose -f docker-compose.newsroom-vm.yml --profile image-generation up -d sd-server
+```
+
+After the image job completes, stop SD and restore text + embeddings:
+
+```bash
+docker compose -f docker-compose.newsroom-vm.yml stop sd-server
+
+docker compose -f docker-compose.newsroom-vm.yml up -d \
+  llama-small-server llama-embed-server jarvis-inference
+```
+
+This deliberately trades simultaneous availability for predictable memory use. Do not accept concurrent chat and image-generation jobs on this small VM. Enforce one image job at a time in the caller/queue as well.
+
+## Install prerequisites on Ubuntu 24.04
+
+Install Git and the packages needed to add Docker's official APT repository:
+
+```bash
+sudo apt update
+sudo apt install -y ca-certificates curl git
+```
+
+Install Docker Engine, CLI, containerd, Buildx, and Compose v2 from Docker's official repository:
+
+```bash
+sudo install -m 0755 -d /etc/apt/keyrings
+sudo curl -fsSL https://download.docker.com/linux/ubuntu/gpg \
+  -o /etc/apt/keyrings/docker.asc
+sudo chmod a+r /etc/apt/keyrings/docker.asc
+
+echo \
+  "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu \
+  $(. /etc/os-release && echo "${UBUNTU_CODENAME:-$VERSION_CODENAME}") stable" | \
+  sudo tee /etc/apt/sources.list.d/docker.list > /dev/null
+
+sudo apt update
+sudo apt install -y docker-ce docker-ce-cli containerd.io \
+  docker-buildx-plugin docker-compose-plugin
+sudo systemctl enable --now docker
+```
+
+Allow the current user to run Docker without `sudo` (membership in the `docker` group grants root-equivalent privileges):
+
+```bash
+sudo usermod -aG docker "$USER"
+newgrp docker
+docker --version
+docker compose version
+git --version
+docker run --rm hello-world
+```
+
+## Hugging Face CLI on Ubuntu 24.04
+
+Ubuntu 24.04 enforces PEP 668 for its system Python. **Do not** use `sudo pip install` or `--break-system-packages`. Install the Hugging Face CLI in an isolated pipx environment:
+
+```bash
+sudo apt update
+sudo apt install -y pipx python3-full
+pipx ensurepath
+```
+
+If the current shell does not yet see pipx applications, reload Bash and explicitly add the pipx bin directory:
+
+```bash
+source ~/.bashrc
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+Install and verify the current CLI:
+
+```bash
+pipx install huggingface_hub
+hf --version
+```
+
+If `hf` is still not found, run it by its full path: `~/.local/bin/hf --version`. Add `export PATH="$HOME/.local/bin:$PATH"` to `~/.bashrc` if needed.
+
+Authenticate only when the repository requires it:
+
+```bash
+hf auth login
+```
+
+For Python application dependencies, use a project virtual environment (`python3 -m venv .venv`) rather than installing packages into system Python.
+
+## GitHub read-only access
+
+For private repository cloning/pulling, create a fine-grained GitHub PAT scoped to only the required Akr-Byte repositories, with **Contents: Read-only** and the automatically required Metadata read permission. Do not grant write permissions.
+
+Clone over HTTPS and enter the PAT at the password prompt:
+
+```bash
+git clone https://github.com/Akr-Byte/jarvis-inference.git
+```
+
+If using Git's `credential.helper store`, note that it stores the token in plaintext (protect the file with `chmod 600 ~/.git-credentials` and restrict VM access). Never put the token in the remote URL, scripts, shell history, or a committed `.env` file. Prefer a dedicated read-only credential for this VM; use a separate credential for development pushes/PRs.
 
 ## Download models (llama.cpp / GGUF)
 
-Create model dirs and download the exact GGUF files used by `docker-compose.newsroom-vm.yml`:
+Create model directories:
 
 ```bash
 mkdir -p ~/models/gemma3-4b ~/models/nomic-embed-text ~/models/stable-diffusion
-
-# 1) Gemma 3 4B IT Q4_K_M (~2.4 GB) - chat/planning/rewrites
-huggingface-cli download bartowski/google_gemma-3-4b-it-GGUF \
-  google_gemma-3-4b-it-Q4_K_M.gguf \
-  --local-dir ~/models/gemma3-4b --local-dir-use-symlinks False
-mv -n ~/models/gemma3-4b/google_gemma-3-4b-it-Q4_K_M.gguf \
-  ~/models/gemma3-4b/gemma-3-4b-it-Q4_K_M.gguf
-
-# 2) Nomic Embed Text v1.5 Q8_0 (~140 MB) - embeddings
-huggingface-cli download nomic-ai/nomic-embed-text-v1.5-GGUF \
-  nomic-embed-text-v1.5.Q8_0.gguf \
-  --local-dir ~/models/nomic-embed-text --local-dir-use-symlinks False
-
-# 3) SDXL-Turbo Q4_0 GGUF (~2.6 GB) - image generation (stable-diffusion.cpp)
-# Must be a stable-diffusion.cpp-compatible GGUF (not the original safetensors).
-# Place it at:
-#   ~/models/stable-diffusion/sdxl_turbo-q4_0.gguf
-# Example source (community GGUF conversion; verify checksum/source before use):
-# huggingface-cli download <sd.cpp-compatible-sdxl-turbo-gguf-repo> sdxl_turbo-q4_0.gguf \
-#   --local-dir ~/models/stable-diffusion --local-dir-use-symlinks False
-# Or copy an existing file:
-# cp /path/to/sdxl_turbo-q4_0.gguf ~/models/stable-diffusion/sdxl_turbo-q4_0.gguf
 ```
 
-Verify:
+Gemma 3 4B IT Q4_K_M (chat/planning/rewrites):
+
+```bash
+hf download bartowski/google_gemma-3-4b-it-GGUF \
+  google_gemma-3-4b-it-Q4_K_M.gguf \
+  --local-dir ~/models/gemma3-4b
+mv -n ~/models/gemma3-4b/google_gemma-3-4b-it-Q4_K_M.gguf \
+  ~/models/gemma3-4b/gemma-3-4b-it-Q4_K_M.gguf
+```
+
+Nomic Embed Text v1.5 Q8_0 (embeddings):
+
+```bash
+hf download nomic-ai/nomic-embed-text-v1.5-GGUF \
+  nomic-embed-text-v1.5.Q8_0.gguf \
+  --local-dir ~/models/nomic-embed-text
+```
+
+### SDXL Turbo model format warning
+
+The SD service in `docker-compose.newsroom-vm.yml` packages a pinned official stable-diffusion.cpp CPU release binary (no local C++ compilation) and expects a compatible **SDXL Turbo GGUF** at:
+
+```text
+~/models/stable-diffusion/sdxl_turbo-q4_0.gguf
+```
+
+The original Hugging Face SDXL Base or SDXL Turbo `.safetensors` repository is **not** that GGUF file and cannot simply be downloaded into this path and used by this Compose service. A compatible conversion/quantization and its VAE/config assets may be required. Do not use a guessed community repository or assume the file is exactly 2.6 GB; verify the model source, format, license, and checksums before downloading. The deployment guide intentionally does not provide an unverified GGUF download URL.
+
+SDXL Base and SDXL Turbo are different checkpoints. For this low-resource image-generation experiment, use SDXL Turbo rather than downloading SDXL Base as a substitute.
+
+Verify the expected files:
 
 ```bash
 ls -lh ~/models/gemma3-4b/gemma-3-4b-it-Q4_K_M.gguf \
@@ -63,59 +205,69 @@ ls -lh ~/models/gemma3-4b/gemma-3-4b-it-Q4_K_M.gguf \
        ~/models/stable-diffusion/sdxl_turbo-q4_0.gguf
 ```
 
-If you use different filenames/locations, update the model path defaults in `docker-compose.newsroom-vm.yml` (preferred, config-in-code) or override the corresponding variable for your deployment. Paths must resolve under `/models/...` inside containers.
+If filenames or locations differ, update the model path defaults in `docker-compose.newsroom-vm.yml` (preferred, config-in-code) or the corresponding deployment variable. Paths must resolve under `/models/...` inside containers.
 
-## Deploy
+## Deploy and configure the gateway
 
 ```bash
 git clone https://github.com/Akr-Byte/jarvis-inference.git
 cd jarvis-inference
 
-# secrets only
+# Secrets only; never commit .env.
 cp .env.newsroom-vm.example .env
 chmod 600 .env
-# edit .env: set INFERENCE_API_KEY and SD_SERVER_API_KEY
+# Edit .env and set INFERENCE_API_KEY and SD_SERVER_API_KEY.
 
-# provider routing (chat -> gemma, embeddings -> nomic)
+# Provider routing: chat -> Gemma; embeddings -> Nomic.
 cp config/providers.nomic-embeddings.example.yaml config/providers.yaml
 chmod 644 config/providers.yaml
+```
 
-# start
-docker compose -f docker-compose.newsroom-vm.yml pull llama-small-server llama-embed-server
-# Optional; pull SD only when image generation is needed:
-docker compose -f docker-compose.newsroom-vm.yml --profile image-generation build sd-server
-docker compose -f docker-compose.newsroom-vm.yml build jarvis-inference
-docker compose -f docker-compose.newsroom-vm.yml up -d
+Set the model directory to an absolute host path for Compose (tilde expansion is not guaranteed in bind-mount paths), then start in text + embedding mode using the service-specific command in the Compose section above. Do not start the SD service until the text/embedding services have been stopped.
 
-# verify
-docker compose -f docker-compose.newsroom-vm.yml ps
-curl -sS http://127.0.0.1:8080/health
-curl -sS http://127.0.0.1:8080/ready
+```bash
+export MODEL_DIRECTORY="$HOME/models"
 ```
 
 ## Remote access (Newsroom VM -> inference VM)
 
-- Set `INFERENCE_BIND_HOST=0.0.0.0` (or a specific LAN IP) in `.env` only if you need host-bind override; gateway already publishes `${INFERENCE_BIND_HOST:-0.0.0.0}:${INFERENCE_PORT:-8080}:8080`.
-- Keep ports restricted to trusted private-network clients (firewall/security group).
-- From Newsroom VM, configure `INFERENCE_BASE_URL=http://<INFERENCE_VM_IP>:8080/v1` and the same `INFERENCE_API_KEY`.
-- SD is exposed on `${SD_BIND_HOST:-0.0.0.0}:${SD_SERVER_PORT:-8095}`; Newsroom uses `SD_SERVER_URL` + `SD_SERVER_API_KEY` directly.
+- The gateway publishes `${INFERENCE_BIND_HOST:-0.0.0.0}:${INFERENCE_PORT:-8080}:8080`. Keep the port restricted to trusted private-network clients with the host firewall.
+- From the Newsroom VM, set `INFERENCE_BASE_URL=http://<INFERENCE_VM_IP>:8080/v1` and use the same `INFERENCE_API_KEY`.
+- SD is exposed on `${SD_BIND_HOST:-0.0.0.0}:${SD_SERVER_PORT:-8095}`; the Newsroom client uses `SD_SERVER_URL` and `SD_SERVER_API_KEY` directly.
+- Do not expose inference ports publicly without an authenticated, deliberately configured network boundary.
 
-## Operations
+## Operations and monitoring
 
 ```bash
-# status / logs
+# Status and resource use
 docker compose -f docker-compose.newsroom-vm.yml ps
-docker compose -f docker-compose.newsroom-vm.yml logs -f jarvis-inference llama-small-server
+docker stats --no-stream
+free -h
+swapon --show
+df -h /
 
-# restart after config change
-docker compose -f docker-compose.newsroom-vm.yml build jarvis-inference && docker compose -f docker-compose.newsroom-vm.yml up -d
+# Gateway and model logs
+docker compose -f docker-compose.newsroom-vm.yml logs -f \
+  jarvis-inference llama-small-server llama-embed-server
 
-# stop
+# Image service logs (only while in image mode)
+docker compose -f docker-compose.newsroom-vm.yml logs -f sd-server
+
+# Health checks (text mode)
+curl -sS http://127.0.0.1:8080/health
+curl -sS http://127.0.0.1:8080/ready
+
+# Restart after config changes
+docker compose -f docker-compose.newsroom-vm.yml up -d --build
+
+# Stop the deployment
 docker compose -f docker-compose.newsroom-vm.yml down
 ```
 
-## Notes
+For the 8 GiB CPU-only profile, monitor `docker stats`, `free -h`, swap activity, host memory, and `/v1/runtime/status` before changing concurrency or context. Keep one active generation, queue other work, and unload/switch workloads rather than running Gemma and SDXL together.
 
-- `scripts/install.sh` is **not** used for this VM profile (it targets the default `docker-compose.yml` llamacpp stack). Use the `docker compose -f docker-compose.newsroom-vm.yml ...` commands above.
-- Do not commit `.env` or `config/providers.yaml` secrets.
-- If RAM is tight: lower `LLAMA_CTX_SIZE` to `8192` and keep `LLAMACPP_PARALLEL=2`, or keep `16384` with SSD swap. Do not raise parallel/context/cache without measuring (`docker stats`, `/v1/runtime/status`).
+## Repository-specific notes
+
+- `scripts/install.sh` is **not** used for this VM profile; it targets the default `docker-compose.yml` stack.
+- Do not commit `.env`, `config/providers.yaml`, Hugging Face tokens, or GitHub PATs.
+- The Compose file's current 3-vCPU/10-GiB-oriented limits are not yet a validated resource profile for the actual 2-vCPU/8-GiB VM. Treat the 8-GiB deployment as a constrained staging/validation setup until a dedicated Compose tuning change is implemented and tested.
