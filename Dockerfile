@@ -1,4 +1,4 @@
-FROM python:3.15.2-slim-trixie
+FROM python:3.15.2-slim-trixie AS base
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -15,15 +15,10 @@ RUN apt-get update \
     && for attempt in 1 2 3 4 5 6; do pip install --no-cache-dir -r requirements.txt && break; if [ "$attempt" -eq 6 ]; then exit 1; fi; echo "pip install failed (attempt $attempt/6); retrying in 20s..."; sleep 20; done \
     && rm -rf /var/lib/apt/lists/*
 
-# Optional local-video runtime (wan-server service + in-process fallback).
-# Torch CPU wheel first so the diffusers stack does not pull CUDA wheels;
-# on a GPU host rebuild with a CUDA index instead of the CPU one.
-RUN pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu \
-        torch \
-    && pip install --no-cache-dir \
-        "diffusers>=0.35,<1" "transformers>=4.47,<5" accelerate \
-        "imageio>=2.36,<3" "imageio-ffmpeg>=0.5,<1" \
-    && pip uninstall -y pip \
+FROM base AS gateway
+
+# Remove pip from the runtime gateway image (security hardening).
+RUN pip uninstall -y pip \
     && rm -rf /usr/local/lib/python3.15/site-packages/pip \
              /usr/local/lib/python3.15/site-packages/pip-*.dist-info \
              /usr/local/lib/python3.15/ensurepip
@@ -42,4 +37,29 @@ EXPOSE 8080
 # gateway is reached through a reverse proxy / docker-network alias, while
 # docker-compose port publishing (which requires a container-wide bind) can
 # still set INFERENCE_BIND_ADDRESS=0.0.0.0 for LAN multi-VM access.
+CMD ["sh", "-c", "exec uvicorn inference.main:app --host ${INFERENCE_BIND_ADDRESS:-0.0.0.0} --port ${INFERENCE_PORT:-8080}"]
+
+FROM base AS video
+
+# Optional local-video runtime (wan-server only). Kept out of the gateway
+# image to avoid shipping heavy ML deps where they are not needed.
+# Torch CPU wheel first so the diffusers stack does not pull CUDA wheels;
+# on a GPU host rebuild with a CUDA index instead of the CPU one.
+RUN pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu \
+        torch \
+    && pip install --no-cache-dir \
+        "diffusers>=0.35,<1" "transformers>=4.47,<5" accelerate \
+        "imageio>=2.36,<3" "imageio-ffmpeg>=0.5,<1" \
+    && pip uninstall -y pip \
+    && rm -rf /usr/local/lib/python3.15/site-packages/pip \
+             /usr/local/lib/python3.15/site-packages/pip-*.dist-info \
+             /usr/local/lib/python3.15/ensurepip
+
+COPY inference/ ./inference/
+COPY scripts/ ./scripts/
+
+RUN useradd --create-home --uid 10001 appuser
+USER appuser
+
+EXPOSE 8080
 CMD ["sh", "-c", "exec uvicorn inference.main:app --host ${INFERENCE_BIND_ADDRESS:-0.0.0.0} --port ${INFERENCE_PORT:-8080}"]

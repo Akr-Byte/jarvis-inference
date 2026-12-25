@@ -27,6 +27,7 @@ dev = [
   "pytest-cov>=5,<8",
   "ruff>=0.16,<1",
   "build>=1.2,<2",
+  "pillow>=10,<13",
 ]
 video = [
   "accelerate>=1.2,<2",

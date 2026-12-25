@@ -37,6 +37,22 @@ class KlingVideoBackend:
             )
         return {"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"}
 
+    async def cancel(self, task_id: str) -> bool:
+        if not task_id:
+            return False
+        try:
+            response = await self._client.post(
+                self.base_url + f"/tasks/{quote(task_id, safe='.-')}/cancel",
+                headers=self._headers(),
+            )
+            if response.status_code == 404:
+                return False
+            response.raise_for_status()
+            data = response.json()
+            return data.get("code", 0) in (0, None)
+        except httpx.HTTPError:
+            return False
+
     async def generate(
         self,
         *,
@@ -45,6 +61,7 @@ class KlingVideoBackend:
         payload: dict[str, Any],
         timeout_seconds: float,
         progress=None,
+        task_id: str | None = None,
     ) -> dict[str, Any]:
         if kind == "text_to_video":
             endpoint = f"/text-to-video/{quote(model, safe='.-')}"
@@ -78,6 +95,8 @@ class KlingVideoBackend:
             raise InferenceError(
                 "PROVIDER_ERROR", "Kling response did not contain a task id", True, 502
             )
+        if progress is not None:
+            progress("submitted", {"provider_task_id": task_id})
         deadline = asyncio.get_running_loop().time() + max(1.0, timeout_seconds)
         while asyncio.get_running_loop().time() < deadline:
             await asyncio.sleep(5)
@@ -107,12 +126,19 @@ class KlingVideoBackend:
                 progress(status, row)
             if status == "succeeded":
                 return {"provider": "kling", "provider_task_id": task_id, "output": row}
-            if status == "failed":
+            if status in {"failed", "error"}:
                 raise InferenceError(
                     "PROVIDER_TASK_FAILED",
                     str(row.get("message") or "Kling generation failed"),
                     False,
                     502,
+                )
+            if status in {"cancelled", "canceled"}:
+                raise InferenceError(
+                    "TASK_CANCELLED",
+                    "Kling generation was cancelled upstream",
+                    False,
+                    409,
                 )
         raise InferenceError(
             "PROVIDER_TIMEOUT", "Kling generation exceeded the task deadline", True, 504

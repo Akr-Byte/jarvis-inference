@@ -214,6 +214,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      target: gateway
     container_name: jarvis-inference
     restart: unless-stopped
     init: true
@@ -295,10 +296,11 @@ services:
   # in the wan-hf volume. On a GPU host add device reservations and
   # rebuild with a CUDA torch index (see Dockerfile).
   wan-server:
-    image: jarvis-inference
+    image: jarvis-inference-video
     build:
       context: .
       dockerfile: Dockerfile
+      target: video
     container_name: jarvis-wan-server
     restart: unless-stopped
     command: ["python3", "scripts/wan_server.py"]
@@ -310,7 +312,9 @@ services:
       INFERENCE_LOCAL_VIDEO_DTYPE: "float32"
       INFERENCE_LOCAL_VIDEO_CPU_OFFLOAD: "false"
     volumes:
-      - wan-hf:/cache/hf
+      # Reuse a host HF cache to avoid re-downloading multi-GB Wan weights.
+      # Default points at the local dev cache; override for a shared model store.
+      - ${WAN_HF_CACHE:-/tmp/opencode/wan-hf}:/cache/hf
     cpus: 12
     mem_limit: 32g
     healthcheck:

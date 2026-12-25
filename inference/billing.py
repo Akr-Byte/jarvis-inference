@@ -85,6 +85,7 @@ def estimate_cost(
         "sd",
         "tts",
         "whisper",
+        "local_video",
     }:
         return 0.0
     if route is None:

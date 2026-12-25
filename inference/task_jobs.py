@@ -41,7 +41,7 @@ _CAPABILITY = {
     "ocr": "ocr",
     "reranking": "reranking",
 }
-_LOCAL_PROVIDER_TYPES = {"llamacpp", "ollama", "local", "sd", "tts", "whisper"}
+_LOCAL_PROVIDER_TYPES = {"llamacpp", "ollama", "local", "sd", "tts", "whisper", "local_video"}
 
 
 def register_task_adapter(kind: str, adapter: TaskAdapter) -> None:
@@ -81,6 +81,46 @@ def _delete_input(job_id: str) -> None:
     store = _store()
     if store is not None:
         store.kv_delete(f"inference_task_input:{job_id}")
+
+
+def _validate_remote_media_url(value: str, *, field: str) -> str:
+    parsed = urlsplit(value)
+    if parsed.scheme not in {"https"} or not parsed.hostname or parsed.username or parsed.password:
+        raise InferenceError("INVALID_TASK_INPUT", f"{field} must be an https URL", False, 400)
+    try:
+        infos = socket.getaddrinfo(parsed.hostname, parsed.port or 443, type=socket.SOCK_STREAM)
+    except OSError as exc:
+        raise InferenceError(
+            "INVALID_TASK_INPUT", f"{field} host could not be resolved", False, 400
+        ) from exc
+    if not infos or any(not ipaddress.ip_address(item[4][0]).is_global for item in infos):
+        raise InferenceError(
+            "INVALID_TASK_INPUT", f"{field} must not target a private network", False, 400
+        )
+    return value
+
+
+def _normalize_image_input(payload: dict[str, Any]) -> str | None:
+    value = payload.get("start_image") or payload.get("image_url") or payload.get("image")
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip():
+        raise InferenceError(
+            "INVALID_TASK_INPUT", "image input must be a non-empty string", False, 400
+        )
+    value = value.strip()
+    if value.startswith("data:"):
+        return value
+    if value.startswith("http://") or value.startswith("https://"):
+        return _validate_remote_media_url(value, field="image_url")
+    # raw base64 (no scheme) is allowed for local/base64 providers
+    try:
+        base64.b64decode(value, validate=True)
+    except Exception as exc:
+        raise InferenceError(
+            "INVALID_TASK_INPUT", "image input must be a data URL or base64 image", False, 400
+        ) from exc
+    return value
 
 
 def _route_task_model(request: TaskRequest) -> str:
@@ -246,17 +286,16 @@ class TaskManager:
                         _INPUTS[job.id] = input_value
                         self._queue.put_nowait(job.id)
                 elif job.status in {"routing", "running"}:
-                    try:
-                        worker_pid = int(job.metadata.get("worker_pid") or 0)
-                        if worker_pid and worker_pid != os.getpid():
-                            os.kill(worker_pid, 0)
-                            continue
-                    except (ProcessLookupError, ValueError):
-                        pass
-                    except PermissionError:
-                        continue
+                    # This process just started, so in-process workers cannot own
+                    # routing/running jobs. Do not trust PID alone (PID reuse across
+                    # container restarts is common). Mark orphaned jobs retryable.
                     if store is not None:
-                        store.settle_budget(job.id, 0)
+                        try:
+                            store.settle_budget(job.id, 0)
+                        except Exception:
+                            logger.warning(
+                                "budget settle failed during recovery for %s", job.id, exc_info=True
+                            )
                     _delete_input(job.id)
                     job.status = "failed"
                     job.error = {
@@ -284,11 +323,22 @@ class TaskManager:
         self._workers.clear()
         self._running.clear()
 
+    @staticmethod
+    def _idempotency_fingerprint(request: TaskRequest) -> str:
+        import hashlib
+
+        payload = request.model_dump(
+            mode="json", exclude={"idempotency_key", "callback_url", "metadata"}
+        )
+        canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
     def submit(self, request: TaskRequest, tenant: str | None, source: str) -> TaskJob:
         if self._closed:
             raise InferenceError(
                 "TASK_SERVICE_UNAVAILABLE", "Task worker is not running", True, 503
             )
+        fingerprint = self._idempotency_fingerprint(request) if request.idempotency_key else None
         if request.idempotency_key:
             key = f"idempotency:{tenant or 'shared'}:{request.idempotency_key}"
             store = _store()
@@ -296,6 +346,14 @@ class TaskManager:
             if isinstance(previous, dict) and previous.get("id"):
                 existing = self.get(previous["id"], tenant)
                 if existing is not None:
+                    prior = previous.get("fingerprint")
+                    if prior and fingerprint and prior != fingerprint:
+                        raise InferenceError(
+                            "IDEMPOTENCY_CONFLICT",
+                            "idempotency_key was already used with a different payload",
+                            False,
+                            409,
+                        )
                     return existing
         if self._queue.full():
             raise InferenceError("TASK_QUEUE_FULL", "Task queue is full", True, 429)
@@ -315,7 +373,7 @@ class TaskManager:
             store.kv_set(f"inference_task_input:{job.id}", _INPUTS[job.id])
         _save(job)
         if request.idempotency_key:
-            value = {"id": job.id}
+            value = {"id": job.id, "fingerprint": fingerprint}
             _MEMORY[f"idempotency:{tenant or 'shared'}:{request.idempotency_key}"] = value
             if store is not None:
                 store.kv_set(f"idempotency:{tenant or 'shared'}:{request.idempotency_key}", value)
@@ -329,6 +387,17 @@ class TaskManager:
         owner = job.metadata.get("tenant") or None
         return job if tenant is None or owner == tenant else None
 
+    def _touch_heartbeat(self, job_id: str) -> None:
+        job = _load(job_id)
+        if job is None or job.status in _TERMINAL:
+            return
+        job.metadata = {
+            **job.metadata,
+            "heartbeat_at": datetime.now(UTC).isoformat(),
+            "worker_pid": str(os.getpid()),
+        }
+        _save(job)
+
     def update_progress(self, job_id: str, status: str, detail: dict[str, Any]) -> None:
         job = _load(job_id)
         if job is None or job.status in _TERMINAL:
@@ -338,7 +407,30 @@ class TaskManager:
             job.progress = max(job.progress, min(0.99, max(0.0, float(requested))))
         else:
             job.progress = 0.5 if status.lower() == "processing" else max(job.progress, 0.1)
+        meta = {
+            **job.metadata,
+            "heartbeat_at": datetime.now(UTC).isoformat(),
+            "worker_pid": str(os.getpid()),
+        }
+        provider_task_id = detail.get("provider_task_id") or detail.get("id")
+        if provider_task_id and status.lower() in {"submitted", "processing", "queued", "running"}:
+            meta["provider_task_id"] = str(provider_task_id)
+        job.metadata = meta
         _save(job)
+
+    async def _cancel_upstream(self, job: TaskJob) -> None:
+        provider_task_id = str(job.metadata.get("provider_task_id") or "")
+        if not provider_task_id or not job.model:
+            return
+        runtime = self._runtime_for(job.model)
+        backend = getattr(runtime, "backend", None) if runtime is not None else None
+        cancel = getattr(backend, "cancel", None)
+        if cancel is None:
+            return
+        try:
+            await cancel(provider_task_id)
+        except Exception:
+            logger.warning("upstream cancel failed for %s", job.id, exc_info=True)
 
     def cancel(self, job_id: str, tenant: str | None) -> TaskJob | None:
         job = self.get(job_id, tenant)
@@ -347,17 +439,14 @@ class TaskManager:
         if job.status in _TERMINAL:
             return job
         task = self._running.get(job_id)
+        job.status = "cancelled"
+        job.completed_at = datetime.now(UTC)
+        _save(job)
         if task is not None:
-            job.status = "cancelled"
-            job.completed_at = datetime.now(UTC)
-            _save(job)
             task.cancel()
-            asyncio.create_task(self._record_run(job))
-        else:
-            job.status = "cancelled"
-            job.completed_at = datetime.now(UTC)
-            _save(job)
-            asyncio.create_task(self._record_run(job))
+        asyncio.create_task(self._cancel_upstream(job))
+        asyncio.create_task(self._record_run(job))
+        if task is None:
             request_data = _INPUTS.get(job_id)
             store = _store()
             if request_data is None and store is not None:
@@ -408,12 +497,23 @@ class TaskManager:
             callback_url = None
             from inference import billing
 
+            async def _heartbeat_loop() -> None:
+                while True:
+                    await asyncio.sleep(15)
+                    self._touch_heartbeat(job_id)
+
+            heartbeat_task = asyncio.create_task(_heartbeat_loop(), name=f"heartbeat-{job_id}")
             try:
                 request = TaskRequest.model_validate(request_data or {})
                 callback_url = request.callback_url
                 request = request.model_copy(update={"model": _route_task_model(request)})
                 job.model = request.model
                 job.provider = self._provider_for(request.model)
+                job.metadata = {
+                    **job.metadata,
+                    "heartbeat_at": datetime.now(UTC).isoformat(),
+                    "worker_pid": str(os.getpid()),
+                }
                 _save(job)
                 if request.kind != "batch":
                     await self._admit_resources(request, job.provider)
@@ -469,6 +569,21 @@ class TaskManager:
                         or 0
                     )
                 billing.settle(tenant, job_id, actual)
+                if (
+                    request.constraints.max_cost_usd is not None
+                    and actual is not None
+                    and actual > request.constraints.max_cost_usd
+                ):
+                    job.status = "failed"
+                    job.error = {
+                        "code": "COST_LIMIT_EXCEEDED",
+                        "message": "Actual task cost exceeded max_cost_usd",
+                        "retryable": False,
+                    }
+                    job.completed_at = datetime.now(UTC)
+                    _save(job)
+                    await self._record_run(job)
+                    return
                 job.result = result
                 job.progress = 1
                 job.status = "succeeded"
@@ -500,6 +615,11 @@ class TaskManager:
                 _save(job)
                 await self._record_run(job)
             finally:
+                heartbeat_task.cancel()
+                try:
+                    await heartbeat_task
+                except asyncio.CancelledError:
+                    pass
                 _delete_input(job_id)
                 await _notify_callback(callback_url, _load(job_id) or job)
 
@@ -541,6 +661,11 @@ class TaskManager:
         registry = getattr(scheduler, "_registry", None)
         route = registry.route(model) if registry is not None and model else None
         return route.provider if route else None
+
+    def _runtime_for(self, model: str | None):
+        registry = getattr(scheduler, "_registry", None)
+        route = registry.route(model) if registry is not None and model else None
+        return registry.provider(route.provider) if registry is not None and route else None
 
     async def _admit_resources(self, request: TaskRequest, provider: str | None) -> None:
         registry = getattr(scheduler, "_registry", None)
@@ -715,17 +840,42 @@ async def _kling_adapter(request: TaskRequest, job_id: str, tenant: str | None) 
         raise InferenceError("INVALID_TASK_INPUT", "prompt is required", False, 400)
     if (
         kind == "image_to_video"
-        and not payload.get("contents")
+        and payload.get("contents")
         and getattr(runtime.backend, "name", "") == "kling"
     ):
-        image_url = payload.pop("image_url", None)
+        # Validate any URLs supplied inside Kling contents to prevent SSRF.
+        for item in payload.get("contents") or []:
+            if isinstance(item, dict):
+                url = item.get("url")
+                if isinstance(url, str) and url.startswith(("http://", "https://")):
+                    _validate_remote_media_url(url, field="contents.url")
+
+    if kind == "image_to_video" and not payload.get("contents"):
+        image_url = _normalize_image_input(payload)
         if not image_url:
             raise InferenceError(
-                "INVALID_TASK_INPUT", "contents or image_url is required", False, 400
+                "INVALID_TASK_INPUT", "image_url, start_image, or contents is required", False, 400
             )
-        payload["contents"] = [{"type": "first_frame", "url": image_url}]
-        if payload.get("prompt"):
-            payload["contents"].insert(0, {"type": "prompt", "text": payload.pop("prompt")})
+        if getattr(runtime.backend, "name", "") == "kling":
+            # Kling expects a URL in contents; raw base64 is wrapped as a data URL.
+            if not image_url.startswith(("http://", "https://", "data:")):
+                image_url = "data:image/png;base64," + image_url
+            payload["contents"] = [{"type": "first_frame", "url": image_url}]
+            payload.pop("image_url", None)
+            payload.pop("start_image", None)
+            payload.pop("image", None)
+            if payload.get("prompt"):
+                payload["contents"].insert(0, {"type": "prompt", "text": payload.pop("prompt")})
+        else:
+            # local_video / other backends consume start_image (base64/data URL).
+            if image_url.startswith(("http://", "https://")):
+                raise InferenceError(
+                    "INVALID_TASK_INPUT",
+                    "local image_to_video requires base64/data image input (remote URLs are not fetched)",
+                    False,
+                    400,
+                )
+            payload["start_image"] = image_url
 
     def progress(status: str, detail: dict[str, Any]) -> None:
         task_manager.update_progress(job_id, status, detail)
@@ -850,10 +1000,35 @@ async def _batch_adapter(request: TaskRequest, job_id: str, tenant: str | None) 
     total_cost = 0.0
     cost_unknown = False
     pending = set(by_id)
+    errors: dict[str, Any] = {}
+
+    def _blocked(step_key: str) -> str | None:
+        for dep in by_id[step_key].get("depends_on") or []:
+            if dep in errors or dep in blocked:
+                return dep
+        return None
+
+    blocked: dict[str, str] = {}
     while pending:
         ready = [
             key for key in pending if set(by_id[key].get("depends_on") or []).issubset(results)
         ]
+        # fail steps whose dependencies failed/blocked
+        for key in list(pending):
+            dep = _blocked(key)
+            if dep is not None:
+                blocked[key] = dep
+                errors[key] = {
+                    "code": "BATCH_DEPENDENCY_FAILED",
+                    "message": f"Dependency '{dep}' did not succeed",
+                    "retryable": False,
+                }
+                pending.remove(key)
+        ready = [
+            key for key in pending if set(by_id[key].get("depends_on") or []).issubset(results)
+        ]
+        if not pending:
+            break
         if not ready:
             raise InferenceError(
                 "BATCH_DEPENDENCY_CYCLE",
@@ -864,35 +1039,65 @@ async def _batch_adapter(request: TaskRequest, job_id: str, tenant: str | None) 
 
         async def run_step(key: str):
             step = by_id[key]
-            child = request.model_copy(
-                update={
-                    "kind": step["kind"],
-                    "model": step.get("model") or None,
-                    "input": _resolve_refs(step.get("input") or {}, results),
-                }
-            )
-            child = child.model_copy(update={"model": _route_task_model(child)})
-            await task_manager._admit_resources(child, task_manager._provider_for(child.model))
-            result = await _ADAPTERS[step["kind"]](child, f"{job_id}_{key}", tenant)
-            from inference.billing import estimate_cost
+            try:
+                child = request.model_copy(
+                    update={
+                        "kind": step["kind"],
+                        "model": step.get("model") or None,
+                        "input": _resolve_refs(step.get("input") or {}, results),
+                    }
+                )
+                child = child.model_copy(update={"model": _route_task_model(child)})
+                await task_manager._admit_resources(child, task_manager._provider_for(child.model))
+                result = await _ADAPTERS[step["kind"]](child, f"{job_id}_{key}", tenant)
+                from inference.billing import estimate_cost
 
-            cost = estimate_cost(child, child.model, result)
-            return key, result, cost
+                cost = estimate_cost(child, child.model, result)
+                return key, result, cost, None
+            except InferenceError as exc:
+                return (
+                    key,
+                    None,
+                    None,
+                    {"code": exc.code, "message": exc.message, "retryable": exc.retryable},
+                )
+            except Exception as exc:
+                logger.exception("batch step failed: %s/%s", job_id, key)
+                return (
+                    key,
+                    None,
+                    None,
+                    {
+                        "code": "TASK_EXECUTION_FAILED",
+                        "message": type(exc).__name__,
+                        "retryable": False,
+                    },
+                )
 
         completed = await asyncio.gather(*(run_step(key) for key in ready))
-        for key, result, cost in completed:
+        for key, result, cost, err in completed:
+            pending.discard(key)
+            if err is not None:
+                errors[key] = err
+                continue
             results[key] = result
             if cost is not None:
                 total_cost += cost
             else:
                 cost_unknown = True
-            pending.remove(key)
-        task_manager.update_progress(job_id, "processing", {"progress": len(results) / len(by_id)})
-    return {
+        done = len(results) + len(errors)
+        task_manager.update_progress(job_id, "processing", {"progress": done / len(by_id)})
+
+    payload_out = {
         "steps": results,
         "step_count": len(results),
+        "errors": errors,
+        "failed_steps": len(errors),
         "usage": {"billed_cost_usd": None if cost_unknown else total_cost},
     }
+    if errors and not results:
+        raise InferenceError("BATCH_FAILED", "All batch steps failed", False, 502)
+    return payload_out
 
 
 task_manager = TaskManager()

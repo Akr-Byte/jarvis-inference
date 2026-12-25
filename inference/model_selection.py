@@ -11,33 +11,64 @@ from inference.runs import list_runs
 from inference.scheduler import scheduler
 
 
+def _percentile(values: list[float], p: float) -> float | None:
+    if not values:
+        return None
+    ordered = sorted(values)
+    idx = min(len(ordered) - 1, max(0, int(round((p / 100) * (len(ordered) - 1)))))
+    return ordered[idx]
+
+
+def _summarize_samples(
+    model: str, samples: list[dict[str, Any]], kind: str | None = None
+) -> dict[str, Any]:
+    successful = [row for row in samples if row.get("status") == "succeeded"]
+    latencies = [float(row.get("latency_ms") or 0) for row in successful if row.get("latency_ms")]
+    rates = [
+        float(row.get("tokens_per_second") or 0)
+        for row in successful
+        if row.get("tokens_per_second")
+    ]
+    wall = [float(row.get("wall_seconds") or 0) for row in successful if row.get("wall_seconds")]
+    costs = [
+        float(row.get("billed_cost_usd") or 0)
+        for row in successful
+        if row.get("billed_cost_usd") is not None
+    ]
+    return {
+        "model": model,
+        "kind": kind,
+        "samples": len(samples),
+        "success_rate": round(len(successful) / len(samples), 4) if samples else 0.0,
+        "median_latency_ms": round(median(latencies), 2) if latencies else None,
+        "p95_latency_ms": round(_percentile(latencies, 95), 2) if latencies else None,
+        "median_tokens_per_second": round(median(rates), 2) if rates else None,
+        "median_wall_seconds": round(median(wall), 3) if wall else None,
+        "median_billed_cost_usd": round(median(costs), 6) if costs else None,
+    }
+
+
 def benchmark_summary(*, limit: int = 500, tenant: str | None = None) -> list[dict[str, Any]]:
     rows = list_runs(limit=limit, tenant=tenant)
     grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    by_kind: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
     for row in rows:
         model = row.get("model")
-        if model:
-            grouped[str(model)].append(row)
+        if not model:
+            continue
+        model = str(model)
+        grouped[model].append(row)
+        kind = str(row.get("kind") or "unknown")
+        by_kind[(model, kind)].append(row)
     result = []
     for model, samples in grouped.items():
-        successful = [row for row in samples if row.get("status") == "succeeded"]
-        latencies = [
-            float(row.get("latency_ms") or 0) for row in successful if row.get("latency_ms")
-        ]
-        rates = [
-            float(row.get("tokens_per_second") or 0)
-            for row in successful
-            if row.get("tokens_per_second")
-        ]
-        result.append(
-            {
-                "model": model,
-                "samples": len(samples),
-                "success_rate": round(len(successful) / len(samples), 4),
-                "median_latency_ms": round(median(latencies), 2) if latencies else None,
-                "median_tokens_per_second": round(median(rates), 2) if rates else None,
-            }
-        )
+        item = _summarize_samples(model, samples)
+        kinds = {}
+        for (m, kind), ksamples in by_kind.items():
+            if m == model:
+                kinds[kind] = _summarize_samples(model, ksamples, kind=kind)
+        item["by_kind"] = kinds
+        result.append(item)
     return sorted(result, key=lambda row: row["model"])
 
 
@@ -47,7 +78,7 @@ def select_model(capability: str, policy: str = "prefer_local", tenant: str | No
         return settings.default_model
     stats = {row["model"]: row for row in benchmark_summary(tenant=tenant)}
     candidates = []
-    local_types = {"llamacpp", "ollama", "local", "sd", "tts", "whisper"}
+    local_types = {"llamacpp", "ollama", "local", "sd", "tts", "whisper", "local_video"}
     for route in registry.routes.values():
         if not route.supports(capability):
             continue

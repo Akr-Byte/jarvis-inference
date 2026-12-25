@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import base64
-import io
 import sys
 import types
 from pathlib import Path
@@ -64,11 +63,29 @@ def fake_diffusers(monkeypatch: pytest.MonkeyPatch):
 
 
 def _png_b64() -> str:
-    from PIL import Image
+    # Tiny valid 8x8 RGB PNG (no Pillow dependency in CI core test env).
+    import binascii
+    import struct
+    import zlib
 
-    buf = io.BytesIO()
-    Image.new("RGB", (8, 8), "red").save(buf, format="PNG")
-    return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+    def chunk(tag: bytes, data: bytes) -> bytes:
+        return (
+            struct.pack(">I", len(data))
+            + tag
+            + data
+            + struct.pack(">I", binascii.crc32(tag + data) & 0xFFFFFFFF)
+        )
+
+    width = height = 8
+    row = b"\x00" + b"\xff\x00\x00" * width  # filter=0, red pixels
+    raw = row * height
+    png = (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+        + chunk(b"IDAT", zlib.compress(raw))
+        + chunk(b"IEND", b"")
+    )
+    return "data:image/png;base64," + base64.b64encode(png).decode()
 
 
 @pytest.mark.asyncio
