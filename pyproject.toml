@@ -28,6 +28,15 @@ dev = [
   "ruff>=0.16,<1",
   "build>=1.2,<2",
 ]
+video = [
+  "accelerate>=1.2,<2",
+  "diffusers>=0.35,<1",
+  "imageio>=2.36,<3",
+  "imageio-ffmpeg>=0.5,<1",
+  "pillow>=10,<13",
+  "torch>=2.5,<3",
+  "transformers>=4.47,<5",
+]
 
 [tool.setuptools.packages.find]
 include = ["inference*"]

@@ -80,6 +80,14 @@ providers:
     required: false
     max_concurrency: 2
 
+  # Optional local Wan video pipeline. Install `.[video]` and provide a GPU
+  # runtime with the model downloaded or available from the model hub.
+  wan-local:
+    type: local_video
+    model_path: Wan-AI/Wan2.1-T2V-1.3B-Diffusers
+    required: false
+    max_concurrency: 1
+
   # Native (non-OpenAI-compatible) providers. Credentials never go in this
   # document: use api_key_env or api_key_file as with any other provider.
   claude:
@@ -136,6 +144,16 @@ models:
   runway-image-to-video:
     provider: runway
     upstream_model: gen4_turbo
+    capabilities: [video_generation, image_to_video]
+
+  wan-local-text-to-video:
+    provider: wan-local
+    upstream_model: wan-local
+    capabilities: [video_generation, text_to_video]
+
+  wan-local-image-to-video:
+    provider: wan-local
+    upstream_model: wan-local
     capabilities: [video_generation, image_to_video]
 
   remote-chat:

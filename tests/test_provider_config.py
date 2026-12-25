@@ -340,6 +340,11 @@ def test_video_provider_types_and_model_pricing_are_supported() -> None:
         "api_key_env": "RUNWAYML_API_SECRET",
         "required": False,
     }
+    raw["providers"]["wan"] = {
+        "type": "local_video",
+        "model_path": "Wan-AI/Wan2.1-T2V-1.3B-Diffusers",
+        "max_concurrency": 1,
+    }
     raw["models"]["kling-video"] = {
         "provider": "kling",
         "upstream_model": "kling-3.0",
@@ -355,6 +360,8 @@ def test_video_provider_types_and_model_pricing_are_supported() -> None:
     parsed = parse_provider_document(raw)
     assert parsed.providers["kling"].type == "kling"
     assert parsed.providers["runway"].type == "runway"
+    assert parsed.providers["wan"].type == "local_video"
+    assert parsed.providers["wan"].model_path == "Wan-AI/Wan2.1-T2V-1.3B-Diffusers"
     assert parsed.models["kling-video"].video_cost_per_second_usd == 0.08
     assert parsed.models["runway-video"].video_cost_per_second_usd == 0.10
 

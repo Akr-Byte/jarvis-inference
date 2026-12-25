@@ -32,6 +32,8 @@ PROVIDER_TYPES = {
     "gemini": "gemini",
     "kling": "kling",
     "runway": "runway",
+    "local_video": "local_video",
+    "local-video": "local_video",
     "google": "gemini",
 }
 CAPABILITIES = frozenset(
@@ -98,6 +100,7 @@ _PROVIDER_KEYS = frozenset(
     {
         "type",
         "base_url",
+        "model_path",
         "api_key_env",
         "api_key_file",
         "max_concurrency",
@@ -135,6 +138,7 @@ class ProviderConfig:
     name: str
     type: str
     base_url: str = ""
+    model_path: str = ""
     api_key_env: str | None = None
     api_key_file: str | None = None
     max_concurrency: int | None = None
@@ -303,6 +307,9 @@ def _parse_provider(name: str, raw: Any, source: str | None) -> ProviderConfig:
     )
     if base_url:
         base_url = _validate_base_url(base_url, f"providers.{name}.base_url", source)
+    model_path = _string(
+        data.get("model_path"), f"providers.{name}.model_path", source, required=False
+    )
     api_key_env = data.get("api_key_env")
     if api_key_env is not None:
         api_key_env = _string(api_key_env, f"providers.{name}.api_key_env", source)
@@ -323,6 +330,7 @@ def _parse_provider(name: str, raw: Any, source: str | None) -> ProviderConfig:
         name=name,
         type=provider_type,
         base_url=base_url,
+        model_path=model_path,
         api_key_env=api_key_env,
         api_key_file=api_key_file,
         max_concurrency=_positive_int(
