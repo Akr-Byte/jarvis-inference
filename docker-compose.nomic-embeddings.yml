@@ -5,15 +5,16 @@
 #   chmod 644 config/providers.yaml
 #   # set NOMIC_EMBEDDING_GGUF in .env, for example:
 #   #   NOMIC_EMBEDDING_GGUF=/models/nomic-embed-text-v1.5-Q8_0.gguf
-#   docker compose -f docker-compose.yml -f docker-compose.nomic-embeddings.yml up -d --build
+#   docker compose -f docker-compose.yml -f docker-compose.nomic-embeddings.yml pull llama-small-server llama-embed-server
+  docker compose -f docker-compose.yml -f docker-compose.nomic-embeddings.yml build jarvis-inference
+  docker compose -f docker-compose.yml -f docker-compose.nomic-embeddings.yml up -d
 #
 # The file is mounted read-only; the gateway never writes provider config.
 
 services:
   llama-embed-server:
-    build:
-      context: ./modules/llama
-      dockerfile: Dockerfile
+    image: ${LLAMA_CPP_IMAGE:-ghcr.io/ggml-org/llama.cpp:server}
+    entrypoint: ["/bin/sh", "/opt/jarvis/llama-entrypoint.sh"]
     container_name: jarvis-embed-server
     restart: unless-stopped
     init: true
@@ -22,6 +23,7 @@ services:
       # Unauthenticated engine: loopback only, clients use the gateway.
       - "127.0.0.1:8082:8080"
     volumes:
+      - ./modules/llama/entrypoint.sh:/opt/jarvis/llama-entrypoint.sh:ro
       - ${MODEL_DIRECTORY:-./models}:/models:ro
     cpus: 4
     mem_limit: 4g
