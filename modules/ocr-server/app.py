@@ -51,7 +51,9 @@ async def ocr(
     try:
         with Image.open(io.BytesIO(raw)) as source:
             if source.width * source.height > 25_000_000:
-                raise HTTPException(status_code=413, detail="image dimensions exceed the pixel limit")
+                raise HTTPException(
+                    status_code=413, detail="image dimensions exceed the pixel limit"
+                )
             if source.format not in ALLOWED_FORMATS:
                 raise HTTPException(status_code=415, detail="unsupported image format")
             source.verify()
