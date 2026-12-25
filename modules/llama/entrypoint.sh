@@ -38,7 +38,10 @@ done
 
 # Build the llama-server command. Every optional flag is capability-probed so
 # older/newer llama.cpp releases never fail on a renamed option.
-HELP_TEXT=$(llama-server --help 2>&1 || true)
+LLAMA_SERVER_BIN="${LLAMA_SERVER_BIN:-$(command -v llama-server 2>/dev/null || true)}"
+[ -n "$LLAMA_SERVER_BIN" ] || LLAMA_SERVER_BIN=/app/llama-server
+[ -x "$LLAMA_SERVER_BIN" ] || { echo "error: llama-server binary not found" >&2; exit 127; }
+HELP_TEXT=$("$LLAMA_SERVER_BIN" --help 2>&1 || true)
 ARGS=""
 
 has_flag() {
@@ -232,4 +235,4 @@ eval "set -- $ARGS"
 set -- "$@" ${LLAMA_EXTRA_ARGS:-}
 
 echo "Starting llama-server with model: $MODEL_PATH on ${LLAMA_HOST:-0.0.0.0}:${LLAMA_PORT:-8080}"
-exec llama-server "$@"
+exec "$LLAMA_SERVER_BIN" "$@"
