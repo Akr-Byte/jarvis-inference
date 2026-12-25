@@ -232,6 +232,38 @@ services:
       retries: 10
       start_period: 30s
 
+  # Always-available, lightweight OCR sidecar. Model-free Tesseract runtime.
+  ocr-server:
+    build:
+      context: ./modules/ocr-server
+      dockerfile: Dockerfile
+    image: jarvis-ocr-server
+    container_name: jarvis-ocr-server
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 10s
+    ports:
+      - "127.0.0.1:${OCR_SERVER_PORT:-8096}:8080"
+    cpus: 0.10
+    mem_limit: 384m
+    pids_limit: 64
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,noexec,nosuid
+    environment:
+      OCR_API_KEY: ${OCR_API_KEY:-}
+      OCR_MAX_UPLOAD_MIB: ${OCR_MAX_UPLOAD_MIB:-10}
+      OCR_DEFAULT_LANG: ${OCR_DEFAULT_LANG:-eng}
+      OMP_THREAD_LIMIT: "1"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
   jarvis-inference:
     image: jarvis-inference
     build:
@@ -283,6 +315,8 @@ services:
       EMBEDDING_TIMEOUT_SECONDS: "30"
       INFERENCE_ALLOW_INSECURE_NO_AUTH: "false"
       MAX_CONCURRENT_REQUESTS: "4"
+      OCR_SERVER_URL: http://ocr-server:8080
+      OCR_SERVER_API_KEY: ${OCR_API_KEY:-}
       MAX_CONTEXT_LENGTH: "262144"
       MAX_EMBEDDING_BATCH_SIZE: "64"
       MAX_LOADED_MODELS: "1"

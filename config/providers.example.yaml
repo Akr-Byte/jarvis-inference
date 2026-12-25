@@ -1,7 +1,7 @@
 # Provider configuration example for the jarvis-inference multi-provider gateway.
 #
 # Copy to config/providers.yaml and start the default llama.cpp stack with:
-#   docker compose -f docker-compose.yml up -d --build
+#   docker compose -f docker-compose.yml -f docker-compose.providers.yml up -d --build
 #
 # credentials come from environment variables or mounted secret files at
 # startup. Never put plaintext keys in this document. When
@@ -22,20 +22,6 @@ providers:
     # max_concurrency: 1
     # circuit_failure_threshold: 3
     # circuit_recovery_seconds: 15
-
-  # Optional Ollama backend. Enable the service with deploy-full.sh --with-ollama.
-  ollama:
-    type: ollama
-    base_url: http://ollama:11434
-    required: false
-    max_concurrency: 1
-
-  # Dedicated local Nomic embedding engine.
-  embed:
-    type: llamacpp
-    base_url: http://llama-embed-server:8080
-    required: false
-    max_concurrency: 4
 
   # Optional sd-server image passthrough (single loaded checkpoint).
   sd:
@@ -164,16 +150,6 @@ models:
     # Capability enforcement is honored: declare what the upstream supports.
     capabilities: [chat, streaming, structured_output, tools, reasoning, vision, ocr, reranking]
 
-  ollama-chat:
-    provider: ollama
-    upstream_model: gemma3:4b
-    capabilities: [chat, streaming, tools]
-
-  nomic-embed-text:
-    provider: embed
-    upstream_model: nomic-embed-text
-    capabilities: [embeddings]
-
   sd-image:
     provider: sd
     upstream_model: sdxl-turbo
@@ -245,7 +221,7 @@ aliases:
   default: local-chat
   automation: local-chat
   coding: local-chat
-  embeddings: nomic-embed-text
+  embeddings: text-embedding-3-small
   image: sd-image
   video: kling-text-to-video
   speech: speech-local
@@ -269,4 +245,4 @@ workloads:
   advanced_reasoning:   { role: remote,  policy: local_first }
   sensitive_private:    { role: smaller, policy: local_only }
 
-embedding_model: nomic-embed-text
+embedding_model: text-embedding-3-small

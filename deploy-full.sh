@@ -47,7 +47,7 @@ if [[ " ${PROFILES[*]} " == *"image-generation"* ]]; then
   [[ -n "$sd_key" && "$sd_key" != *'<'* ]] || fail "Set a real SD_SERVER_API_KEY in .env."
   "${COMPOSE[@]}" --profile image-generation pull sd-server
 fi
-"${COMPOSE[@]}" "${PROFILES[@]}" build jarvis-inference
+"${COMPOSE[@]}" "${PROFILES[@]}" build jarvis-inference ocr-server
 if [[ " ${PROFILES[*]} " == *"video"* ]]; then "${COMPOSE[@]}" --profile video build wan-server; fi
 "${COMPOSE[@]}" "${PROFILES[@]}" up -d
 port="${INFERENCE_PORT:-8080}"
@@ -60,5 +60,5 @@ for _ in {1..90}; do
   sleep 2
 done
 "${COMPOSE[@]}" "${PROFILES[@]}" ps
-"${COMPOSE[@]}" logs --tail=100 jarvis-inference llama-small-server llama-embed-server
+"${COMPOSE[@]}" logs --tail=100 jarvis-inference llama-small-server llama-embed-server ocr-server
 fail "Gateway did not become ready within 180 seconds."

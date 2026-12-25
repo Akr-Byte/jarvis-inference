@@ -28,7 +28,8 @@ parallelism or batch sizes.
 | Small chat/planning model | Gemma 3 4B Q4_K_M; one generation slot; 8K context |
 | Embeddings | Nomic Embed Text v1.5; separate small service |
 | Scheduled automation | Requests go through the gateway's bounded queue; avoid overlapping heavy generations |
-| Image generation | Optional SDXL Turbo CPU service; on-demand and exclusive on this host |
+| Image generation | SDXL Turbo runtime included; start on-demand and exclusively on this host |
+| OCR | Tesseract sidecar always available at `http://127.0.0.1:8096`; no model download required |
 
 SDXL Turbo on 2 CPU cores is experimental and may take many minutes per image.
 Start at 512×512, one image at a time. Do not run SDXL concurrently with the
@@ -129,6 +130,8 @@ After the image job finishes:
 ```
 
 ## Scheduled task integration
+
+OCR is exposed as a small local sidecar (`POST /ocr`, multipart field `file`) at `http://127.0.0.1:8096`. Set `OCR_API_KEY` in `.env` and send it as `Authorization: Bearer ...`; omit the key only on a host-local, trusted deployment. `GET /health` is unauthenticated for container health checks. The service enforces an upload-size limit and uses Tesseract language packs installed in the image (English by default). It is independent of the LLM lifecycle.
 
 The scheduler calls the gateway instead of launching model processes directly:
 

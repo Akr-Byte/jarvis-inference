@@ -107,15 +107,6 @@ GGUF runtime and optimized kernels; in native managed mode Jarvis starts and sup
 `llama-server` process while leaving tensor execution and KV/prompt caching inside llama.cpp.
 External llama-server and Ollama workflows remain supported through independent HTTP adapters.
 
-## Deployment profiles
-
-There are two canonical deployment paths, each with one Compose file and one script:
-
-- **Lightweight:** `docker-compose.lightweight.yml` + `./deploy-lightweight.sh`. Small local chat model, dedicated Nomic embeddings and optional exclusive SDXL Turbo image generation for a 2-vCPU / 8-GiB host. Run `./deploy-lightweight.sh --image-generation` to switch from text/embeddings to image generation; run `./deploy-lightweight.sh --text` to switch back.
-- **Full:** `docker-compose.yml` + `./deploy-full.sh`. Includes small chat, dedicated embeddings, optional MoE, SDXL Turbo, audio and video profiles. Enable optional capabilities with `--with-moe`, `--with-image-generation`, `--with-audio`, `--with-video` and `--with-ollama`.
-
-Both scripts create `.env` and `config/providers.yaml` from tracked examples when missing, require a real API key, and default `MODEL_DIRECTORY` to `$HOME/models`. The full profile is intended for a larger host; do not assume all optional models can run concurrently.
-
 ## Quick start
 
 Requirements: Docker Engine, Docker Compose v2 and `curl`.
@@ -130,12 +121,13 @@ chmod 600 .env
 mkdir -p ~/models/gemma3-4b
 cp /path/to/Gemma-3-4B-Q4_K_M.gguf ~/models/gemma3-4b/
 # Set INFERENCE_BIND_ADDRESS=0.0.0.0 and a long INFERENCE_API_KEY for remote access.
-./deploy-full.sh
+bash scripts/install.sh
 ```
 
-The installer validates Docker/Compose, checks that a GGUF model is mounted, pulls the upstream llama runtime image and builds the gateway, starts both services, waits for readiness, and runs
+The installer validates Docker/Compose, checks that a GGUF model is mounted, builds the bundled
+llama-server image and the gateway, starts both services, waits for readiness, and runs
 authenticated smoke checks. The llama-server binary is installed inside its image; no host binary
-is required. Ollama is included as an optional full-profile service; enable it with `./deploy-full.sh --with-ollama`.
+is required. Ollama remains available through `docker-compose.ollama.yml`.
 
 Verify the deployment:
 
@@ -150,8 +142,9 @@ curl -sS -H "Authorization: Bearer $INFERENCE_API_KEY" http://127.0.0.1:8080/v1/
 
 For a personal testing deployment where Forge calls this gateway over a Docker network
 instead of `host.docker.internal`, create a shared `jarvis-ai` network and start with
-`docker compose -f docker-compose.yml up -d --build`.
-Use the published authenticated gateway port or `host.docker.internal`; never expose the unauthenticated engine ports. The end-to-end setup, including the
+`docker compose -f docker-compose.yml -f docker-compose.forge-network.yml up -d --build`.
+Only the authenticated gateway joins the shared network; the unauthenticated
+`llama-server` stays on the project network. The end-to-end setup, including the
 GitHub webhook bot and required secrets, is documented in
 [Forge's personal-use guide](https://github.com/Akr-Byte/Forge/blob/master/docs/personal-use.md).
 Keep `INFERENCE_BIND_ADDRESS=127.0.0.1` for this local pod-to-pod path.
@@ -171,7 +164,7 @@ published.
 Install:
 
 ```bash
-./deploy-full.sh
+bash scripts/install.sh
 ```
 
 ## Configuration
@@ -191,7 +184,7 @@ read-only at `/models`. Highlights:
 | `INFERENCE_PORT` † | `8080` | Gateway bind port. |
 | `INFERENCE_BIND_ADDRESS` † | `127.0.0.1` | Host-side bind address; set to `0.0.0.0` for remote access. |
 | `INFERENCE_API_KEY` | *(empty)* | Bearer token required by authenticated endpoints; required when remotely reachable. |
-| `SD_SERVER_API_KEY` | *(empty)* | Shared secret for the optional sd-server illustration engine; must match the image-generation client configuration. |
+| `SD_SERVER_API_KEY` | *(empty)* | Shared secret for the optional sd-server illustration engine; must match the Newsroom deployment's `SD_SERVER_API_KEY`. |
 | `SD_SERVER_PORT` | `8095` | Host port published for sd-server (compose `${SD_SERVER_PORT:-8095}`). |
 | `SD_BIND_HOST` | `0.0.0.0` | Host publish address for sd-server (`${SD_BIND_HOST:-0.0.0.0}`); set `127.0.0.1` for a local-only posture. |
 | `TTS_SERVER_API_KEY` | *(empty)* | Shared secret for the optional tts-server speech engine. |
@@ -255,7 +248,7 @@ cp config/providers.example.yaml config/providers.yaml
 chmod 600 .env
 chmod 644 config/providers.yaml
 # Edit config/providers.yaml; set OPENAI_API_KEY in .env.
-docker compose -f docker-compose.yml up -d --build
+docker compose -f docker-compose.yml -f docker-compose.providers.yml up -d --build
 ```
 
 The provider override mounts `config/providers.yaml` read-only at
@@ -457,7 +450,7 @@ The constrained Ollama example is [.env.constrained-homelab.example](.env.constr
 It keeps 8K context, one active generation and the standalone Ollama backend. The installer creates
 `.env` only when absent, so upgrades do not overwrite user configuration; keep a backup of `.env`
 before editing it. For rollback, restore the previous revision and `.env`, then run
-`./deploy-full.sh`; mounted GGUF files are preserved.
+`bash scripts/install.sh`; mounted GGUF files are preserved.
 
 ## Production and constrained-host profiles
 
@@ -528,10 +521,10 @@ The shared GGUF is intentionally kept for low-volume embeddings. If retrieval vo
 small dedicated engine without changing the chat default:
 
 ```bash
-cp config/providers.example.yaml config/providers.yaml
+cp config/providers.nomic-embeddings.example.yaml config/providers.yaml
 chmod 644 config/providers.yaml
 # In .env: NOMIC_EMBEDDING_GGUF=/models/<nomic-embed-text-GGUF-filename>
-docker compose -f docker-compose.yml up -d --build
+docker compose -f docker-compose.yml -f docker-compose.nomic-embeddings.yml up -d --build
 ```
 
 This starts `jarvis-embed-server` on loopback port 8082 (2K context, `mean` pooling) and switches
@@ -552,7 +545,7 @@ calls get 401), then `docker compose up -d sd-server`. It publishes on
 set `SD_BIND_HOST=127.0.0.1` for a local-only posture) hard-capped at 6 CPUs so
 LLM inference always wins contention on shared hosts; benchmarked at
 ~44s/image under load at 6 threads. Consumers reach it cross-VM via a
-configurable URL (for example, `SD_SERVER_URL`, mirroring `INFERENCE_BASE_URL`).
+configurable URL (Newsroom: `SD_SERVER_URL`, mirroring `INFERENCE_BASE_URL`).
 
 ## Optional speech engines (tts-server / whisper-server)
 
@@ -643,7 +636,7 @@ Keep TCP 8080 restricted to trusted private-network clients. Ollama port 11434 m
 Run the idempotent installer:
 
 ```bash
-./deploy-full.sh
+bash scripts/install.sh
 ```
 
 Verify:
@@ -679,7 +672,7 @@ If `git status` shows local source changes, stop and review them before pulling.
 Use the same installer:
 
 ```bash
-./deploy-full.sh
+bash scripts/install.sh
 ```
 
 It validates Compose, rebuilds the gateway, starts the services, ensures configured Ollama models
@@ -870,7 +863,7 @@ docker compose up -d
 If the gateway image or source needs rebuilding:
 
 ```bash
-./deploy-full.sh
+bash scripts/install.sh
 ```
 
 ### 9. Troubleshooting remote connection refused
@@ -935,7 +928,7 @@ Upgrade the application:
 
 ```bash
 git pull --ff-only
-./deploy-full.sh
+bash scripts/install.sh
 ```
 
 This rebuilds the gateway while preserving the Ollama model volume.

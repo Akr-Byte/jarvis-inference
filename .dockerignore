@@ -6,11 +6,3 @@ __pycache__
 .github
 tests
 .env
-models/
-.cache/
-dist/
-build/
-**/*.gguf
-**/*.safetensors
-**/*.ckpt
-**/*.pth

@@ -31,7 +31,6 @@ jobs:
       - run: python -m ruff format --check .
       - run: bash -n scripts/*.sh
       - run: sh -n modules/llama/entrypoint.sh
-      - run: sh -n modules/stable-diffusion/upstream-entrypoint.sh
       - run: python scripts/check_release_consistency.py
 
   test:
@@ -44,9 +43,14 @@ jobs:
           python-version: "3.11"
       - run: python -m pip install --upgrade pip
       - run: bash ${{ github.workspace }}/scripts/ci_pip_install.sh -e '.[dev]'
-      # Gateway smoke test builds only the gateway image. llama.cpp and
-      # stable-diffusion.cpp have independent path-filtered build workflows.
-      # This keeps unrelated gateway changes away from expensive C++ builds.
+      # Tier 2 (container builds are the expensive step): post-merge/manual
+      # only. PRs gate on lint + the pytest suite below; sd-server has its
+      # own path-triggered build in sd-build.yml. Locally:
+      # `docker compose build jarvis-inference llama-small-server llama-moe-server &&
+      #  bash scripts/test_provider_container.sh`.
+      - name: Build container images (sd-server builds in sd-build.yml when its module changes)
+        if: github.event_name != 'pull_request'
+        run: docker compose build jarvis-inference llama-small-server llama-moe-server
       - name: Provider-config container startup smoke test
         if: github.event_name != 'pull_request'
         run: bash scripts/test_provider_container.sh

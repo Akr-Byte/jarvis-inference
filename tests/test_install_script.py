@@ -1,21 +1,23 @@
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+INSTALL = ROOT / "scripts" / "install.sh"
 
 
-def test_deployment_scripts_do_not_remove_persistent_application_data() -> None:
-    for name in ("deploy-full.sh", "deploy-lightweight.sh"):
-        content = (ROOT / name).read_text(encoding="utf-8")
-        assert "docker compose down -v" not in content
-        assert "docker rm -f" not in content
-        assert "cp config/providers.example.yaml config/providers.yaml" in content
-        assert "chmod 644 config/providers.yaml" in content
+def test_install_script_removes_only_stale_application_containers() -> None:
+    content = INSTALL.read_text(encoding="utf-8")
+    assert "for container in jarvis-inference jarvis-llama-server; do" in content
+    assert 'docker container inspect "$container"' in content
+    assert 'docker rm -f "$container"' in content
+    assert "docker compose down -v" not in content
 
 
-def test_deployment_scripts_validate_model_directory_and_api_key() -> None:
-    for name in ("deploy-full.sh", "deploy-lightweight.sh"):
-        content = (ROOT / name).read_text(encoding="utf-8")
-        assert 'MODEL_DIRECTORY="${MODEL_DIRECTORY:-$HOME/models}"' in content
-        assert "must be an absolute path" in content
-        assert "INFERENCE_API_KEY" in content
-        assert "docker compose" in content
+def test_install_script_requires_a_mounted_gguf_model() -> None:
+    content = INSTALL.read_text(encoding="utf-8")
+    compose = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+    assert "find \"$model_dir\" -maxdepth 2 -name '*.gguf'" in content
+    assert 'model_dir="$HOME/models"' in content
+    assert 'model_dir="${MODEL_DIRECTORY' not in content
+    assert "~/models:/models:ro" in compose
+    assert "No GGUF model found in $model_dir" in content
+    assert "ollama pull" not in content

@@ -11,7 +11,7 @@ The repository is the deployment source of truth and Ollama models are stored in
 5. Run:
 
 ```bash
-./deploy-full.sh
+bash scripts/install.sh
 ```
 
 The installer recreates the containers and downloads the configured models.

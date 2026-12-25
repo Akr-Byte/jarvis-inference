@@ -38,7 +38,7 @@ if [[ "$MODE" == "image" ]]; then
   [[ -f "$sd_model" ]] || fail "SDXL GGUF not found at $sd_model."
   sd_key="$(sed -n 's/^SD_SERVER_API_KEY=//p' .env | tail -n1 | tr -d '\r')"
   [[ -n "$sd_key" && "$sd_key" != *'<'* ]] || fail "Set a real SD_SERVER_API_KEY in .env."
-  "${COMPOSE[@]}" stop jarvis-inference llama-small-server llama-embed-server || true
+  "${COMPOSE[@]}" stop jarvis-inference llama-small-server llama-embed-server ocr-server || true
   "${COMPOSE[@]}" --profile image-generation config --quiet
   "${COMPOSE[@]}" --profile image-generation pull sd-server
   "${COMPOSE[@]}" --profile image-generation up -d sd-server
@@ -52,8 +52,8 @@ mapfile -t gguf_models < <(find "$MODEL_DIRECTORY" -maxdepth 3 -type f -name '*.
 (( ${#gguf_models[@]} > 0 )) || fail "No GGUF model found under $MODEL_DIRECTORY. Download Gemma and Nomic models first."
 "${COMPOSE[@]}" config --quiet
 "${COMPOSE[@]}" pull llama-small-server llama-embed-server
-"${COMPOSE[@]}" build jarvis-inference
-"${COMPOSE[@]}" up -d llama-small-server llama-embed-server jarvis-inference
+"${COMPOSE[@]}" build jarvis-inference ocr-server
+"${COMPOSE[@]}" up -d llama-small-server llama-embed-server ocr-server jarvis-inference
 port="${INFERENCE_PORT:-8080}"
 for _ in {1..90}; do
   if curl -fsS "http://127.0.0.1:$port/ready" >/dev/null 2>&1; then
@@ -64,5 +64,5 @@ for _ in {1..90}; do
   sleep 2
 done
 "${COMPOSE[@]}" ps
-"${COMPOSE[@]}" logs --tail=100 jarvis-inference llama-small-server llama-embed-server
+"${COMPOSE[@]}" logs --tail=100 jarvis-inference llama-small-server llama-embed-server ocr-server
 fail "Gateway did not become ready within 180 seconds."
