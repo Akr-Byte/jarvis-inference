@@ -142,7 +142,9 @@ def test_provider_config_permissions_allow_container_app_user() -> None:
     assert "chmod 600 .env" in production
     assert "chmod 644 config/providers.yaml" in production
     assert "UID 10001" in production
-    assert "chmod 644 config/providers.yaml" in compose
+    for name in ("deploy-full.sh", "deploy-lightweight.sh"):
+        deployment = (ROOT / name).read_text(encoding="utf-8")
+        assert "chmod 644 config/providers.yaml" in deployment
     assert "world-readable (0644) for this UID" in dockerfile
     assert "chmod 0644" in script
     assert "--user appuser" in script
