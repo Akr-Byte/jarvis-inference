@@ -77,6 +77,12 @@ providers:
   #   base_url: https://api.groq.com/openai/v1
   #   api_key_env: GROQ_API_KEY
   #   required: false
+  # xAI Grok (OpenAI-compatible):
+  # xai:
+  #   type: xai
+  #   base_url: https://api.x.ai/v1
+  #   api_key_env: XAI_API_KEY
+  #   required: false
   # Cerebras (OpenAI-compatible):
   # cerebras:
   #   type: cerebras
