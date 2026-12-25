@@ -6,7 +6,7 @@ build and release lifecycles. The two canonical deployment profiles are:
 - `docker-compose.lightweight.yml` + `./deploy-lightweight.sh`: constrained
   small-model deployment with chat, embeddings and exclusive/on-demand SDXL.
 - `docker-compose.yml` + `./deploy-full.sh`: full service topology with
-  chat, embeddings, SDXL, and opt-in MoE/audio/video capabilities.
+  chat, embeddings, SDXL, opt-in MoE/audio/video capabilities, and the optional Ollama backend.
 
 Engine images are based on upstream artifacts and include only the Jarvis
 launcher/configuration layer. Model weights are never baked into images.

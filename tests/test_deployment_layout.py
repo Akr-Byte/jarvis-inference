@@ -11,6 +11,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def test_production_deployment_layout_is_minimal() -> None:
     assert (ROOT / "docker-compose.yml").is_file()
+    compose_files = {path.name for path in ROOT.glob("docker-compose*.yml")}
+    assert compose_files == {"docker-compose.yml", "docker-compose.lightweight.yml"}
     assert (ROOT / "deploy-lightweight.sh").is_file()
     assert (ROOT / "deploy-full.sh").is_file()
     assert not (ROOT / "scripts" / "install.sh").exists()

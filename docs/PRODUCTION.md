@@ -8,7 +8,7 @@ This repository maintains two supported deployment paths:
   `./deploy-lightweight.sh`. Small chat model, dedicated Nomic embeddings,
   and optional exclusive SDXL Turbo for a 2-vCPU / 8-GiB host.
 - **Full:** `docker-compose.yml` and `./deploy-full.sh`. Small chat model,
-  dedicated embeddings, optional MoE, SDXL Turbo, audio and video engines.
+  dedicated embeddings, optional MoE, SDXL Turbo, audio, video and Ollama engines.
 
 Feature-specific overlays remain only for exceptional networking or GPU
 configurations. Do not use them as separate deployment recipes.
@@ -28,10 +28,10 @@ Optional services can be enabled explicitly:
 ./deploy-full.sh --with-moe
 ./deploy-full.sh --with-audio
 ./deploy-full.sh --with-video
+./deploy-full.sh --with-ollama
 ```
 
-Flags can be combined. The full profile is intended for a larger host; enabling
-every model simultaneously requires enough CPU, RAM and disk bandwidth.
+Flags can be combined. The full profile is intended for a larger host; enabling every model simultaneously requires enough CPU, RAM and disk bandwidth.
 
 ## Lightweight deployment
 

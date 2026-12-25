@@ -315,6 +315,36 @@ services:
       retries: 10
       start_period: 25s
 
+  # Optional Ollama backend, enabled only with --with-ollama.
+  ollama:
+    profiles: ["ollama"]
+    image: ${OLLAMA_IMAGE:-ollama/ollama:latest}
+    container_name: jarvis-ollama
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 30s
+    ports:
+      - "127.0.0.1:11434:11434"
+    volumes:
+      - ollama:/root/.ollama
+    cpus: 4
+    mem_limit: 8g
+    pids_limit: 256
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      OLLAMA_KEEP_ALIVE: 30m
+      OLLAMA_NUM_PARALLEL: "1"
+      OLLAMA_NUM_THREADS: "8"
+      OLLAMA_KV_CACHE_TYPE: q8_0
+      OLLAMA_CONTEXT_LENGTH: "16384"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://127.0.0.1:11434/api/tags || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
   # Wan local-video worker: separate from the tiny gateway container.
   # Shares the gateway image (video extra included); HF cache persists
   # in the wan-hf volume. On a GPU host add device reservations and
@@ -350,3 +380,6 @@ services:
       retries: 3
       start_period: 60s
 
+
+volumes:
+  ollama:

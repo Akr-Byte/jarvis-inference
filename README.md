@@ -112,7 +112,7 @@ External llama-server and Ollama workflows remain supported through independent 
 There are two canonical deployment paths, each with one Compose file and one script:
 
 - **Lightweight:** `docker-compose.lightweight.yml` + `./deploy-lightweight.sh`. Small local chat model, dedicated Nomic embeddings and optional exclusive SDXL Turbo image generation for a 2-vCPU / 8-GiB host. Run `./deploy-lightweight.sh --image-generation` to switch from text/embeddings to image generation; run `./deploy-lightweight.sh --text` to switch back.
-- **Full:** `docker-compose.yml` + `./deploy-full.sh`. Includes small chat, dedicated embeddings, optional MoE, SDXL Turbo, audio and video profiles. Enable optional capabilities with `--with-moe`, `--with-image-generation`, `--with-audio` and `--with-video`.
+- **Full:** `docker-compose.yml` + `./deploy-full.sh`. Includes small chat, dedicated embeddings, optional MoE, SDXL Turbo, audio and video profiles. Enable optional capabilities with `--with-moe`, `--with-image-generation`, `--with-audio`, `--with-video` and `--with-ollama`.
 
 Both scripts create `.env` and `config/providers.yaml` from tracked examples when missing, require a real API key, and default `MODEL_DIRECTORY` to `$HOME/models`. The full profile is intended for a larger host; do not assume all optional models can run concurrently.
 
@@ -133,10 +133,9 @@ cp /path/to/Gemma-3-4B-Q4_K_M.gguf ~/models/gemma3-4b/
 ./deploy-full.sh
 ```
 
-The installer validates Docker/Compose, checks that a GGUF model is mounted, builds the bundled
-llama-server image and the gateway, starts both services, waits for readiness, and runs
+The installer validates Docker/Compose, checks that a GGUF model is mounted, pulls the upstream llama runtime image and builds the gateway, starts both services, waits for readiness, and runs
 authenticated smoke checks. The llama-server binary is installed inside its image; no host binary
-is required. Ollama remains available through `docker-compose.ollama.yml`.
+is required. Ollama is included as an optional full-profile service; enable it with `./deploy-full.sh --with-ollama`.
 
 Verify the deployment:
 
@@ -151,9 +150,8 @@ curl -sS -H "Authorization: Bearer $INFERENCE_API_KEY" http://127.0.0.1:8080/v1/
 
 For a personal testing deployment where Forge calls this gateway over a Docker network
 instead of `host.docker.internal`, create a shared `jarvis-ai` network and start with
-`docker compose -f docker-compose.yml -f docker-compose.forge-network.yml up -d --build`.
-Only the authenticated gateway joins the shared network; the unauthenticated
-`llama-server` stays on the project network. The end-to-end setup, including the
+`docker compose -f docker-compose.yml up -d --build`.
+Use the published authenticated gateway port or `host.docker.internal`; never expose the unauthenticated engine ports. The end-to-end setup, including the
 GitHub webhook bot and required secrets, is documented in
 [Forge's personal-use guide](https://github.com/Akr-Byte/Forge/blob/master/docs/personal-use.md).
 Keep `INFERENCE_BIND_ADDRESS=127.0.0.1` for this local pod-to-pod path.

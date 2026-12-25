@@ -23,6 +23,13 @@ providers:
     # circuit_failure_threshold: 3
     # circuit_recovery_seconds: 15
 
+  # Optional Ollama backend. Enable the service with deploy-full.sh --with-ollama.
+  ollama:
+    type: ollama
+    base_url: http://ollama:11434
+    required: false
+    max_concurrency: 1
+
   # Dedicated local Nomic embedding engine.
   embed:
     type: llamacpp
@@ -156,6 +163,11 @@ models:
     context_length: 131072
     # Capability enforcement is honored: declare what the upstream supports.
     capabilities: [chat, streaming, structured_output, tools, reasoning, vision, ocr, reranking]
+
+  ollama-chat:
+    provider: ollama
+    upstream_model: gemma3:4b
+    capabilities: [chat, streaming, tools]
 
   nomic-embed-text:
     provider: embed
