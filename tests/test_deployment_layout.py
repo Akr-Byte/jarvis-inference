@@ -169,7 +169,9 @@ def test_remote_gateway_configuration_is_documented() -> None:
     # Env-driven publish (`${INFERENCE_BIND_HOST:-0.0.0.0}:${INFERENCE_PORT:-8080}:8080`);
     # default keeps the documented remote-gateway posture (LAN peer VM -> 0.0.0.0:8080).
     assert any(p.startswith("${INFERENCE_BIND_HOST") for p in ports)
-    assert any("MODEL_DIRECTORY" in mount and mount.endswith(":/models:ro") for mount in llama["volumes"])
+    assert any(
+        "MODEL_DIRECTORY" in mount and mount.endswith(":/models:ro") for mount in llama["volumes"]
+    )
     assert "LLAMACPP_URL: http://llama-small-server:8080" in compose_text
     assert any(port.startswith("127.0.0.1:8085:8080") for port in llama["ports"])
     assert "LLAMACPP_THREADS=8" in llama["environment"]
