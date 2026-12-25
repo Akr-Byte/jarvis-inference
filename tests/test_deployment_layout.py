@@ -11,7 +11,10 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def test_production_deployment_layout_is_minimal() -> None:
     assert (ROOT / "docker-compose.yml").is_file()
-    assert (ROOT / "scripts" / "install.sh").is_file()
+    assert sorted(p.name for p in ROOT.glob("docker-compose*.yml")) == ["docker-compose.lightweight.yml", "docker-compose.yml"]
+    assert sorted(p.name for p in ROOT.glob("deploy*.sh")) == ["deploy-full.sh", "deploy-lightweight.sh"]
+    assert (ROOT / "deploy-full.sh").is_file()
+    assert (ROOT / "deploy-lightweight.sh").is_file()
     assert not (ROOT / "docker" / "docker-compose.yml").exists()
     assert not (ROOT / "scripts" / "install-optiplex.sh").exists()
     assert not (ROOT / "scripts" / "watchdog.sh").exists()
@@ -66,10 +69,10 @@ def test_model_directory_can_point_at_host_home() -> None:
     compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf-8"))
     volumes = compose["services"]["llama-small-server"]["volumes"]
     assert "${MODEL_DIRECTORY:?Set MODEL_DIRECTORY to an absolute host path}:/models:ro" in volumes
-    installer = (ROOT / "scripts" / "install.sh").read_text(encoding="utf-8")
-    assert 'model_dir="$HOME/models"' in installer
-    assert 'model_dir="${MODEL_DIRECTORY' not in installer
-    assert "$HOME" in installer, "installer must expand ~ to the host home directory"
+    for name in ("deploy-full.sh", "deploy-lightweight.sh"):
+        script = (ROOT / name).read_text(encoding="utf-8")
+        assert 'MODEL_DIRECTORY="${MODEL_DIRECTORY:-$HOME/models}"' in script
+        assert '[[ "$MODEL_DIRECTORY" = /* ]]' in script
 
 
 def test_example_provider_document_is_valid_and_opt_in() -> None:
@@ -88,12 +91,12 @@ def test_example_provider_document_is_valid_and_opt_in() -> None:
     # Compose-level provider routing is verified in test_provider_compose_override_mounts_read_only_config.
 
 
-def test_provider_compose_override_mounts_read_only_config() -> None:
-    compose = yaml.safe_load((ROOT / "docker-compose.providers.yml").read_text())
-    gateway = compose["services"]["jarvis-inference"]
-
-    assert gateway["environment"]["INFERENCE_PROVIDERS_CONFIG"] == ("/etc/jarvis/providers.yaml")
-    assert any(mount.endswith(":/etc/jarvis/providers.yaml:ro") for mount in gateway["volumes"])
+def test_provider_config_is_mounted_read_only_in_both_deployments() -> None:
+    for filename in ("docker-compose.yml", "docker-compose.lightweight.yml"):
+        compose = yaml.safe_load((ROOT / filename).read_text())
+        gateway = compose["services"]["jarvis-inference"]
+        assert gateway["environment"]["INFERENCE_PROVIDERS_CONFIG"] == "/etc/jarvis/providers.yaml"
+        assert any(mount.endswith(":/etc/jarvis/providers.yaml:ro") for mount in gateway["volumes"])
     assert (ROOT / "scripts" / "test_provider_container.sh").is_file()
     ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     assert "scripts/test_provider_container.sh" in ci
@@ -113,35 +116,20 @@ def test_benchmark_reports_concurrency_p95_and_reads_env_without_sourcing() -> N
     assert '"aggregate_output_tokens_per_second"' in harness
 
 
-def test_optional_nomic_embedding_profile_is_valid_and_opt_in() -> None:
-    raw = yaml.safe_load((ROOT / "config" / "providers.nomic-embeddings.example.yaml").read_text())
-    document = parse_provider_document(raw, source="providers.nomic-embeddings.example.yaml")
-
-    assert document.providers["local"].required is True
-    assert document.providers["embed"].required is False
-    assert document.models["gemma3-4b"].supports("chat")
-    assert document.models["nomic-embed-text"].capabilities == ("embeddings",)
-    assert document.default_embedding_model == "nomic-embed-text"
-
-    env_example = (ROOT / ".env.example").read_text(encoding="utf-8")
-    assert "NOMIC_EMBEDDING_GGUF=" not in env_example
-    assert "EMBEDDING_MODEL=qwen3.5-9b" not in env_example
-
-    overlay = yaml.safe_load((ROOT / "docker-compose.nomic-embeddings.yml").read_text())
-    embed = overlay["services"]["llama-embed-server"]
-    assert embed["container_name"] == "jarvis-embed-server"
-    assert embed["environment"]["LLAMA_ALIAS"] == "nomic-embed-text"
-    assert "--embedding --pooling mean" in embed["environment"]["LLAMA_EXTRA_ARGS"]
-    assert any(":8082:8080" in port for port in embed["ports"])
-    gateway = overlay["services"]["jarvis-inference"]
-    assert gateway["environment"]["INFERENCE_PROVIDERS_CONFIG"] == "/etc/jarvis/providers.yaml"
-    assert any(mount.endswith(":/etc/jarvis/providers.yaml:ro") for mount in gateway["volumes"])
+def test_dedicated_nomic_embedding_engine_is_standard_in_both_profiles() -> None:
+    for filename in ("docker-compose.yml", "docker-compose.lightweight.yml"):
+        compose = yaml.safe_load((ROOT / filename).read_text())
+        embed = compose["services"]["llama-embed-server"]
+        assert embed["container_name"] == "jarvis-embed-server"
+        assert embed["environment"]["LLAMA_ALIAS"] == "nomic-embed-text"
+        assert "--embedding --pooling mean" in embed["environment"]["LLAMA_EXTRA_ARGS"]
+        assert any(":8082:8080" in port for port in embed["ports"])
 
 
 def test_provider_config_permissions_allow_container_app_user() -> None:
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     production = (ROOT / "docs" / "PRODUCTION.md").read_text(encoding="utf-8")
-    compose = (ROOT / "docker-compose.providers.yml").read_text(encoding="utf-8")
+    compose = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
     dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
     script = (ROOT / "scripts" / "test_provider_container.sh").read_text(encoding="utf-8")
 
