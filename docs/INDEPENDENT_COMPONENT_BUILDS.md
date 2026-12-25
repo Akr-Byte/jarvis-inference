@@ -24,9 +24,9 @@ The SD server supports the Stable Diffusion WebUI-compatible
 the existing environment-variable contract.
 
 The llama image can be overridden with `LLAMA_CPP_IMAGE`. The SD binary
-release is pinned by `SD_CPP_RELEASE_TAG` and `SD_CPP_RELEASE_ASSET` build args.
-Update these together when adopting a newer upstream release; verify the
-release asset checksum before production rollout.
+release is pinned by `SD_CPP_RELEASE_TAG`, `SD_CPP_RELEASE_ASSET` and
+`SD_CPP_RELEASE_SHA256` build args. Update all three together when adopting a
+newer upstream release; the Dockerfile verifies the SHA-256 before extraction.
 
 ## Routine deployment
 
