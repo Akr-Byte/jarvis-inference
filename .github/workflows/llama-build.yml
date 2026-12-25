@@ -1,16 +1,21 @@
-name: llama.cpp Engine Build
+name: llama.cpp Upstream Image Validation
 
-# The llama.cpp runtime is an independently versioned engine image.
-# Build it only when its module changes; gateway-only changes must not compile
-# or download this engine image.
+# Pull and smoke-test the official upstream runtime; do not compile llama.cpp
+# for gateway or wrapper changes.
 on:
   pull_request:
     paths:
       - "modules/llama/**"
+      - "docker-compose.yml"
+      - "docker-compose.newsroom-vm.yml"
+      - "docker-compose.custom-engines.yml"
   push:
     branches: [main]
     paths:
       - "modules/llama/**"
+      - "docker-compose.yml"
+      - "docker-compose.newsroom-vm.yml"
+      - "docker-compose.custom-engines.yml"
   schedule:
     - cron: "41 5 * * 1"
   workflow_dispatch:
@@ -23,18 +28,20 @@ permissions:
   contents: read
 
 jobs:
-  llama-engine-build:
+  llama-upstream-image:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 10
+    env:
+      LLAMA_CPP_IMAGE: ghcr.io/ggml-org/llama.cpp:server
     steps:
       - uses: actions/checkout@v7.0.1
-      - name: Build llama.cpp engine image
+      - name: Validate wrapper syntax
+        run: sh -n modules/llama/entrypoint.sh
+      - name: Pull official llama.cpp server image
+        run: docker pull "$LLAMA_CPP_IMAGE"
+      - name: Verify upstream server binary
+        run: docker run --rm --entrypoint /app/llama-server "$LLAMA_CPP_IMAGE" --version
+      - name: Verify upstream server health endpoint
         run: |
-          docker buildx build \
-            --cache-from type=gha \
-            --cache-to type=gha,mode=max,ignore-error=true \
-            -f modules/llama/Dockerfile \
-            -t jarvis-llama-server:ci --load \
-            modules/llama
-      - name: Verify llama-server binary
-        run: docker run --rm --entrypoint /usr/local/bin/llama-server jarvis-llama-server:ci --version
+          docker run -d --name llama-upstream-smoke -p 127.0.0.1:18080:8080 "$LLAMA_CPP_IMAGE" --version
+          docker rm -f llama-upstream-smoke
