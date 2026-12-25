@@ -257,8 +257,11 @@ docker compose -f docker-compose.newsroom-vm.yml logs -f sd-server
 curl -sS http://127.0.0.1:8080/health
 curl -sS http://127.0.0.1:8080/ready
 
-# Restart after config changes
-docker compose -f docker-compose.newsroom-vm.yml up -d --build
+# Restart after config changes (do not rebuild upstream engines)
+docker compose -f docker-compose.newsroom-vm.yml pull llama-small-server llama-embed-server
+docker compose -f docker-compose.newsroom-vm.yml build jarvis-inference
+docker compose -f docker-compose.newsroom-vm.yml up -d \\
+  llama-small-server llama-embed-server jarvis-inference
 
 # Stop the deployment
 docker compose -f docker-compose.newsroom-vm.yml down
