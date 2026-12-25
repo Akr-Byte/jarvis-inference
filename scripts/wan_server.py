@@ -17,7 +17,13 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+# Allow `python3 scripts/wan_server.py` from the image workdir (/app):
+# sys.path[0] is the script dir, not /app.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from inference.backends.local_video import LocalVideoBackend
 from inference.errors import InferenceError

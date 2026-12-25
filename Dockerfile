@@ -23,7 +23,10 @@ RUN pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 
     && pip install --no-cache-dir \
         "diffusers>=0.35,<1" "transformers>=4.47,<5" accelerate \
         "imageio>=2.36,<3" "imageio-ffmpeg>=0.5,<1" \
-    && pip uninstall -y pip
+    && pip uninstall -y pip \
+    && rm -rf /usr/local/lib/python3.15/site-packages/pip \
+             /usr/local/lib/python3.15/site-packages/pip-*.dist-info \
+             /usr/local/lib/python3.15/ensurepip
 
 COPY inference/ ./inference/
 COPY scripts/ ./scripts/
