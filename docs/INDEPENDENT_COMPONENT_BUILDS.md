@@ -48,7 +48,9 @@ docker compose --profile image-generation up -d sd-server
 For the newsroom VM:
 
 ```bash
-docker compose -f docker-compose.newsroom-vm.yml pull llama-small-server llama-embed-server sd-server
+docker compose -f docker-compose.newsroom-vm.yml pull llama-small-server llama-embed-server
+# Optional; only when image generation is needed:
+docker compose -f docker-compose.newsroom-vm.yml --profile image-generation pull sd-server
 docker compose -f docker-compose.newsroom-vm.yml build jarvis-inference
 docker compose -f docker-compose.newsroom-vm.yml up -d
 ```
@@ -81,6 +83,12 @@ For the newsroom VM:
 ```bash
 docker compose -f docker-compose.newsroom-vm.yml -f docker-compose.newsroom-custom-engines.yml build
 docker compose -f docker-compose.newsroom-vm.yml -f docker-compose.newsroom-custom-engines.yml up -d
+```
+
+Build the profile-gated custom SD image only when required:
+
+```bash
+docker compose -f docker-compose.newsroom-vm.yml -f docker-compose.newsroom-custom-engines.yml --profile image-generation build sd-server
 ```
 
 Custom builds are intentionally separate from the upstream image-validation
