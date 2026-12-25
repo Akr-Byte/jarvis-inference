@@ -30,12 +30,12 @@ Pull upstream engine images and build only the Akr-Byte gateway when its source
 or dependencies change:
 
 ```bash
-docker compose pull llama-small-server llama-embed-server
+docker compose -f docker-compose.yml -f docker-compose.nomic-embeddings.yml pull llama-small-server llama-embed-server
 # Optional engines are pulled only when their profiles are enabled.
-docker compose --profile moe pull llama-moe-server
-docker compose --profile image-generation pull sd-server
-docker compose build jarvis-inference
-docker compose up -d
+docker compose -f docker-compose.yml -f docker-compose.nomic-embeddings.yml --profile moe pull llama-moe-server
+docker compose -f docker-compose.yml -f docker-compose.nomic-embeddings.yml --profile image-generation pull sd-server
+docker compose -f docker-compose.yml -f docker-compose.nomic-embeddings.yml build jarvis-inference
+docker compose -f docker-compose.yml -f docker-compose.nomic-embeddings.yml up -d
 ```
 
 The `sd-server` service remains behind the `image-generation` profile.
@@ -74,8 +74,8 @@ They are not used by default.
 Use the custom overlay with the normal deployment:
 
 ```bash
-docker compose -f docker-compose.yml -f docker-compose.custom-engines.yml build
-docker compose -f docker-compose.yml -f docker-compose.custom-engines.yml up -d
+docker compose -f docker-compose.yml -f docker-compose.nomic-embeddings.yml -f docker-compose.custom-engines.yml build
+docker compose -f docker-compose.yml -f docker-compose.nomic-embeddings.yml -f docker-compose.custom-engines.yml up -d
 ```
 
 For the newsroom VM:
