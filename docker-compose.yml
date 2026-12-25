@@ -119,8 +119,13 @@ services:
   sd-server:
     # Expensive C++ engine; opt in so normal gateway/LLM deployments do not build it.
     profiles: ["image-generation"]
-    image: ${SD_CPP_IMAGE:-ghcr.io/leejet/stable-diffusion.cpp:master}
-    entrypoint: ["/bin/sh", "/opt/jarvis/sd-entrypoint.sh"]
+    image: jarvis-sd-server:upstream
+    build:
+      context: ./modules/stable-diffusion
+      dockerfile: Dockerfile.release
+      args:
+        SD_CPP_RELEASE_TAG: ${SD_CPP_RELEASE_TAG:-master-1307-0a45f1e}
+        SD_CPP_RELEASE_ASSET: ${SD_CPP_RELEASE_ASSET:-sd-master-0a45f1e-bin-Linux-Ubuntu-24.04-x86_64.zip}
     container_name: jarvis-sd-server
     restart: unless-stopped
     init: true
@@ -133,7 +138,6 @@ services:
       # SD_ALLOW_NO_AUTH=1) and every call must present the Bearer key.
       - "${SD_BIND_HOST:-0.0.0.0}:${SD_SERVER_PORT:-8095}:8080"
     volumes:
-      - ./modules/stable-diffusion/upstream-entrypoint.sh:/opt/jarvis/sd-entrypoint.sh:ro
       - ~/models:/models:ro
     cpus: 6
     mem_limit: 10g
