@@ -28,7 +28,7 @@ Routine deployment pulls prebuilt engine images and builds only the gateway
 when its source changes:
 
 ```bash
-docker compose -f docker-compose.yml -f docker-compose.nomic-embeddings.yml pull
+docker compose -f docker-compose.yml -f docker-compose.nomic-embeddings.yml pull llama-small-server llama-embed-server
 docker compose -f docker-compose.yml -f docker-compose.nomic-embeddings.yml build jarvis-inference
 docker compose -f docker-compose.yml -f docker-compose.nomic-embeddings.yml up -d
 ```
@@ -36,7 +36,7 @@ docker compose -f docker-compose.yml -f docker-compose.nomic-embeddings.yml up -
 Newsroom VM:
 
 ```bash
-docker compose -f docker-compose.newsroom-vm.yml pull
+docker compose -f docker-compose.newsroom-vm.yml pull llama-small-server llama-embed-server
 docker compose -f docker-compose.newsroom-vm.yml build jarvis-inference
 docker compose -f docker-compose.newsroom-vm.yml up -d
 ```
@@ -50,7 +50,10 @@ docker compose -f docker-compose.newsroom-vm.yml --profile image-generation up -
 ```
 
 Do not bake GGUF, VAE, Whisper, TTS or video model weights into runtime
-images. Keep them in a separately backed-up model directory.
+images. Keep them in a separately backed-up model directory. After the first
+successful publication, set the GHCR packages to public if the VM should pull
+without authentication; otherwise configure a read-only GHCR credential on
+the VM.
 
 ## CI boundaries
 

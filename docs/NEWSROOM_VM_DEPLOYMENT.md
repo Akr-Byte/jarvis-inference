@@ -239,6 +239,7 @@ chmod 600 .env
 # Edit .env and set INFERENCE_API_KEY and SD_SERVER_API_KEY.
 
 # Provider routing: chat -> Gemma; embeddings -> Nomic.
+cp .env.example .env
 cp config/providers.nomic-embeddings.example.yaml config/providers.yaml
 chmod 644 config/providers.yaml
 ```
