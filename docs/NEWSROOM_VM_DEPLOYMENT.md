@@ -200,7 +200,7 @@ ls -lh ~/models/gemma3-4b/gemma-3-4b-it-Q4_K_M.gguf \
        ~/models/stable-diffusion/sdxl_turbo-q4_0.gguf
 ```
 
-If filenames or locations differ, update the model path defaults in `docker-compose.newsroom-vm.yml` (preferred, config-in-code) or the corresponding deployment variable. Paths must resolve under `/models/... ` inside containers.
+If filenames or locations differ, update the model path defaults in `docker-compose.newsroom-vm.yml` (preferred, config-in-code) or the corresponding deployment variable. Paths must resolve under `/models/...` inside containers.
 
 ## Deploy and configure the gateway
 
@@ -218,7 +218,11 @@ cp config/providers.nomic-embeddings.example.yaml config/providers.yaml
 chmod 644 config/providers.yaml
 ```
 
-For the 8 GiB VM, start in text + embedding mode using the service-specific command in the Compose section above. Do not start the SD service until the text/embedding services have been stopped.
+Set the model directory to an absolute host path for Compose (tilde expansion is not guaranteed in bind-mount paths), then start in text + embedding mode using the service-specific command in the Compose section above. Do not start the SD service until the text/embedding services have been stopped.
+
+```bash
+export MODEL_DIRECTORY="$HOME/models"
+```
 
 ## Remote access (Newsroom VM -> inference VM)
 
