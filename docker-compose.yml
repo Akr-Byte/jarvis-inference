@@ -117,6 +117,8 @@ services:
   # by the newsroom image worker. Hard-capped at 6 CPUs so the LLM gateway
   # always wins contention on this shared personal host.
   sd-server:
+    # Expensive C++ engine; opt in so normal gateway/LLM deployments do not build it.
+    profiles: ["image-generation"]
     build:
       context: ./modules/stable-diffusion
       dockerfile: Dockerfile
