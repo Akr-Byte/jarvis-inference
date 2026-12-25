@@ -8,6 +8,13 @@ services:
       dockerfile: Dockerfile
     entrypoint: ["/usr/local/bin/entrypoint.sh"]
 
+  llama-embed-server:
+    image: jarvis-llama-server:custom
+    build:
+      context: ./modules/llama
+      dockerfile: Dockerfile
+    entrypoint: ["/usr/local/bin/entrypoint.sh"]
+
   llama-moe-server:
     image: jarvis-llama-server:custom
     build:
