@@ -11,9 +11,12 @@ from typing import Any
 
 from inference.backends.anthropic import AnthropicBackend
 from inference.backends.gemini import GeminiBackend
+from inference.backends.kling import KlingVideoBackend
 from inference.backends.llamacpp import LlamaCppBackend
+from inference.backends.local_video import LocalVideoBackend
 from inference.backends.ollama import OllamaBackend
 from inference.backends.openai_compatible import OpenAICompatibleBackend
+from inference.backends.runway import RunwayVideoBackend
 from inference.circuit import CircuitBreaker
 from inference.provider_config import (
     ModelRoute,
@@ -28,20 +31,26 @@ def _read_secret(config: ProviderConfig) -> str | None:
     if config.api_key_env:
         value = os.getenv(config.api_key_env, "").strip()
         if not value:
-            raise ProviderConfigError(
-                f"provider '{config.name}' requires environment variable "
-                f"{config.api_key_env} to be set"
-            )
+            if config.required:
+                raise ProviderConfigError(
+                    f"provider '{config.name}' requires environment variable "
+                    f"{config.api_key_env} to be set"
+                )
+            return None
         return value
     if config.api_key_file:
         path = Path(config.api_key_file).expanduser()
         try:
             value = path.read_text(encoding="utf-8").strip()
         except OSError as exc:
+            if not config.required:
+                return None
             raise ProviderConfigError(
                 f"provider '{config.name}' could not read api_key_file: {exc}"
             ) from exc
         if not value:
+            if not config.required:
+                return None
             raise ProviderConfigError(f"provider '{config.name}' api_key_file is empty")
         return value
     return None
@@ -144,6 +153,20 @@ class ProviderRegistry:
                     connect_timeout_seconds=config.connect_timeout_seconds,
                     max_connections=connections,
                     name=config.name,
+                )
+            elif config.type == "kling":
+                backend = KlingVideoBackend(
+                    config.base_url, api_key=api_key, timeout_seconds=timeout
+                )
+            elif config.type == "runway":
+                backend = RunwayVideoBackend(
+                    config.base_url, api_key=api_key, timeout_seconds=timeout
+                )
+            elif config.type == "local_video":
+                backend = LocalVideoBackend(
+                    config.model_path or "wan-local",
+                    timeout_seconds=timeout,
+                    base_url=config.base_url,
                 )
             elif config.type == "gemini":
                 backend = GeminiBackend(

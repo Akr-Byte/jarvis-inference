@@ -64,6 +64,63 @@ providers:
     # For a mounted secret instead of an environment variable, set:
     # api_key_file: /run/secrets/openai-key
 
+  # Hosted providers (all opt-in; keep local roles as default).
+  # OpenRouter (OpenAI-compatible; explicitly configure free models by id):
+  # openrouter:
+  #   type: openrouter
+  #   base_url: https://openrouter.ai/api/v1
+  #   api_key_env: OPENROUTER_API_KEY
+  #   required: false
+  # Groq (OpenAI-compatible):
+  # groq:
+  #   type: groq
+  #   base_url: https://api.groq.com/openai/v1
+  #   api_key_env: GROQ_API_KEY
+  #   required: false
+  # Cerebras (OpenAI-compatible):
+  # cerebras:
+  #   type: cerebras
+  #   base_url: https://api.cerebras.ai/v1
+  #   api_key_env: CEREBRAS_API_KEY
+  #   required: false
+  # Cloudflare Workers AI (OpenAI-compatible endpoint):
+  # cloudflare:
+  #   type: cloudflare
+  #   base_url: https://api.cloudflare.com/client/v4/accounts/<ACCOUNT_ID>/ai/v1
+  #   api_key_env: CLOUDFLARE_API_TOKEN
+  #   required: false
+  # Gemini (native adapter):
+  # gemini:
+  #   type: gemini
+  #   base_url: https://generativelanguage.googleapis.com
+  #   api_key_env: GEMINI_API_KEY
+  #   required: false
+
+  # Optional Kling video generation. Configure KLING_API_KEY securely.
+  kling:
+    type: kling
+    base_url: https://api-singapore.klingai.com
+    api_key_env: KLING_API_KEY
+    required: false
+    max_concurrency: 2
+
+  # Optional Runway video generation. Configure RUNWAYML_API_SECRET securely.
+  runway:
+    type: runway
+    base_url: https://api.dev.runwayml.com
+    api_key_env: RUNWAYML_API_SECRET
+    required: false
+    max_concurrency: 2
+
+  # Optional local Wan video pipeline. Install `.[video]` and provide a GPU
+  # runtime with the model downloaded or available from the model hub.
+  wan-local:
+    type: local_video
+    base_url: http://wan-server:8080
+    model_path: Wan-AI/Wan2.1-T2V-1.3B-Diffusers
+    required: false
+    max_concurrency: 1
+
   # Native (non-OpenAI-compatible) providers. Credentials never go in this
   # document: use api_key_env or api_key_file as with any other provider.
   claude:
@@ -85,12 +142,12 @@ models:
     upstream_model: gemma3-4b
     context_length: 131072
     # Capability enforcement is honored: declare what the upstream supports.
-    capabilities: [chat, streaming, structured_output, tools, reasoning, vision]
+    capabilities: [chat, streaming, structured_output, tools, reasoning, vision, ocr, reranking]
 
   sd-image:
     provider: sd
     upstream_model: sdxl-turbo
-    capabilities: [image_generation]
+    capabilities: [image_generation, image_editing]
 
   speech-local:
     provider: tts
@@ -101,6 +158,36 @@ models:
     provider: whisper
     upstream_model: whisper-local
     capabilities: [audio_transcription]
+
+  kling-text-to-video:
+    provider: kling
+    upstream_model: kling-3.0
+    capabilities: [video_generation, text_to_video]
+
+  kling-image-to-video:
+    provider: kling
+    upstream_model: kling-3.0
+    capabilities: [video_generation, image_to_video]
+
+  runway-text-to-video:
+    provider: runway
+    upstream_model: gen4_turbo
+    capabilities: [video_generation, text_to_video]
+
+  runway-image-to-video:
+    provider: runway
+    upstream_model: gen4_turbo
+    capabilities: [video_generation, image_to_video]
+
+  wan-local-text-to-video:
+    provider: wan-local
+    upstream_model: wan-local
+    capabilities: [video_generation, text_to_video]
+
+  wan-local-image-to-video:
+    provider: wan-local
+    upstream_model: wan-local
+    capabilities: [video_generation, image_to_video]
 
   remote-chat:
     provider: remote
@@ -127,10 +214,29 @@ models:
 aliases:
   default: local-chat
   automation: local-chat
-  coding: claude-chat
+  coding: local-chat
   embeddings: text-embedding-3-small
   image: sd-image
+  video: kling-text-to-video
   speech: speech-local
   transcription: whisper-local
+
+# Three-category model roles (P0 compatibility): smaller/coding stay local by
+# default; remote is opt-in and must never replace local roles.
+model_roles:
+  smaller: local-chat
+  coding: local-chat
+  # remote: gemini-chat   # uncomment when a hosted remote role is configured
+
+# Workload defaults (scheduled/background remain local-only).
+workloads:
+  scheduled_automation: { role: smaller, policy: local_only }
+  background_jobs:      { role: smaller, policy: local_only }
+  classification:       { role: smaller, policy: local_first }
+  summarization:        { role: smaller, policy: local_first }
+  normal_coding:        { role: coding,  policy: local_first }
+  complex_coding:       { role: remote,  policy: local_first }
+  advanced_reasoning:   { role: remote,  policy: local_first }
+  sensitive_private:    { role: smaller, policy: local_only }
 
 embedding_model: text-embedding-3-small

@@ -214,6 +214,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      target: gateway
     container_name: jarvis-inference
     restart: unless-stopped
     init: true
@@ -289,3 +290,41 @@ services:
       timeout: 5s
       retries: 10
       start_period: 25s
+
+  # Wan local-video worker: separate from the tiny gateway container.
+  # Shares the gateway image (video extra included); HF cache persists
+  # in the wan-hf volume. On a GPU host add device reservations and
+  # rebuild with a CUDA torch index (see Dockerfile).
+  # Optional local video worker (explicit opt-in). Not started by default.
+  # Enable with: docker compose --profile video up -d wan-server
+  wan-server:
+    profiles: ["video"]
+    image: jarvis-inference-video
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: video
+    container_name: jarvis-wan-server
+    restart: unless-stopped
+    command: ["python3", "scripts/wan_server.py"]
+    environment:
+      WAN_PORT: "8080"
+      WAN_MODEL_ID: "Wan-AI/Wan2.1-T2V-1.3B-Diffusers"
+      HF_HOME: "/cache/hf"
+      INFERENCE_LOCAL_VIDEO_DEVICE: "cpu"
+      INFERENCE_LOCAL_VIDEO_DTYPE: "float32"
+      INFERENCE_LOCAL_VIDEO_CPU_OFFLOAD: "false"
+    volumes:
+      # Reuse a host HF cache to avoid re-downloading multi-GB Wan weights.
+      - ${WAN_HF_CACHE:-~/.cache/huggingface}:/cache/hf
+    cpus: 12
+    mem_limit: 32g
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+
+volumes:
+  wan-hf:

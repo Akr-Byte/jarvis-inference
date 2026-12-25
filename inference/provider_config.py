@@ -28,9 +28,19 @@ PROVIDER_TYPES = {
     "openai": "openai_compatible",
     "openai_compatible": "openai_compatible",
     "openai-compatible": "openai_compatible",
+    "openrouter": "openai_compatible",
+    "groq": "openai_compatible",
+    "cerebras": "openai_compatible",
+    "cloudflare": "openai_compatible",
+    "cloudflare_workers_ai": "openai_compatible",
+    "workers_ai": "openai_compatible",
     "anthropic": "anthropic",
     "gemini": "gemini",
     "google": "gemini",
+    "kling": "kling",
+    "runway": "runway",
+    "local_video": "local_video",
+    "local-video": "local_video",
 }
 CAPABILITIES = frozenset(
     {
@@ -44,6 +54,13 @@ CAPABILITIES = frozenset(
         "image_generation",
         "audio_speech",
         "audio_transcription",
+        "image_editing",
+        "video_generation",
+        "image_to_video",
+        "text_to_video",
+        "ocr",
+        "reranking",
+        "batch",
     }
 )
 # Provider-specific names are normalized at parse time so routing, fallbacks
@@ -65,6 +82,15 @@ CAPABILITY_ALIASES = {
     "stt": "audio_transcription",
     "asr": "audio_transcription",
     "transcription": "audio_transcription",
+    "image_edit": "image_editing",
+    "inpainting": "image_editing",
+    "video": "video_generation",
+    "text2video": "text_to_video",
+    "t2v": "text_to_video",
+    "i2v": "image_to_video",
+    "optical_character_recognition": "ocr",
+    "rank": "reranking",
+    "rerank": "reranking",
 }
 
 
@@ -80,6 +106,7 @@ _PROVIDER_KEYS = frozenset(
     {
         "type",
         "base_url",
+        "model_path",
         "api_key_env",
         "api_key_file",
         "max_concurrency",
@@ -91,9 +118,23 @@ _PROVIDER_KEYS = frozenset(
     }
 )
 _MODEL_KEYS = frozenset(
-    {"provider", "upstream_model", "capabilities", "fallback", "sampling", "context_length"}
+    {
+        "provider",
+        "upstream_model",
+        "capabilities",
+        "fallback",
+        "sampling",
+        "context_length",
+        "input_cost_per_million_tokens",
+        "output_cost_per_million_tokens",
+        "image_cost_usd",
+        "video_cost_per_second_usd",
+        "audio_cost_per_second_usd",
+    }
 )
-_TOP_LEVEL_KEYS = frozenset({"providers", "models", "embedding_model", "aliases"})
+_TOP_LEVEL_KEYS = frozenset(
+    {"providers", "models", "embedding_model", "aliases", "model_roles", "workloads"}
+)
 
 
 class ProviderConfigError(ValueError):
@@ -104,7 +145,9 @@ class ProviderConfigError(ValueError):
 class ProviderConfig:
     name: str
     type: str
+    kind: str = ""  # original declared type (e.g. groq/openrouter) for display
     base_url: str = ""
+    model_path: str = ""
     api_key_env: str | None = None
     api_key_file: str | None = None
     max_concurrency: int | None = None
@@ -126,6 +169,11 @@ class ModelRoute:
     # Advertised context window for discovery clients (Hermes/Forge/OpenCode
     # size their windows from /v1/models). None = gateway-wide default.
     context_length: int | None = None
+    input_cost_per_million_tokens: float | None = None
+    output_cost_per_million_tokens: float | None = None
+    image_cost_usd: float | None = None
+    video_cost_per_second_usd: float | None = None
+    audio_cost_per_second_usd: float | None = None
 
     def supports(self, capability: str) -> bool:
         return capability in self.capabilities
@@ -145,6 +193,11 @@ class ProviderDocument:
     # Consumers reference roles; the gateway owns which engine/model serves
     # each role, so model swaps never require consumer changes.
     aliases: Mapping[str, str] = field(default_factory=dict)
+    # Three-category role bindings (smaller/coding/remote). Values are model ids
+    # or aliases. Missing roles fall back to legacy defaults for compat.
+    model_roles: Mapping[str, str] = field(default_factory=dict)
+    # Workload -> routing defaults (role/policy/constraints). Optional.
+    workloads: Mapping[str, dict[str, Any]] = field(default_factory=dict)
 
     @property
     def chat_models(self) -> tuple[str, ...]:
@@ -268,6 +321,9 @@ def _parse_provider(name: str, raw: Any, source: str | None) -> ProviderConfig:
     )
     if base_url:
         base_url = _validate_base_url(base_url, f"providers.{name}.base_url", source)
+    model_path = _string(
+        data.get("model_path"), f"providers.{name}.model_path", source, required=False
+    )
     api_key_env = data.get("api_key_env")
     if api_key_env is not None:
         api_key_env = _string(api_key_env, f"providers.{name}.api_key_env", source)
@@ -287,7 +343,9 @@ def _parse_provider(name: str, raw: Any, source: str | None) -> ProviderConfig:
     return ProviderConfig(
         name=name,
         type=provider_type,
+        kind=raw_type,
         base_url=base_url,
+        model_path=model_path,
         api_key_env=api_key_env,
         api_key_file=api_key_file,
         max_concurrency=_positive_int(
@@ -411,6 +469,15 @@ def _parse_model(model_id: str, raw: Any, source: str | None) -> ModelRoute:
     context_length = _positive_int(
         data.get("context_length"), f"models.{model_id}.context_length", source
     )
+
+    def price(field: str) -> float | None:
+        value = data.get(field)
+        if value is None:
+            return None
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
+            raise _error(source, f"models.{model_id}.{field} must be a non-negative number")
+        return float(value)
+
     if "context_length" in data and context_length is None:
         raise _error(source, f"models.{model_id}.context_length must be a positive integer")
     return ModelRoute(
@@ -418,6 +485,11 @@ def _parse_model(model_id: str, raw: Any, source: str | None) -> ModelRoute:
         provider=provider,
         upstream_model=upstream or model_id,
         context_length=context_length,
+        input_cost_per_million_tokens=price("input_cost_per_million_tokens"),
+        output_cost_per_million_tokens=price("output_cost_per_million_tokens"),
+        image_cost_usd=price("image_cost_usd"),
+        video_cost_per_second_usd=price("video_cost_per_second_usd"),
+        audio_cost_per_second_usd=price("audio_cost_per_second_usd"),
         capabilities=_parse_capabilities(
             data.get("capabilities"), f"models.{model_id}.capabilities", source
         ),
@@ -488,11 +560,15 @@ def _validate_aliases(
             or route.supports("image_generation")
             or route.supports("audio_speech")
             or route.supports("audio_transcription")
+            or route.supports("video_generation")
+            or route.supports("image_to_video")
+            or route.supports("text_to_video")
+            or route.supports("reranking")
         ):
             raise _error(
                 source,
                 f"aliases.{alias} target '{target}' must support chat, embeddings, "
-                "image_generation, audio_speech, or audio_transcription",
+                "image_generation, audio_speech, audio_transcription, video_generation, or reranking",
             )
 
 
@@ -526,6 +602,27 @@ def parse_provider_document(raw: Any, *, source: str | None = None) -> ProviderD
     }
     _validate_aliases(models, aliases, source)
 
+    model_roles_raw = _mapping(data.get("model_roles"), "model_roles", source)
+    allowed_roles = {"smaller", "coding", "remote"}
+    unknown_roles = sorted(set(model_roles_raw) - allowed_roles)
+    if unknown_roles:
+        raise _error(source, f"model_roles has unsupported key(s): {', '.join(unknown_roles)}")
+    model_roles: dict[str, str] = {}
+    for role, target in model_roles_raw.items():
+        if target is None or (isinstance(target, str) and not target.strip()):
+            continue
+        target = _string(target, f"model_roles.{role}", source)
+        if target not in models and target not in aliases:
+            raise _error(source, f"model_roles.{role} references unknown model/alias '{target}'")
+        model_roles[role] = target
+
+    workloads_raw = _mapping(data.get("workloads"), "workloads", source)
+    workloads: dict[str, dict[str, Any]] = {}
+    for name, value in workloads_raw.items():
+        if not _SAFE_NAME.fullmatch(name):
+            raise _error(source, f"workload '{name}' is not a safe identifier")
+        workloads[name] = _mapping(value, f"workloads.{name}", source)
+
     embedding_model = data.get("embedding_model")
     if embedding_model is not None:
         embedding_model = _string(embedding_model, "embedding_model", source)
@@ -545,6 +642,8 @@ def parse_provider_document(raw: Any, *, source: str | None = None) -> ProviderD
         models=models,
         aliases=aliases,
         embedding_model=embedding_model,
+        model_roles=model_roles,
+        workloads=workloads,
         source=source,
     )
 

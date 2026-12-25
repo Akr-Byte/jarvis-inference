@@ -1,0 +1,1217 @@
+"""Unified asynchronous task execution and modality adapter registry."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import ipaddress
+import json
+import logging
+import os
+import socket
+from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
+from typing import Any
+from urllib.parse import urlsplit
+
+import httpx
+
+from inference.config import settings
+from inference.errors import InferenceError
+from inference.scheduler import scheduler
+from inference.task_contracts import TaskJob, TaskRequest
+
+logger = logging.getLogger(__name__)
+TaskAdapter = Callable[[TaskRequest, str, str | None], Awaitable[dict[str, Any]]]
+_TERMINAL = {"succeeded", "failed", "cancelled"}
+_MEMORY: dict[str, dict[str, Any]] = {}
+_INPUTS: dict[str, dict[str, Any]] = {}
+_ADAPTERS: dict[str, TaskAdapter] = {}
+_CAPABILITY = {
+    "chat": "chat",
+    "vision": "vision",
+    "embedding": "embeddings",
+    "image_generation": "image_generation",
+    "image_editing": "image_editing",
+    "video_generation": "video_generation",
+    "image_to_video": "image_to_video",
+    "text_to_video": "text_to_video",
+    "audio_speech": "audio_speech",
+    "audio_transcription": "audio_transcription",
+    "ocr": "ocr",
+    "reranking": "reranking",
+}
+_LOCAL_PROVIDER_TYPES = {"llamacpp", "ollama", "local", "sd", "tts", "whisper", "local_video"}
+
+
+def register_task_adapter(kind: str, adapter: TaskAdapter) -> None:
+    _ADAPTERS[kind] = adapter
+
+
+def _store():
+    try:
+        from inference.shared_store import get_shared_store
+
+        return get_shared_store()
+    except Exception:
+        return None
+
+
+def _save(job: TaskJob) -> None:
+    value = job.model_dump(mode="json")
+    _MEMORY[job.id] = value
+    store = _store()
+    if store is not None:
+        store.kv_set(f"inference_task:{job.id}", value)
+
+
+def _load(job_id: str) -> TaskJob | None:
+    store = _store()
+    value = store.kv_get(f"inference_task:{job_id}") if store is not None else None
+    if not isinstance(value, dict):
+        value = _MEMORY.get(job_id)
+    if isinstance(value, dict):
+        _MEMORY[job_id] = value
+        return TaskJob.model_validate(value)
+    return None
+
+
+def _delete_input(job_id: str) -> None:
+    _INPUTS.pop(job_id, None)
+    store = _store()
+    if store is not None:
+        store.kv_delete(f"inference_task_input:{job_id}")
+
+
+def _validate_remote_media_url(value: str, *, field: str) -> str:
+    parsed = urlsplit(value)
+    if parsed.scheme not in {"https"} or not parsed.hostname or parsed.username or parsed.password:
+        raise InferenceError("INVALID_TASK_INPUT", f"{field} must be an https URL", False, 400)
+    try:
+        infos = socket.getaddrinfo(parsed.hostname, parsed.port or 443, type=socket.SOCK_STREAM)
+    except OSError as exc:
+        raise InferenceError(
+            "INVALID_TASK_INPUT", f"{field} host could not be resolved", False, 400
+        ) from exc
+    if not infos or any(not ipaddress.ip_address(item[4][0]).is_global for item in infos):
+        raise InferenceError(
+            "INVALID_TASK_INPUT", f"{field} must not target a private network", False, 400
+        )
+    return value
+
+
+def _normalize_image_input(payload: dict[str, Any]) -> str | None:
+    value = payload.get("start_image") or payload.get("image_url") or payload.get("image")
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip():
+        raise InferenceError(
+            "INVALID_TASK_INPUT", "image input must be a non-empty string", False, 400
+        )
+    value = value.strip()
+    if value.startswith("data:"):
+        return value
+    if value.startswith("http://") or value.startswith("https://"):
+        return _validate_remote_media_url(value, field="image_url")
+    # raw base64 (no scheme) is allowed for local/base64 providers
+    try:
+        base64.b64decode(value, validate=True)
+    except Exception as exc:
+        raise InferenceError(
+            "INVALID_TASK_INPUT", "image input must be a data URL or base64 image", False, 400
+        ) from exc
+    return value
+
+
+def _route_task_model(request: TaskRequest) -> str:
+    from inference.routing import resolve_model_for_request
+
+    resolved_model, resolved_policy, _role, _workload = resolve_model_for_request(
+        model=request.model,
+        role=request.model_role,
+        workload=request.workload,
+        policy=request.constraints.policy,
+    )
+    # apply resolved policy back (workload default may have set it)
+    if resolved_policy != request.constraints.policy:
+        request.constraints.policy = resolved_policy  # type: ignore[assignment]
+    request.model = resolved_model
+    if request.kind == "batch":
+        return request.model
+    registry = getattr(scheduler, "_registry", None)
+    if registry is None:
+        if request.constraints.policy in {
+            "hosted_only",
+            "prefer_hosted",
+            "free_first",
+            "lowest_cost",
+            "quality_first",
+            "premium_allowed",
+            "automatic",
+        }:
+            raise InferenceError(
+                "ROUTE_UNAVAILABLE",
+                "Hosted/automatic routing requires a provider registry",
+                False,
+                400,
+            )
+        return request.model or (
+            settings.embedding_model if request.kind == "embedding" else settings.default_model
+        )
+    capability = _CAPABILITY[request.kind]
+    if request.kind == "video_generation":
+        capability = (
+            "image_to_video"
+            if request.input.get("image_url") or request.input.get("contents")
+            else "text_to_video"
+        )
+    required = {capability}
+    if request.kind == "ocr":
+        required.update({"chat", "vision"})
+    elif request.kind == "reranking":
+        required.add("chat")
+    policy = (request.constraints.policy or "local_first").strip().lower()
+    policy_alias = {
+        "prefer_local": "local_first",
+        "prefer_hosted": "hosted_only",
+        "hybrid": "automatic",
+    }
+    policy = policy_alias.get(policy, policy)
+    explicit_route = registry.route(request.model) if request.model else None
+    if request.model and explicit_route is None:
+        raise InferenceError("UNKNOWN_MODEL", f"Unknown model route '{request.model}'", False, 400)
+    candidates = []
+    for route in registry.routes.values():
+        if not all(route.supports(item) for item in required):
+            continue
+        runtime = registry.provider(route.provider)
+        if runtime is None:
+            continue
+        local = runtime.config.type in _LOCAL_PROVIDER_TYPES
+        if policy == "local_only" and not local:
+            continue
+        if policy == "hosted_only" and local:
+            continue
+        # premium_allowed/local_first/automatic/free_first/lowest_cost/quality_first may include hosted
+        if explicit_route is not None and route.id != explicit_route.id:
+            continue
+        candidates.append((route, local))
+    if not candidates:
+        raise InferenceError(
+            "ROUTE_UNAVAILABLE", f"No {capability} route satisfies policy '{policy}'", False, 400
+        )
+    if request.model:
+        return candidates[0][0].id
+    # Historical latency, throughput and reliability form the benchmark score.
+    from inference.model_selection import benchmark_summary
+
+    stats = {row["model"]: row for row in benchmark_summary(limit=300)}
+
+    def _known_zero_cost(route) -> bool:
+        # Only local routes are known-zero by default. Never assume hosted is free.
+        runtime = registry.provider(route.provider)
+        if runtime is not None and runtime.config.type in _LOCAL_PROVIDER_TYPES:
+            return True
+        prices = [
+            getattr(route, "input_cost_per_million_tokens", None),
+            getattr(route, "output_cost_per_million_tokens", None),
+            getattr(route, "image_cost_usd", None),
+            getattr(route, "video_cost_per_second_usd", None),
+            getattr(route, "audio_cost_per_second_usd", None),
+        ]
+        known = [p for p in prices if p is not None]
+        return bool(known) and all(p == 0 for p in known)
+
+    def _cost_hint(route) -> float:
+        # Conservative cost hint for ordering only (unknown => +inf, never "free").
+        vals = [
+            v
+            for v in [
+                getattr(route, "input_cost_per_million_tokens", None),
+                getattr(route, "output_cost_per_million_tokens", None),
+                getattr(route, "image_cost_usd", None),
+                getattr(route, "video_cost_per_second_usd", None),
+                getattr(route, "audio_cost_per_second_usd", None),
+            ]
+            if v is not None
+        ]
+        if not vals:
+            # Local zero-cost handled above; unknown hosted cost sorts last for cost policies.
+            runtime = registry.provider(route.provider)
+            if runtime is not None and runtime.config.type in _LOCAL_PROVIDER_TYPES:
+                return 0.0
+            return float("inf")
+        return float(sum(vals))
+
+    def score(item):
+        route, local = item
+        sample = stats.get(route.id, {})
+        success = float(sample.get("success_rate") or 0) if sample.get("samples", 0) >= 3 else 0
+        tps = float(sample.get("median_tokens_per_second") or 0)
+        latency = float(sample.get("median_latency_ms") or 1e9)
+        cost = _cost_hint(route)
+        free = 0 if _known_zero_cost(route) else 1
+        locality = 0 if local else 1
+        # Policy-specific ordering; preserve local preference for existing/local-first defaults.
+        if policy in {"local_only", "local_first"}:
+            return (locality, -success, -tps, latency, route.id)
+        if policy == "hosted_only":
+            return (locality, -success, -tps, latency, route.id)  # hosted already filtered
+        if policy == "free_first":
+            return (free, locality, cost, -success, latency, route.id)
+        if policy == "lowest_cost":
+            return (cost, locality, -success, latency, route.id)
+        if policy == "quality_first":
+            return (-success, latency, locality, cost, route.id)
+        if policy == "premium_allowed":
+            return (-success, latency, cost, locality, route.id)
+        # automatic: respect local-first for safety, then success/latency/cost
+        return (locality, -success, latency, cost, -tps, route.id)
+
+    # Budget/premium safety: if policy disallows paid premium by name, keep as-is;
+    # hard spending limits are enforced by billing.reserve().
+    if policy == "free_first":
+        # Prefer known-zero/free routes; if none, fall back to local-only candidates
+        # rather than silently selecting paid hosted providers.
+        free_candidates = [(r, local) for (r, local) in candidates if _known_zero_cost(r)]
+        if free_candidates:
+            candidates = free_candidates
+        else:
+            local_candidates = [(r, local) for (r, local) in candidates if local]
+            if local_candidates:
+                candidates = local_candidates
+            else:
+                raise InferenceError(
+                    "ROUTE_UNAVAILABLE",
+                    "No free/local route available under free_first policy",
+                    False,
+                    400,
+                )
+
+    if policy == "lowest_cost":
+        # Never pick an unknown-cost hosted route when a known-cost route exists.
+        known = [(r, local) for (r, local) in candidates if _cost_hint(r) != float("inf")]
+        if known:
+            candidates = known
+
+    return sorted(candidates, key=score)[0][0].id
+
+
+def _require_local_service_provider(model: str, kind: str) -> None:
+    """Prevent service passthrough adapters from violating a hosted-only route."""
+    registry = getattr(scheduler, "_registry", None)
+    if registry is None:
+        return
+    route = registry.route(model)
+    runtime = registry.provider(route.provider) if route is not None else None
+    if runtime is None or runtime.config.type not in _LOCAL_PROVIDER_TYPES:
+        raise InferenceError(
+            "CAPABILITY_UNSUPPORTED",
+            f"No provider-specific {kind} adapter is registered for the selected route",
+            False,
+            400,
+        )
+
+
+async def _notify_callback(url: str | None, job: TaskJob) -> None:
+    if not url:
+        return
+    try:
+        parsed = urlsplit(url)
+        if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
+            return
+        addresses = await asyncio.to_thread(
+            socket.getaddrinfo, parsed.hostname, parsed.port or 443, type=socket.SOCK_STREAM
+        )
+        if not addresses or any(
+            not ipaddress.ip_address(item[4][0]).is_global for item in addresses
+        ):
+            return
+        payload = {
+            "id": job.id,
+            "object": job.object,
+            "kind": job.kind,
+            "status": job.status,
+            "progress": job.progress,
+            "result": job.result,
+            "error": job.error,
+            "usage": job.usage.model_dump(mode="json"),
+        }
+        async with httpx.AsyncClient(
+            timeout=5.0, trust_env=False, follow_redirects=False
+        ) as client:
+            response = await client.post(url, json=payload)
+            if response.status_code >= 400:
+                logger.warning(
+                    "task callback returned HTTP %s for %s", response.status_code, job.id
+                )
+    except Exception:
+        logger.warning("task callback delivery failed for %s", job.id, exc_info=True)
+
+
+class TaskManager:
+    def __init__(self) -> None:
+        self._queue: asyncio.Queue[str] = asyncio.Queue(maxsize=max(1, settings.max_queue_size))
+        self._workers: list[asyncio.Task] = []
+        self._running: dict[str, asyncio.Task] = {}
+        self._closed = True
+        self._execution_limit = asyncio.Semaphore(max(1, min(4, settings.max_concurrent_requests)))
+
+    def start(self) -> None:
+        if self._workers and all(not worker.done() for worker in self._workers):
+            return
+        self._closed = False
+        self._queue = asyncio.Queue(maxsize=max(1, settings.max_queue_size))
+        self._execution_limit = asyncio.Semaphore(max(1, min(4, settings.max_concurrent_requests)))
+        store = _store()
+        persisted_jobs = (
+            store.kv_list("inference_task:")
+            if store is not None
+            else {
+                job_id: value
+                for job_id, value in _MEMORY.items()
+                if isinstance(value, dict) and value.get("object") == "inference.task"
+            }
+        )
+        if persisted_jobs:
+            for _key, value in persisted_jobs.items():
+                if not isinstance(value, dict):
+                    continue
+                job = TaskJob.model_validate(value)
+                _MEMORY[job.id] = value
+                if job.status == "queued" and not self._queue.full():
+                    input_value = _INPUTS.get(job.id)
+                    if input_value is None and store is not None:
+                        input_value = store.kv_get(f"inference_task_input:{job.id}")
+                    if isinstance(input_value, dict):
+                        _INPUTS[job.id] = input_value
+                        self._queue.put_nowait(job.id)
+                elif job.status in {"routing", "running"}:
+                    # This process just started, so in-process workers cannot own
+                    # routing/running jobs. Do not trust PID alone (PID reuse across
+                    # container restarts is common). Mark orphaned jobs retryable.
+                    if store is not None:
+                        try:
+                            store.settle_budget(job.id, 0)
+                        except Exception:
+                            logger.warning(
+                                "budget settle failed during recovery for %s", job.id, exc_info=True
+                            )
+                    _delete_input(job.id)
+                    job.status = "failed"
+                    job.error = {
+                        "code": "WORKER_RESTARTED",
+                        "message": "Worker stopped before task completion",
+                        "retryable": True,
+                    }
+                    job.completed_at = datetime.now(UTC)
+                    _save(job)
+        self._workers = [
+            asyncio.create_task(self._work(), name=f"inference-task-worker-{index}")
+            for index in range(max(1, min(4, settings.max_concurrent_requests)))
+        ]
+
+    async def close(self) -> None:
+        self._closed = True
+        for task in tuple(self._running.values()):
+            task.cancel()
+        for worker in self._workers:
+            worker.cancel()
+        if self._workers:
+            await asyncio.gather(*self._workers, return_exceptions=True)
+        if self._running:
+            await asyncio.gather(*self._running.values(), return_exceptions=True)
+        self._workers.clear()
+        self._running.clear()
+
+    @staticmethod
+    def _idempotency_fingerprint(request: TaskRequest) -> str:
+        import hashlib
+
+        payload = request.model_dump(
+            mode="json", exclude={"idempotency_key", "callback_url", "metadata"}
+        )
+        canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+    def submit(self, request: TaskRequest, tenant: str | None, source: str) -> TaskJob:
+        if self._closed:
+            raise InferenceError(
+                "TASK_SERVICE_UNAVAILABLE", "Task worker is not running", True, 503
+            )
+        fingerprint = self._idempotency_fingerprint(request) if request.idempotency_key else None
+        if request.idempotency_key:
+            key = f"idempotency:{tenant or 'shared'}:{request.idempotency_key}"
+            store = _store()
+            previous = _MEMORY.get(key) or (store.kv_get(key) if store is not None else None)
+            if isinstance(previous, dict) and previous.get("id"):
+                existing = self.get(previous["id"], tenant)
+                if existing is not None:
+                    prior = previous.get("fingerprint")
+                    if prior and fingerprint and prior != fingerprint:
+                        raise InferenceError(
+                            "IDEMPOTENCY_CONFLICT",
+                            "idempotency_key was already used with a different payload",
+                            False,
+                            409,
+                        )
+                    return existing
+        if self._queue.full():
+            raise InferenceError("TASK_QUEUE_FULL", "Task queue is full", True, 429)
+        job = TaskJob(
+            kind=request.kind,
+            model=request.model,
+            metadata={
+                **request.metadata,
+                "tenant": tenant or "",
+                "source": source,
+                "idempotency_key": request.idempotency_key or "",
+            },
+        )
+        _INPUTS[job.id] = request.model_dump(mode="json")
+        store = _store()
+        if store is not None:
+            store.kv_set(f"inference_task_input:{job.id}", _INPUTS[job.id])
+        _save(job)
+        if request.idempotency_key:
+            value = {"id": job.id, "fingerprint": fingerprint}
+            _MEMORY[f"idempotency:{tenant or 'shared'}:{request.idempotency_key}"] = value
+            if store is not None:
+                store.kv_set(f"idempotency:{tenant or 'shared'}:{request.idempotency_key}", value)
+        self._queue.put_nowait(job.id)
+        return job
+
+    def get(self, job_id: str, tenant: str | None) -> TaskJob | None:
+        job = _load(job_id)
+        if job is None:
+            return None
+        owner = job.metadata.get("tenant") or None
+        return job if tenant is None or owner == tenant else None
+
+    def _touch_heartbeat(self, job_id: str) -> None:
+        job = _load(job_id)
+        if job is None or job.status in _TERMINAL:
+            return
+        job.metadata = {
+            **job.metadata,
+            "heartbeat_at": datetime.now(UTC).isoformat(),
+            "worker_pid": str(os.getpid()),
+        }
+        _save(job)
+
+    def update_progress(self, job_id: str, status: str, detail: dict[str, Any]) -> None:
+        job = _load(job_id)
+        if job is None or job.status in _TERMINAL:
+            return
+        requested = detail.get("progress")
+        if isinstance(requested, (int, float)):
+            job.progress = max(job.progress, min(0.99, max(0.0, float(requested))))
+        else:
+            job.progress = 0.5 if status.lower() == "processing" else max(job.progress, 0.1)
+        meta = {
+            **job.metadata,
+            "heartbeat_at": datetime.now(UTC).isoformat(),
+            "worker_pid": str(os.getpid()),
+        }
+        provider_task_id = detail.get("provider_task_id") or detail.get("id")
+        if provider_task_id and status.lower() in {"submitted", "processing", "queued", "running"}:
+            meta["provider_task_id"] = str(provider_task_id)
+        job.metadata = meta
+        _save(job)
+
+    async def _cancel_upstream(self, job: TaskJob) -> None:
+        provider_task_id = str(job.metadata.get("provider_task_id") or "")
+        if not provider_task_id or not job.model:
+            return
+        runtime = self._runtime_for(job.model)
+        backend = getattr(runtime, "backend", None) if runtime is not None else None
+        cancel = getattr(backend, "cancel", None)
+        if cancel is None:
+            return
+        try:
+            await cancel(provider_task_id)
+        except Exception:
+            logger.warning("upstream cancel failed for %s", job.id, exc_info=True)
+
+    def cancel(self, job_id: str, tenant: str | None) -> TaskJob | None:
+        job = self.get(job_id, tenant)
+        if job is None:
+            return None
+        if job.status in _TERMINAL:
+            return job
+        task = self._running.get(job_id)
+        job.status = "cancelled"
+        job.completed_at = datetime.now(UTC)
+        _save(job)
+        if task is not None:
+            task.cancel()
+        asyncio.create_task(self._cancel_upstream(job))
+        asyncio.create_task(self._record_run(job))
+        if task is None:
+            request_data = _INPUTS.get(job_id)
+            store = _store()
+            if request_data is None and store is not None:
+                request_data = store.kv_get(f"inference_task_input:{job_id}")
+            if isinstance(request_data, dict):
+                callback = TaskRequest.model_validate(request_data).callback_url
+                asyncio.create_task(_notify_callback(callback, job))
+            _delete_input(job_id)
+        return _load(job_id)
+
+    async def _work(self) -> None:
+        while True:
+            job_id = await self._queue.get()
+            try:
+                task = asyncio.create_task(self._execute(job_id), name=f"task-{job_id}")
+                self._running[job_id] = task
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    current = asyncio.current_task()
+                    if current is not None and current.cancelling():
+                        raise
+                finally:
+                    self._running.pop(job_id, None)
+            finally:
+                self._queue.task_done()
+
+    async def _execute(self, job_id: str) -> None:
+        async with self._execution_limit:
+            store = _store()
+            if store is not None:
+                claimed = store.claim_task(job_id, os.getpid())
+                if claimed is None:
+                    return
+                job = TaskJob.model_validate(claimed)
+                _MEMORY[job_id] = claimed
+            else:
+                job = _load(job_id)
+                if job is None or job.status != "queued":
+                    return
+                job.status = "routing"
+                job.started_at = datetime.now(UTC)
+                _save(job)
+            request_data = _INPUTS.get(job_id)
+            if request_data is None and store is not None:
+                request_data = store.kv_get(f"inference_task_input:{job_id}")
+            tenant = job.metadata.get("tenant") or None
+            callback_url = None
+            from inference import billing
+
+            async def _heartbeat_loop() -> None:
+                while True:
+                    await asyncio.sleep(15)
+                    self._touch_heartbeat(job_id)
+
+            heartbeat_task = asyncio.create_task(_heartbeat_loop(), name=f"heartbeat-{job_id}")
+            try:
+                request = TaskRequest.model_validate(request_data or {})
+                callback_url = request.callback_url
+                request = request.model_copy(update={"model": _route_task_model(request)})
+                job.model = request.model
+                job.provider = self._provider_for(request.model)
+                job.metadata = {
+                    **job.metadata,
+                    "heartbeat_at": datetime.now(UTC).isoformat(),
+                    "worker_pid": str(os.getpid()),
+                }
+                _save(job)
+                if request.kind != "batch":
+                    await self._admit_resources(request, job.provider)
+                estimate = billing.reserve(tenant, job_id, request, request.model)
+                job.usage.estimated_cost_usd = estimate
+                _save(job)
+                adapter = _ADAPTERS.get(request.kind)
+                if adapter is None:
+                    raise InferenceError(
+                        "CAPABILITY_UNSUPPORTED", f"No adapter for {request.kind}", False, 400
+                    )
+                job.status = "running"
+                _save(job)
+                if request.constraints.max_latency_seconds is not None:
+                    try:
+                        result = await asyncio.wait_for(
+                            adapter(request, job.id, tenant),
+                            timeout=request.constraints.max_latency_seconds,
+                        )
+                    except TimeoutError as exc:
+                        raise InferenceError(
+                            "TASK_TIMEOUT", "Task exceeded max_latency_seconds", True, 504
+                        ) from exc
+                else:
+                    result = await adapter(request, job.id, tenant)
+                latest = _load(job.id)
+                if latest is not None and latest.status == "cancelled":
+                    billing.settle(tenant, job_id, 0)
+                    await self._record_run(latest)
+                    return
+                actual = billing.estimate_cost(request, request.model, result)
+                if actual is None:
+                    actual = estimate
+                job.usage.billed_cost_usd = actual
+                usage = result.get("usage") if isinstance(result, dict) else None
+                if isinstance(usage, dict):
+                    job.usage.input_tokens = int(
+                        usage.get("prompt_tokens") or usage.get("input_tokens") or 0
+                    )
+                    job.usage.output_tokens = int(
+                        usage.get("completion_tokens") or usage.get("output_tokens") or 0
+                    )
+                    job.usage.audio_seconds = float(usage.get("audio_seconds") or 0)
+                    job.usage.video_seconds = float(usage.get("video_seconds") or 0)
+                if request.kind in {"image_generation", "image_editing"} and isinstance(
+                    result, dict
+                ):
+                    job.usage.output_images = len(result.get("images") or [])
+                if request.kind in {"video_generation", "text_to_video", "image_to_video"}:
+                    job.usage.video_seconds = float(
+                        (request.input.get("settings") or {}).get("duration")
+                        or request.input.get("duration")
+                        or 0
+                    )
+                billing.settle(tenant, job_id, actual)
+                if (
+                    request.constraints.max_cost_usd is not None
+                    and actual is not None
+                    and actual > request.constraints.max_cost_usd
+                ):
+                    job.status = "failed"
+                    job.error = {
+                        "code": "COST_LIMIT_EXCEEDED",
+                        "message": "Actual task cost exceeded max_cost_usd",
+                        "retryable": False,
+                    }
+                    job.completed_at = datetime.now(UTC)
+                    _save(job)
+                    await self._record_run(job)
+                    return
+                job.result = result
+                job.progress = 1
+                job.status = "succeeded"
+                job.completed_at = datetime.now(UTC)
+                _save(job)
+                await self._record_run(job)
+            except asyncio.CancelledError:
+                billing.settle(tenant, job_id, 0)
+                current = _load(job_id)
+                if current and current.status not in _TERMINAL:
+                    current.status = "cancelled"
+                    current.completed_at = datetime.now(UTC)
+                    _save(current)
+                    await self._record_run(current)
+                raise
+            except InferenceError as exc:
+                billing.settle(tenant, job_id, 0)
+                job.status = "failed"
+                job.error = {"code": exc.code, "message": exc.message, "retryable": exc.retryable}
+                job.completed_at = datetime.now(UTC)
+                _save(job)
+                await self._record_run(job)
+            except Exception as exc:
+                billing.settle(tenant, job_id, 0)
+                logger.exception("task execution failed: %s", job_id)
+                job.status = "failed"
+                job.error = {"code": "TASK_EXECUTION_FAILED", "message": type(exc).__name__}
+                job.completed_at = datetime.now(UTC)
+                _save(job)
+                await self._record_run(job)
+            finally:
+                heartbeat_task.cancel()
+                try:
+                    await heartbeat_task
+                except asyncio.CancelledError:
+                    pass
+                _delete_input(job_id)
+                await _notify_callback(callback_url, _load(job_id) or job)
+
+    async def _record_run(self, job: TaskJob) -> None:
+        try:
+            from inference.runs import arecord_run
+
+            usage = job.usage
+            wall = 0.0
+            if job.started_at is not None and job.completed_at is not None:
+                wall = max(0.0, (job.completed_at - job.started_at).total_seconds())
+            await arecord_run(
+                {
+                    "run_id": job.id,
+                    "request_id": job.id,
+                    "model": job.model or "batch",
+                    "provider": job.provider or "multi",
+                    "kind": job.kind,
+                    "status": job.status,
+                    "tenant": job.metadata.get("tenant") or None,
+                    "source": job.metadata.get("source") or "unified-task",
+                    "prompt_tokens": usage.input_tokens,
+                    "completion_tokens": usage.output_tokens,
+                    "total_tokens": usage.input_tokens + usage.output_tokens,
+                    "output_images": usage.output_images,
+                    "audio_seconds": usage.audio_seconds,
+                    "video_seconds": usage.video_seconds,
+                    "latency_ms": int(wall * 1000),
+                    "wall_seconds": round(wall, 4),
+                    "estimated_cost_usd": usage.estimated_cost_usd,
+                    "billed_cost_usd": usage.billed_cost_usd,
+                    "usage": usage.model_dump(mode="json"),
+                }
+            )
+        except Exception:
+            logger.debug("task run accounting failed for %s", job.id, exc_info=True)
+
+    def _provider_for(self, model: str | None) -> str | None:
+        registry = getattr(scheduler, "_registry", None)
+        route = registry.route(model) if registry is not None and model else None
+        return route.provider if route else None
+
+    def _runtime_for(self, model: str | None):
+        registry = getattr(scheduler, "_registry", None)
+        route = registry.route(model) if registry is not None and model else None
+        return registry.provider(route.provider) if registry is not None and route else None
+
+    async def _admit_resources(self, request: TaskRequest, provider: str | None) -> None:
+        registry = getattr(scheduler, "_registry", None)
+        runtime = registry.provider(provider) if registry is not None and provider else None
+        local = runtime is None or runtime.config.type in _LOCAL_PROVIDER_TYPES
+        if not local:
+            return
+        from inference import resources
+
+        deadline = asyncio.get_running_loop().time() + min(
+            60.0, request.constraints.max_latency_seconds or 60.0
+        )
+        while True:
+            pressure = False
+            try:
+                resources.admit_request()
+            except InferenceError as exc:
+                if exc.code != "RESOURCE_PRESSURE":
+                    raise
+                pressure = True
+            available = resources.memory_available_gb()
+            required = request.constraints.max_memory_gib or settings.memory_headroom_gb
+            if available >= required:
+                import psutil
+
+                cpu = await asyncio.to_thread(psutil.cpu_percent, 0.2)
+                limit = request.constraints.max_cpu_percent or 90.0
+                if not pressure and cpu <= limit:
+                    return
+            if asyncio.get_running_loop().time() >= deadline:
+                raise InferenceError(
+                    "RESOURCE_PRESSURE", "Local resource limits prevented task admission", True, 503
+                )
+            await asyncio.sleep(2)
+
+
+async def _chat_adapter(request: TaskRequest, job_id: str, tenant: str | None) -> dict[str, Any]:
+    payload = dict(request.input)
+    payload["model"] = request.model or settings.default_model
+    payload.setdefault("stream", False)
+    return await scheduler.chat(
+        payload,
+        request_id=job_id,
+        tenant=tenant,
+        source="unified-task",
+        allow_fallback=request.constraints.allow_fallback
+        and request.constraints.policy not in {"local_only", "hosted_only"},
+    )
+
+
+async def _embedding_adapter(
+    request: TaskRequest, job_id: str, tenant: str | None
+) -> dict[str, Any]:
+    texts = request.input.get("input")
+    if isinstance(texts, str):
+        texts = [texts]
+    if not isinstance(texts, list) or not all(isinstance(item, str) for item in texts):
+        raise InferenceError(
+            "INVALID_TASK_INPUT", "embedding input must be a string or list of strings", False, 400
+        )
+    model = request.model or settings.embedding_model
+    vectors = await scheduler.embeddings(model, texts, request_id=job_id, source="unified-task")
+    return {
+        "object": "list",
+        "data": [
+            {"object": "embedding", "index": i, "embedding": vector}
+            for i, vector in enumerate(vectors)
+        ],
+        "model": model,
+    }
+
+
+async def _http_adapter(request: TaskRequest, job_id: str, tenant: str | None) -> dict[str, Any]:
+    kind = request.kind
+    if kind in {"image_generation", "image_editing"}:
+        base, path, api_key = (
+            settings.sd_server_url,
+            ("/sdapi/v1/img2img" if kind == "image_editing" else "/sdapi/v1/txt2img"),
+            settings.sd_server_api_key,
+        )
+        timeout = settings.sd_timeout_seconds
+        capability = kind
+    elif kind == "audio_speech":
+        base, path, api_key = (
+            settings.tts_server_url,
+            "/v1/audio/speech",
+            settings.tts_server_api_key,
+        )
+        timeout, capability = settings.tts_timeout_seconds, kind
+    else:
+        raise InferenceError(
+            "CAPABILITY_UNSUPPORTED", f"No configured service adapter for {kind}", False, 400
+        )
+    model = request.model or ("image" if kind.startswith("image") else "speech")
+    scheduler.validate_service_capability(model, capability)
+    _require_local_service_provider(model, kind)
+    async with scheduler.admit_service_task(
+        model=model, request_id=job_id, kind=kind, tenant=tenant, source="unified-task"
+    ):
+        async with httpx.AsyncClient(timeout=timeout, trust_env=False) as client:
+            response = await client.post(
+                f"{base}{path}",
+                json=request.input,
+                headers={"Authorization": f"Bearer {api_key}"} if api_key else {},
+            )
+    if response.status_code >= 400:
+        raise InferenceError(
+            "UPSTREAM_ERROR", f"{kind} provider returned HTTP {response.status_code}", True, 502
+        )
+    if "json" in response.headers.get("content-type", ""):
+        return response.json()
+    return {
+        "content_type": response.headers.get("content-type", "application/octet-stream"),
+        "data_base64": base64.b64encode(response.content).decode("ascii"),
+    }
+
+
+async def _transcription_adapter(
+    request: TaskRequest, job_id: str, tenant: str | None
+) -> dict[str, Any]:
+    encoded = request.input.get("audio_base64")
+    if not isinstance(encoded, str):
+        raise InferenceError("INVALID_TASK_INPUT", "audio_base64 is required", False, 400)
+    try:
+        audio = base64.b64decode(encoded, validate=True)
+    except ValueError as exc:
+        raise InferenceError("INVALID_TASK_INPUT", "audio_base64 is invalid", False, 400) from exc
+    model = request.model or "transcription"
+    scheduler.validate_service_capability(model, "audio_transcription")
+    _require_local_service_provider(model, "audio_transcription")
+    async with scheduler.admit_service_task(
+        model=model,
+        request_id=job_id,
+        kind="audio_transcription",
+        tenant=tenant,
+        source="unified-task",
+    ):
+        async with httpx.AsyncClient(
+            timeout=settings.whisper_timeout_seconds, trust_env=False
+        ) as client:
+            response = await client.post(
+                f"{settings.whisper_server_url}/v1/audio/transcriptions",
+                files={"file": ("audio.bin", audio, "application/octet-stream")},
+                data={"model": model},
+                headers={"Authorization": f"Bearer {settings.whisper_server_api_key}"}
+                if settings.whisper_server_api_key
+                else {},
+            )
+    if response.status_code >= 400:
+        raise InferenceError(
+            "UPSTREAM_ERROR", "transcription provider returned an error", True, 502
+        )
+    return response.json()
+
+
+async def _kling_adapter(request: TaskRequest, job_id: str, tenant: str | None) -> dict[str, Any]:
+    registry = getattr(scheduler, "_registry", None)
+    route = registry.route(request.model or "") if registry is not None else None
+    runtime = registry.provider(route.provider) if route is not None else None
+    if runtime is None or not hasattr(runtime.backend, "generate"):
+        raise InferenceError(
+            "PROVIDER_UNAVAILABLE", "Configured video provider has no task adapter", False, 503
+        )
+    kind, payload = request.kind, dict(request.input)
+    if kind == "video_generation":
+        kind = (
+            "image_to_video"
+            if payload.get("contents") or payload.get("image_url")
+            else "text_to_video"
+        )
+    if kind == "text_to_video" and not payload.get("prompt"):
+        raise InferenceError("INVALID_TASK_INPUT", "prompt is required", False, 400)
+    if (
+        kind == "image_to_video"
+        and payload.get("contents")
+        and getattr(runtime.backend, "name", "") == "kling"
+    ):
+        # Validate any URLs supplied inside Kling contents to prevent SSRF.
+        for item in payload.get("contents") or []:
+            if isinstance(item, dict):
+                url = item.get("url")
+                if isinstance(url, str) and url.startswith(("http://", "https://")):
+                    _validate_remote_media_url(url, field="contents.url")
+
+    if kind == "image_to_video" and not payload.get("contents"):
+        image_url = _normalize_image_input(payload)
+        if not image_url:
+            raise InferenceError(
+                "INVALID_TASK_INPUT", "image_url, start_image, or contents is required", False, 400
+            )
+        if getattr(runtime.backend, "name", "") == "kling":
+            # Kling expects a URL in contents; raw base64 is wrapped as a data URL.
+            if not image_url.startswith(("http://", "https://", "data:")):
+                image_url = "data:image/png;base64," + image_url
+            payload["contents"] = [{"type": "first_frame", "url": image_url}]
+            payload.pop("image_url", None)
+            payload.pop("start_image", None)
+            payload.pop("image", None)
+            if payload.get("prompt"):
+                payload["contents"].insert(0, {"type": "prompt", "text": payload.pop("prompt")})
+        else:
+            # local_video / other backends consume start_image (base64/data URL).
+            if image_url.startswith(("http://", "https://")):
+                raise InferenceError(
+                    "INVALID_TASK_INPUT",
+                    "local image_to_video requires base64/data image input (remote URLs are not fetched)",
+                    False,
+                    400,
+                )
+            payload["start_image"] = image_url
+
+    def progress(status: str, detail: dict[str, Any]) -> None:
+        task_manager.update_progress(job_id, status, detail)
+
+    async def generate():
+        return await runtime.backend.generate(
+            kind=kind,
+            model=route.upstream_model,
+            payload=payload,
+            timeout_seconds=request.constraints.max_latency_seconds or 1200,
+            progress=progress,
+        )
+
+    if runtime.semaphore is None:
+        return await generate()
+
+    async with runtime.semaphore:
+        return await generate()
+
+
+async def _ocr_adapter(request: TaskRequest, job_id: str, tenant: str | None) -> dict[str, Any]:
+    payload = request.input
+    image = payload.get("image_url") or payload.get("image") or payload.get("image_base64")
+    if not image:
+        raise InferenceError(
+            "INVALID_TASK_INPUT", "image_url or image_base64 is required", False, 400
+        )
+    image_url = (
+        image if str(image).startswith(("http", "data:")) else f"data:image/png;base64,{image}"
+    )
+    instruction = str(
+        payload.get("instruction") or "Extract all visible text exactly and preserve reading order."
+    )
+    return await _chat_adapter(
+        request.model_copy(
+            update={
+                "kind": "vision",
+                "input": {
+                    "messages": [
+                        {
+                            "role": "user",
+                            "content": [
+                                {"type": "text", "text": instruction},
+                                {"type": "image_url", "image_url": {"url": image_url}},
+                            ],
+                        }
+                    ]
+                },
+            }
+        ),
+        job_id,
+        tenant,
+    )
+
+
+async def _rerank_adapter(request: TaskRequest, job_id: str, tenant: str | None) -> dict[str, Any]:
+    query, documents = request.input.get("query"), request.input.get("documents")
+    if (
+        not isinstance(query, str)
+        or not isinstance(documents, list)
+        or not documents
+        or len(documents) > 100
+    ):
+        raise InferenceError(
+            "INVALID_TASK_INPUT", "query and 1-100 documents are required", False, 400
+        )
+    prompt = (
+        "Rank documents by relevance. Return JSON with results [{index,score}] sorted descending. Scores are 0..1.\n"
+        + json.dumps({"query": query, "documents": documents}, ensure_ascii=False)
+    )
+    return await _chat_adapter(
+        request.model_copy(
+            update={
+                "kind": "chat",
+                "input": {
+                    "messages": [{"role": "user", "content": prompt}],
+                    "response_format": {"type": "json_object"},
+                },
+            }
+        ),
+        job_id,
+        tenant,
+    )
+
+
+def _resolve_refs(value: Any, results: dict[str, Any]) -> Any:
+    if isinstance(value, dict):
+        if set(value) == {"$ref"}:
+            ref = str(value["$ref"])
+            if ref not in results:
+                raise InferenceError(
+                    "BATCH_REFERENCE_INVALID", f"Unknown batch reference '{ref}'", False, 400
+                )
+            return results[ref]
+        return {key: _resolve_refs(item, results) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_resolve_refs(item, results) for item in value]
+    return value
+
+
+async def _batch_adapter(request: TaskRequest, job_id: str, tenant: str | None) -> dict[str, Any]:
+    steps = request.input.get("steps")
+    if not isinstance(steps, list) or not 1 <= len(steps) <= 32:
+        raise InferenceError("INVALID_TASK_INPUT", "batch requires 1-32 steps", False, 400)
+    by_id = {}
+    for step in steps:
+        if (
+            not isinstance(step, dict)
+            or not isinstance(step.get("id"), str)
+            or not isinstance(step.get("kind"), str)
+        ):
+            raise InferenceError("INVALID_TASK_INPUT", "each step requires id and kind", False, 400)
+        if step["id"] in by_id or step["kind"] not in _ADAPTERS or step["kind"] == "batch":
+            raise InferenceError(
+                "INVALID_TASK_INPUT",
+                f"duplicate id or unsupported kind in step {step['id']}",
+                False,
+                400,
+            )
+        by_id[step["id"]] = step
+    results: dict[str, Any] = {}
+    total_cost = 0.0
+    cost_unknown = False
+    pending = set(by_id)
+    errors: dict[str, Any] = {}
+
+    def _blocked(step_key: str) -> str | None:
+        for dep in by_id[step_key].get("depends_on") or []:
+            if dep in errors or dep in blocked:
+                return dep
+        return None
+
+    blocked: dict[str, str] = {}
+    while pending:
+        ready = [
+            key for key in pending if set(by_id[key].get("depends_on") or []).issubset(results)
+        ]
+        # fail steps whose dependencies failed/blocked
+        for key in list(pending):
+            dep = _blocked(key)
+            if dep is not None:
+                blocked[key] = dep
+                errors[key] = {
+                    "code": "BATCH_DEPENDENCY_FAILED",
+                    "message": f"Dependency '{dep}' did not succeed",
+                    "retryable": False,
+                }
+                pending.remove(key)
+        ready = [
+            key for key in pending if set(by_id[key].get("depends_on") or []).issubset(results)
+        ]
+        if not pending:
+            break
+        if not ready:
+            raise InferenceError(
+                "BATCH_DEPENDENCY_CYCLE",
+                "batch has a dependency cycle or unknown dependency",
+                False,
+                400,
+            )
+
+        async def run_step(key: str):
+            step = by_id[key]
+            try:
+                child = request.model_copy(
+                    update={
+                        "kind": step["kind"],
+                        "model": step.get("model") or None,
+                        "input": _resolve_refs(step.get("input") or {}, results),
+                    }
+                )
+                child = child.model_copy(update={"model": _route_task_model(child)})
+                await task_manager._admit_resources(child, task_manager._provider_for(child.model))
+                result = await _ADAPTERS[step["kind"]](child, f"{job_id}_{key}", tenant)
+                from inference.billing import estimate_cost
+
+                cost = estimate_cost(child, child.model, result)
+                return key, result, cost, None
+            except InferenceError as exc:
+                return (
+                    key,
+                    None,
+                    None,
+                    {"code": exc.code, "message": exc.message, "retryable": exc.retryable},
+                )
+            except Exception as exc:
+                logger.exception("batch step failed: %s/%s", job_id, key)
+                return (
+                    key,
+                    None,
+                    None,
+                    {
+                        "code": "TASK_EXECUTION_FAILED",
+                        "message": type(exc).__name__,
+                        "retryable": False,
+                    },
+                )
+
+        completed = await asyncio.gather(*(run_step(key) for key in ready))
+        for key, result, cost, err in completed:
+            pending.discard(key)
+            if err is not None:
+                errors[key] = err
+                continue
+            results[key] = result
+            if cost is not None:
+                total_cost += cost
+            else:
+                cost_unknown = True
+        done = len(results) + len(errors)
+        task_manager.update_progress(job_id, "processing", {"progress": done / len(by_id)})
+
+    payload_out = {
+        "steps": results,
+        "step_count": len(results),
+        "errors": errors,
+        "failed_steps": len(errors),
+        "usage": {"billed_cost_usd": None if cost_unknown else total_cost},
+    }
+    if errors and not results:
+        raise InferenceError("BATCH_FAILED", "All batch steps failed", False, 502)
+    return payload_out
+
+
+task_manager = TaskManager()
+register_task_adapter("chat", _chat_adapter)
+register_task_adapter("vision", _chat_adapter)
+register_task_adapter("embedding", _embedding_adapter)
+register_task_adapter("image_generation", _http_adapter)
+register_task_adapter("image_editing", _http_adapter)
+register_task_adapter("audio_speech", _http_adapter)
+register_task_adapter("audio_transcription", _transcription_adapter)
+register_task_adapter("video_generation", _kling_adapter)
+register_task_adapter("text_to_video", _kling_adapter)
+register_task_adapter("image_to_video", _kling_adapter)
+register_task_adapter("ocr", _ocr_adapter)
+register_task_adapter("reranking", _rerank_adapter)
+register_task_adapter("batch", _batch_adapter)

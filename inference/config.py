@@ -432,6 +432,48 @@ class Settings:
         return load_provider_document(self.providers_config_file)
 
     @property
+    def model_roles(self) -> dict[str, str | None]:
+        """Three-category workload roles (smaller/coding/remote).
+
+        Defaults preserve legacy behavior: smaller/default = configured default_model,
+        coding = existing 'coding' alias (or default_model), remote = opt-in only.
+        """
+        doc = self.provider_document
+        configured = dict(doc.model_roles) if doc is not None else {}
+        aliases = self.model_aliases
+        smaller = configured.get("smaller") or aliases.get("smaller") or self.default_model
+        coding = configured.get("coding") or aliases.get("coding") or self.default_model
+        remote = configured.get("remote") or aliases.get("remote") or None
+        # Only expose remote when it resolves to a known model/alias or is explicitly set.
+        if remote and doc is not None and remote not in doc.models and remote not in aliases:
+            remote = None
+        return {"smaller": smaller, "coding": coding, "remote": remote}
+
+    @property
+    def workload_defaults(self) -> dict[str, dict[str, str]]:
+        """Default workload -> role/policy mapping. Existing workloads stay local."""
+        defaults = {
+            "scheduled_automation": {"role": "smaller", "policy": "local_only"},
+            "background_jobs": {"role": "smaller", "policy": "local_only"},
+            "classification": {"role": "smaller", "policy": "local_first"},
+            "summarization": {"role": "smaller", "policy": "local_first"},
+            "normal_coding": {"role": "coding", "policy": "local_first"},
+            "complex_coding": {"role": "remote", "policy": "local_first"},
+            "advanced_reasoning": {"role": "remote", "policy": "local_first"},
+            "sensitive_private": {"role": "smaller", "policy": "local_only"},
+        }
+        doc = self.provider_document
+        if doc is not None:
+            for name, cfg in (doc.workloads or {}).items():
+                base = dict(defaults.get(name, {"role": "smaller", "policy": "local_first"}))
+                for k in ("role", "policy"):
+                    v = cfg.get(k)
+                    if isinstance(v, str) and v.strip():
+                        base[k] = v.strip()
+                defaults[name] = base
+        return defaults
+
+    @property
     def model_routes(self) -> dict[str, ModelRoute]:
         document = self.provider_document
         return dict(document.models) if document is not None else {}

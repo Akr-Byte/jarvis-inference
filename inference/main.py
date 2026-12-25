@@ -32,6 +32,7 @@ from inference.config import (
 from inference.errors import InferenceError
 from inference.llamacpp_runtime import runtime, validate_runtime_tuning
 from inference.scheduler import scheduler
+from inference.task_jobs import task_manager
 
 
 def _ids_from_header_getter(get):
@@ -164,7 +165,12 @@ async def lifespan(_: FastAPI):
     if settings.llamacpp_managed:
         await runtime.start()
     scheduler.start_sweeper()
+    task_manager.start()
     yield
+    try:
+        await asyncio.wait_for(task_manager.close(), timeout=settings.shutdown_timeout_seconds)
+    except TimeoutError:
+        pass
     try:
         await asyncio.wait_for(scheduler.close(), timeout=settings.shutdown_timeout_seconds)
     except TimeoutError:
