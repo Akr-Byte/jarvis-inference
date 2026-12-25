@@ -1,83 +1,110 @@
-# Building Jarvis Inference components independently
+# Independent builds and upstream inference engines
 
-Jarvis Inference is composed of separate runtime images. Build only the component whose source changed; do not use a blanket `docker compose up --build` for routine gateway deployments.
+Jarvis Inference owns the gateway, orchestration, security policy, queues and
+provider integrations. It should not rebuild upstream inference engines when
+we have no engine-specific patch to maintain.
 
-## Components and build boundaries
+## Default: consume official upstream images
 
-| Component | Build context | Expensive work | CI workflow |
-|---|---|---|---|
-| Gateway | repository root, `Dockerfile`, target `gateway` | Python dependencies and gateway source | `ci.yml` gateway smoke test; `release.yml` release image |
-| llama.cpp | `modules/llama` | Downloads a pinned upstream prebuilt llama.cpp binary and packages its entrypoint | `llama-build.yml`, only when `modules/llama/**` changes |
-| Stable Diffusion | `modules/stable-diffusion` | Compiles stable-diffusion.cpp and submodules with CMake | `sd-build.yml`, only when `modules/stable-diffusion/**` changes |
-| Whisper.cpp | `modules/whisper-server` | Independent optional engine build | Build only when that service/module is selected |
-| TTS / WAN | their own module or gateway video target | Independent optional dependencies | Build only when that feature is selected |
+| Component | Default image | What Akr-Byte maintains |
+|---|---|---|
+| Gateway | Akr-Byte `jarvis-inference` image | API, routing, auth, queues, model registry and integrations |
+| llama.cpp | `ghcr.io/ggml-org/llama.cpp:server` | Thin launcher that maps Jarvis environment settings to upstream CLI flags |
+| stable-diffusion.cpp | `ghcr.io/leejet/stable-diffusion.cpp:master` | Thin launcher for model path, bind address, CORS and API-key enforcement |
+| Model weights | Host-mounted model directory | Download, checksum, permissions and lifecycle |
 
-The Stable Diffusion C++ build is intentionally not part of gateway CI. It already has a dedicated path-filtered workflow; this change preserves that boundary and makes it explicit in Compose.
+The upstream llama.cpp server image contains `/app/llama-server`. The
+stable-diffusion.cpp image contains `/sd-server`; its server supports the
+Stable Diffusion WebUI-compatible `/sdapi/v1/txt2img` endpoint and API-key
+authentication. Our launchers preserve the existing environment-variable
+contract without compiling either engine.
+
+Image references can be overridden with `LLAMA_CPP_IMAGE` and
+`SD_CPP_IMAGE`. For production deployments, resolve the upstream image to a
+manifest digest and set the variables to immutable `tag@sha256:...` references.
+The defaults are convenient floating upstream tags, not immutable pins.
 
 ## Routine deployment
 
-For the normal gateway + llama chat/embedding stack:
+Pull upstream engine images and build only the Akr-Byte gateway when its source
+or dependencies change:
 
 ```bash
-# Build only the gateway image after gateway code/dependency changes.
+docker compose pull llama-small-server llama-moe-server sd-server
 docker compose build jarvis-inference
-
-# Start the normal services. No image-generation profile is enabled.
 docker compose up -d
 ```
 
-The first deployment still needs the llama engine image. Build it explicitly once, or when `modules/llama` changes:
-
-```bash
-docker compose build llama-small-server llama-embed-server
-```
-
-For a larger host using the optional MoE llama service:
-
-```bash
-docker compose --profile moe build llama-moe-server
-```
-
-## Image generation: explicit opt-in
-
-The `sd-server` service is behind the `image-generation` Compose profile in both the standard and newsroom Compose files. Normal `docker compose up -d` and routine `docker compose up --build` do not include it.
-
-Build SD separately, only when its Dockerfile, pinned stable-diffusion.cpp commit, or entrypoint changes:
-
-```bash
-docker compose --profile image-generation build sd-server
-```
-
-Start it when image generation is actually required:
+The `sd-server` service remains behind the `image-generation` profile.
+Starting it explicitly:
 
 ```bash
 docker compose --profile image-generation up -d sd-server
 ```
 
-Stop it when the image-generation workload is complete:
+For the newsroom VM:
 
 ```bash
-docker compose --profile image-generation stop sd-server
+docker compose -f docker-compose.newsroom-vm.yml pull llama-small-server llama-embed-server sd-server
+docker compose -f docker-compose.newsroom-vm.yml build jarvis-inference
+docker compose -f docker-compose.newsroom-vm.yml up -d
 ```
 
-For the 8 GiB / 2-vCPU CPU-only newsroom VM, image generation is an exclusive on-demand workload. Stop the chat/embedding services before starting SDXL Turbo; do not run both workloads concurrently. See [NEWSROOM_VM_DEPLOYMENT.md](NEWSROOM_VM_DEPLOYMENT.md).
+Enable image generation only when needed:
 
-## Build only what changed
+```bash
+docker compose -f docker-compose.newsroom-vm.yml --profile image-generation up -d sd-server
+```
 
-| Change | Command |
+The newsroom VM is CPU-only and resource-constrained. Keep image generation
+exclusive/on-demand; do not run SDXL-Turbo alongside heavy LLM inference on
+the 8 GiB VM.
+
+## Custom engine builds: explicit opt-in
+
+The source Dockerfiles are retained for cases where Akr-Byte carries a patch,
+needs a non-upstream build option, or must validate a candidate engine change.
+They are not used by default.
+
+Use the custom overlay with the normal deployment:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.custom-engines.yml build
+docker compose -f docker-compose.yml -f docker-compose.custom-engines.yml up -d
+```
+
+For the newsroom VM:
+
+```bash
+docker compose -f docker-compose.newsroom-vm.yml -f docker-compose.custom-engines.yml build
+docker compose -f docker-compose.newsroom-vm.yml -f docker-compose.custom-engines.yml up -d
+```
+
+Custom builds are intentionally separate from the upstream image-validation
+workflows. If an engine patch is introduced, document its upstream base
+revision, rationale, compatibility tests and upgrade path.
+
+## CI boundaries
+
+- General CI validates gateway code and unit/integration tests; it does not
+  compile inference engines.
+- `llama-build.yml` pulls the official llama.cpp server image and checks the
+  binary and launcher syntax.
+- `sd-build.yml` pulls the official stable-diffusion.cpp image and checks the
+  server CLI options used by our launcher.
+- Both engine workflows run only when their launcher/module or Compose wiring
+  changes, plus weekly and manual validation.
+- Model weights are mounted from the host and are never baked into images.
+
+## Targeted operations
+
+| Change | Operation |
 |---|---|
-| Gateway Python/API code | `docker compose build jarvis-inference` |
-| llama entrypoint or engine version | `docker compose build llama-small-server llama-embed-server` |
-| Stable Diffusion engine | `docker compose --profile image-generation build sd-server` |
-| All components intentionally | `docker compose build` |
+| Gateway code/dependencies | `docker compose build jarvis-inference` |
+| Upstream llama.cpp update | Change `LLAMA_CPP_IMAGE`, then pull and run engine validation |
+| Upstream SD.cpp update | Change `SD_CPP_IMAGE`, then pull and run engine validation |
+| Custom llama.cpp patch | Use the custom overlay and `modules/llama/Dockerfile` |
+| Custom SD.cpp patch | Use the custom overlay and `modules/stable-diffusion/Dockerfile` |
 
-Avoid `docker compose up --build` as the default command: it asks Compose to rebuild every selected service that has a build definition. Use targeted `docker compose build <service>` commands and then `docker compose up -d <service>`.
-
-## CI behavior
-
-- Gateway CI remains focused on lint, tests, and a gateway-only container smoke test.
-- `llama-build.yml` runs only for changes under `modules/llama/**`, weekly, or manually.
-- `sd-build.yml` runs only for changes under `modules/stable-diffusion/**`, weekly, or manually.
-- The dedicated engine workflows validate their binaries independently. They do not block unrelated gateway-only pull requests with C++ engine compilation.
-
-This is build-time separation, not a change to runtime APIs or model storage. Model weights remain mounted from the host and are not baked into any engine image.
+Avoid blanket `docker compose up --build` in routine deployments. Pull
+upstream images and build only Akr-Byte-owned components that actually changed.
