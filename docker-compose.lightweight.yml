@@ -4,10 +4,9 @@ name: jarvis-inference
 # Target: 2 vCPU / 8 GiB RAM / 4 GiB swap. SD is exclusive/on-demand.
 #
 # Usage:
-#   cp config/providers.nomic-embeddings.example.yaml config/providers.yaml
-#   docker compose -f docker-compose.lightweight.yml pull llama-small-server llama-embed-server
-#   docker compose -f docker-compose.lightweight.yml build jarvis-inference
-#   docker compose -f docker-compose.lightweight.yml up -d
+#   ./deploy-lightweight.sh
+#   ./deploy-lightweight.sh --image-generation  # exclusive SDXL mode
+#   ./deploy-lightweight.sh --text              # restore chat + embeddings
 #
 # Notes:
 # - Text chat uses one generation slot; embedding has a separate small service.
