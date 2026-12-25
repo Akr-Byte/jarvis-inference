@@ -252,7 +252,6 @@ def test_two_chat_engine_topology_small_plus_coding() -> None:
     assert "ARG LLAMA_CPP_RELEASE=b13171" in dockerfile
 
 
-
 def test_ocr_and_sdxl_are_in_both_canonical_deployments() -> None:
     for filename in ("docker-compose.yml", "docker-compose.lightweight.yml"):
         compose = yaml.safe_load((ROOT / filename).read_text(encoding="utf-8"))
