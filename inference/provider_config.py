@@ -30,6 +30,8 @@ PROVIDER_TYPES = {
     "openai-compatible": "openai_compatible",
     "openrouter": "openai_compatible",
     "groq": "openai_compatible",
+    "xai": "openai_compatible",
+    "grok": "openai_compatible",
     "cerebras": "openai_compatible",
     "cloudflare": "openai_compatible",
     "cloudflare_workers_ai": "openai_compatible",
