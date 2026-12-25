@@ -43,5 +43,5 @@ jobs:
         run: docker pull "$LLAMA_CPP_IMAGE"
       - name: Verify upstream server binary
         run: docker run --rm --entrypoint /app/llama-server "$LLAMA_CPP_IMAGE" --version
-      - name: Verify upstream server executable path
-        run: docker run --rm --entrypoint /bin/sh "$LLAMA_CPP_IMAGE" -ec "test -x /app/llama-server"
+      - name: Verify upstream image runtime dependencies
+        run: docker run --rm --entrypoint /bin/sh "$LLAMA_CPP_IMAGE" -ec 'test -x /app/llama-server; for cmd in find sort grep head sed tr sleep; do command -v "$cmd" >/dev/null; done'
