@@ -13,8 +13,7 @@
 
 services:
   llama-embed-server:
-    image: ${LLAMA_CPP_IMAGE:-ghcr.io/ggml-org/llama.cpp:server}
-    entrypoint: ["/bin/sh", "/opt/jarvis/llama-entrypoint.sh"]
+    image: ${JARVIS_LLAMA_IMAGE:-ghcr.io/akr-byte/jarvis-llama:main}
     container_name: jarvis-embed-server
     restart: unless-stopped
     init: true
@@ -23,7 +22,6 @@ services:
       # Unauthenticated engine: loopback only, clients use the gateway.
       - "127.0.0.1:8082:8080"
     volumes:
-      - ./modules/llama/entrypoint.sh:/opt/jarvis/llama-entrypoint.sh:ro
       - ${MODEL_DIRECTORY:-./models}:/models:ro
     cpus: 4
     mem_limit: 4g
@@ -34,7 +32,7 @@ services:
       LLAMA_MODEL: ${NOMIC_EMBEDDING_GGUF:?set NOMIC_EMBEDDING_GGUF to a GGUF path inside /models}
       LLAMA_ALIAS: nomic-embed-text
       LLAMA_CTX_SIZE: "8192"
-      LLAMA_EXTRA_ARGS: --embedding --pooling mean --batch-size 8192 --ubatch-size 8192
+      LLAMA_EXTRA_ARGS: --embedding --pooling mean --batch-size 2048 --ubatch-size 512
     healthcheck:
       test: ["CMD-SHELL", "curl -f http://127.0.0.1:8080/health || exit 1"]
       interval: 10s

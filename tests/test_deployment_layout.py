@@ -252,9 +252,9 @@ def test_two_chat_engine_topology_small_plus_coding() -> None:
         assert target in providers["models"]
 
     dockerfile = (ROOT / "modules" / "llama" / "Dockerfile").read_text(encoding="utf-8")
-    # b13146+ is required for Qwen4 GGUFs (qwen4 tokenizer); b12671 fails load.
-    # b13171 is the latest continuous build at bump time (Dec 2026).
-    assert "ARG LLAMA_CPP_RELEASE=b13171" in dockerfile
+    assert "FROM ghcr.io/ggml-org/llama.cpp:server" in dockerfile
+    assert "COPY --chmod=0755 entrypoint.sh /opt/jarvis/entrypoint.sh" in dockerfile
+    assert "USER 10001:10001" in dockerfile
 
 
 def test_gateway_compose_env_vars_are_actually_read_by_code() -> None:
@@ -275,3 +275,34 @@ def test_gateway_compose_env_vars_are_actually_read_by_code() -> None:
         if not re.search(pattern, sources, re.S):
             ignored.append(key)
     assert ignored == [], f"compose sets env vars the gateway ignores: {ignored}"
+
+
+def test_newsroom_compose_is_sized_for_two_vcpu_eight_gib() -> None:
+    compose = yaml.safe_load((ROOT / "docker-compose.newsroom-vm.yml").read_text())
+    services = compose["services"]
+    chat = services["llama-small-server"]
+    embeddings = services["llama-embed-server"]
+    gateway = services["jarvis-inference"]
+
+    assert chat["cpus"] == 1.25
+    assert chat["mem_limit"] == "5500m"
+    assert "LLAMA_CTX_SIZE=8192" in chat["environment"]
+    assert "LLAMACPP_PARALLEL=1" in chat["environment"]
+    assert embeddings["cpus"] == 0.25
+    assert embeddings["mem_limit"] == "768m"
+    assert gateway["cpus"] == 0.5
+    assert gateway["mem_limit"] == "512m"
+    assert gateway["environment"]["MAX_CONTEXT_LENGTH"] == "8192"
+    assert "LLAMA_EXTRA_ARGS=--embedding --pooling mean" not in chat["environment"]
+
+
+def test_engine_services_use_akrbyte_published_images_without_source_mounts() -> None:
+    compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text())
+    services = compose["services"]
+    llama = services["llama-small-server"]
+    sd = services["sd-server"]
+
+    assert "ghcr.io/akr-byte/jarvis-llama:main" in llama["image"]
+    assert "modules/llama/entrypoint.sh" not in str(llama.get("volumes", []))
+    assert "ghcr.io/akr-byte/jarvis-sd:main" in sd["image"]
+    assert "build" not in sd

@@ -1,23 +1,18 @@
-name: Stable Diffusion Upstream Release Image Validation
+name: Akr-Byte stable-diffusion.cpp Runtime Image
 
-# Package the official upstream CPU release binary; this does not compile
-# stable-diffusion.cpp from source. The source Dockerfile remains opt-in.
 on:
   pull_request:
     paths:
       - "modules/stable-diffusion/**"
       - "docker-compose.yml"
       - "docker-compose.newsroom-vm.yml"
-      - "docker-compose.custom-engines.yml"
-      - "docker-compose.newsroom-custom-engines.yml"
+      - ".github/workflows/sd-build.yml"
   push:
     branches: [main]
     paths:
       - "modules/stable-diffusion/**"
       - "docker-compose.yml"
       - "docker-compose.newsroom-vm.yml"
-      - "docker-compose.custom-engines.yml"
-      - "docker-compose.newsroom-custom-engines.yml"
   schedule:
     - cron: "23 5 * * 1"
   workflow_dispatch:
@@ -30,24 +25,35 @@ permissions:
   contents: read
 
 jobs:
-  sd-upstream-release:
+  sd-runtime:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
     steps:
       - uses: actions/checkout@v7.0.1
-      - name: Validate launcher syntax
+      - uses: docker/setup-buildx-action@v4
+      - name: Validate launcher
         run: sh -n modules/stable-diffusion/upstream-entrypoint.sh
-      - name: Package official upstream CPU release
-        run: |
-          docker buildx build \
-            --cache-from type=gha \
-            --cache-to type=gha,mode=max,ignore-error=true \
-            -f modules/stable-diffusion/Dockerfile.release \
-            -t jarvis-sd-server:upstream-ci --load \
-            modules/stable-diffusion
-      - name: Verify upstream sd-server executable and API options
+      - name: Build and publish Akr-Byte SD runtime
+        uses: docker/build-push-action@v7
+        with:
+          context: modules/stable-diffusion
+          file: modules/stable-diffusion/Dockerfile.release
+          push: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          load: ${{ github.event_name != 'push' || github.ref != 'refs/heads/main' }}
+          tags: |
+            ghcr.io/akr-byte/jarvis-sd:main
+            ghcr.io/akr-byte/jarvis-sd:sha-${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max,ignore-error=true
+          labels: |
+            org.opencontainers.image.source=https://github.com/Akr-Byte/jarvis-inference
+            org.opencontainers.image.revision=${{ github.sha }}
+      - name: Verify SD server executable and API options
         shell: bash
         run: |
           set -o pipefail
-          docker run --rm --entrypoint /usr/local/bin/sd-server jarvis-sd-server:upstream-ci --help 2>&1 |
+          docker run --rm --entrypoint /usr/local/bin/sd-server ghcr.io/akr-byte/jarvis-sd:sha-${{ github.sha }} --help 2>&1 |
             grep -E -- '--api-key|--listen-port|--listen-ip|--cors-origins'

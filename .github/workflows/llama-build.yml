@@ -1,7 +1,5 @@
-name: llama.cpp Upstream Image Validation
+name: Akr-Byte llama.cpp Runtime Image
 
-# Pull and smoke-test the official upstream runtime; do not compile llama.cpp
-# for gateway or wrapper changes.
 on:
   pull_request:
     paths:
@@ -9,15 +7,14 @@ on:
       - "docker-compose.yml"
       - "docker-compose.newsroom-vm.yml"
       - "docker-compose.nomic-embeddings.yml"
-      - "docker-compose.custom-engines.yml"
-      - "docker-compose.newsroom-custom-engines.yml"
+      - ".github/workflows/llama-build.yml"
   push:
     branches: [main]
     paths:
       - "modules/llama/**"
       - "docker-compose.yml"
       - "docker-compose.newsroom-vm.yml"
-      - "docker-compose.custom-engines.yml"
+      - "docker-compose.nomic-embeddings.yml"
   schedule:
     - cron: "41 5 * * 1"
   workflow_dispatch:
@@ -30,18 +27,31 @@ permissions:
   contents: read
 
 jobs:
-  llama-upstream-image:
+  llama-runtime:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
-    env:
-      LLAMA_CPP_IMAGE: ghcr.io/ggml-org/llama.cpp:server
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
     steps:
       - uses: actions/checkout@v7.0.1
-      - name: Validate wrapper syntax
+      - uses: docker/setup-buildx-action@v4
+      - name: Validate launcher
         run: sh -n modules/llama/entrypoint.sh
-      - name: Pull official llama.cpp server image
-        run: docker pull "$LLAMA_CPP_IMAGE"
-      - name: Verify upstream server binary
-        run: docker run --rm --entrypoint /app/llama-server "$LLAMA_CPP_IMAGE" --version
-      - name: Verify upstream image runtime dependencies
-        run: docker run --rm --entrypoint /bin/sh "$LLAMA_CPP_IMAGE" -ec 'test -x /app/llama-server; for cmd in find sort grep head sed tr sleep; do command -v "$cmd" >/dev/null; done'
+      - name: Build and publish Akr-Byte llama runtime
+        uses: docker/build-push-action@v7
+        with:
+          context: modules/llama
+          file: modules/llama/Dockerfile
+          push: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          load: ${{ github.event_name != 'push' || github.ref != 'refs/heads/main' }}
+          tags: |
+            ghcr.io/akr-byte/jarvis-llama:main
+            ghcr.io/akr-byte/jarvis-llama:sha-${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max,ignore-error=true
+          labels: |
+            org.opencontainers.image.source=https://github.com/Akr-Byte/jarvis-inference
+            org.opencontainers.image.revision=${{ github.sha }}
+      - name: Verify packaged upstream server
+        run: docker run --rm --entrypoint /app/llama-server ghcr.io/akr-byte/jarvis-llama:sha-${{ github.sha }} --version

@@ -7,8 +7,7 @@ services:
   # default, stated explicitly): thinking tokens must not consume the
   # caller's max_tokens budget and return empty final content.
   llama-small-server:
-    image: ${LLAMA_CPP_IMAGE:-ghcr.io/ggml-org/llama.cpp:server}
-    entrypoint: ["/bin/sh", "/opt/jarvis/llama-entrypoint.sh"]
+    image: ${JARVIS_LLAMA_IMAGE:-ghcr.io/akr-byte/jarvis-llama:main}
     container_name: jarvis-llama-small-server
     restart: unless-stopped
     init: true
@@ -16,7 +15,6 @@ services:
     ports:
       - "127.0.0.1:8085:8080"
     volumes:
-      - ./modules/llama/entrypoint.sh:/opt/jarvis/llama-entrypoint.sh:ro
       - ~/models:/models:ro
     cpus: 8
     mem_limit: 16g
@@ -45,7 +43,6 @@ services:
       - LLAMACPP_MLOCK=false
       - LLAMACPP_REASONING_FORMAT=none
       - LLAMACPP_REASONING=off
-      - LLAMA_EXTRA_ARGS=--embedding --pooling mean
     healthcheck:
       test: ["CMD-SHELL", "curl -f http://127.0.0.1:8080/health || exit 1"]
       interval: 10s
@@ -58,8 +55,7 @@ services:
   # 18.9GB Q4_0 weights + KV; cpus/threads deliberately capped at 12.
   llama-moe-server:
     profiles: ["moe"]
-    image: ${LLAMA_CPP_IMAGE:-ghcr.io/ggml-org/llama.cpp:server}
-    entrypoint: ["/bin/sh", "/opt/jarvis/llama-entrypoint.sh"]
+    image: ${JARVIS_LLAMA_IMAGE:-ghcr.io/akr-byte/jarvis-llama:main}
     container_name: jarvis-llama-moe-server
     restart: unless-stopped
     init: true
@@ -67,7 +63,6 @@ services:
     ports:
       - "127.0.0.1:8083:8080"
     volumes:
-      - ./modules/llama/entrypoint.sh:/opt/jarvis/llama-entrypoint.sh:ro
       - ~/models:/models:ro
     cpus: 12
     mem_limit: 48g
@@ -119,14 +114,7 @@ services:
   sd-server:
     # Expensive C++ engine; opt in so normal gateway/LLM deployments do not build it.
     profiles: ["image-generation"]
-    image: jarvis-sd-server:upstream
-    build:
-      context: ./modules/stable-diffusion
-      dockerfile: Dockerfile.release
-      args:
-        SD_CPP_RELEASE_TAG: ${SD_CPP_RELEASE_TAG:-master-1307-0a45f1e}
-        SD_CPP_RELEASE_ASSET: ${SD_CPP_RELEASE_ASSET:-sd-master-0a45f1e-bin-Linux-Ubuntu-24.04-x86_64.zip}
-        SD_CPP_RELEASE_SHA256: ${SD_CPP_RELEASE_SHA256:-f260e334c67355a7b40f97121d188c55a683cdb94571ff79c7d8b64293bf99d1}
+    image: ${JARVIS_SD_IMAGE:-ghcr.io/akr-byte/jarvis-sd:main}
     container_name: jarvis-sd-server
     restart: unless-stopped
     init: true

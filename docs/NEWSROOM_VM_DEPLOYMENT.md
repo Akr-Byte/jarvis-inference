@@ -30,24 +30,46 @@ SDXL Turbo is designed for very few denoising steps (typically 1–4), but that 
 
 Swap can reduce the chance of an out-of-memory kill, but it does not make inference faster. Sustained swapping will make generation extremely slow and can affect the Proxmox host.
 
-## Compose profile compatibility — read before deployment
+## Compose profile and resource limits
 
-`docker-compose.newsroom-vm.yml` is currently configured as a **larger reference profile**, not a validated 8 GiB profile. Its declared per-container memory limits are 7 GiB (Gemma), 1 GiB (Nomic), 6 GiB (SDXL), and 1 GiB (gateway); these limits are not reservations, but they can collectively exceed the VM's physical RAM. It also configures CPU quotas totaling more than 2 CPUs.
+The newsroom Compose file is tuned as a conservative starting point for the
+actual **2 vCPU / 8 GiB** VM:
 
-**Do not use a blanket `docker compose up -d --build` deployment on the 8 GiB VM.** Use the service-specific commands below so only text + embeddings start, and SD remains opt-in behind its profile. The current Compose resource limits still need a dedicated small-VM tuning/validation change before treating this file as a turnkey 8 GiB production deployment.
+| Service | CPU quota | Memory limit | Runtime policy |
+|---|---:|---:|---|
+| Gemma 3 4B | 1.25 CPU | 5.5 GiB | One generation slot, 8K context |
+| Nomic embeddings | 0.25 CPU | 768 MiB | Separate small embedding service |
+| Gateway | 0.5 CPU | 512 MiB | Queue requests; do not run model inference here |
+
+The CPU quotas total 2 vCPU. The memory limits leave some room for Ubuntu,
+Docker and filesystem cache, but they are ceilings rather than reservations;
+actual usage must be checked on the VM after loading the real GGUF files.
+Start with one chat generation at a time. The gateway queue is intentionally
+small, and embedding batches are capped to avoid large transient allocations.
+
+The SD service has a separate 2 CPU / 6 GiB limit and is **exclusive/on-demand**.
+Never run SDXL Turbo concurrently with Gemma or Nomic on this 8 GiB VM.
 
 ### Text + embedding mode (default for the 8 GiB VM)
 
-Start only the required services; Compose will start their declared dependencies:
+Pull the prebuilt engine images and build only the Akr-Byte gateway:
 
 ```bash
-docker compose -f docker-compose.newsroom-vm.yml pull llama-small-server llama-embed-server
+docker compose -f docker-compose.newsroom-vm.yml pull
 docker compose -f docker-compose.newsroom-vm.yml build jarvis-inference
-docker compose -f docker-compose.newsroom-vm.yml up -d \
-  llama-small-server llama-embed-server jarvis-inference
+docker compose -f docker-compose.newsroom-vm.yml up -d
 ```
 
-Keep one chat generation active at a time. Do not increase context, parallel slots, batch sizes, or cache sizes without measuring RAM, latency, and host pressure.
+Monitor memory and CPU after model load:
+
+```bash
+docker stats --no-stream
+free -h
+vmstat 1 5
+```
+
+Do not increase context, parallel slots, batch sizes, or cache sizes without
+measuring resident memory, latency and Proxmox host pressure.
 
 ### Image-generation mode (exclusive, on-demand)
 
