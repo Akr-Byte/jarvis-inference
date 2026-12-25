@@ -30,7 +30,10 @@ Pull upstream engine images and build only the Akr-Byte gateway when its source
 or dependencies change:
 
 ```bash
-docker compose pull llama-small-server llama-moe-server sd-server
+docker compose pull llama-small-server
+# Optional engines are pulled only when their profiles are enabled.
+docker compose --profile moe pull llama-moe-server
+docker compose --profile image-generation pull sd-server
 docker compose build jarvis-inference
 docker compose up -d
 ```
@@ -76,8 +79,8 @@ docker compose -f docker-compose.yml -f docker-compose.custom-engines.yml up -d
 For the newsroom VM:
 
 ```bash
-docker compose -f docker-compose.newsroom-vm.yml -f docker-compose.custom-engines.yml build
-docker compose -f docker-compose.newsroom-vm.yml -f docker-compose.custom-engines.yml up -d
+docker compose -f docker-compose.newsroom-vm.yml -f docker-compose.newsroom-custom-engines.yml build
+docker compose -f docker-compose.newsroom-vm.yml -f docker-compose.newsroom-custom-engines.yml up -d
 ```
 
 Custom builds are intentionally separate from the upstream image-validation
