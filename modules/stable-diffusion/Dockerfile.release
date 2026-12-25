@@ -1,0 +1,28 @@
+# Package the official upstream CPU release binary; deliberately no C++ source build.
+FROM ubuntu:24.04
+
+ARG SD_CPP_RELEASE_TAG=master-1307-0a45f1e
+ARG SD_CPP_RELEASE_ASSET=sd-master-0a45f1e-bin-Linux-Ubuntu-24.04-x86_64.zip
+ARG SD_CPP_RELEASE_SHA256=f260e334c67355a7b40f97121d188c55a683cdb94571ff79c7d8b64293bf99d1
+ARG SD_CPP_RELEASE_URL=https://github.com/leejet/stable-diffusion.cpp/releases/download/${SD_CPP_RELEASE_TAG}/${SD_CPP_RELEASE_ASSET}
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl unzip libgomp1 libstdc++6 libgcc-s1 zlib1g \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /opt/sd
+RUN curl --fail --location --retry 3 "${SD_CPP_RELEASE_URL}" -o /tmp/sd-release.zip \
+    && echo "${SD_CPP_RELEASE_SHA256}  /tmp/sd-release.zip" | sha256sum --check - \
+    && unzip -q /tmp/sd-release.zip -d /opt/sd \
+    && rm /tmp/sd-release.zip \
+    && test -x /opt/sd/sd-server \
+    && ln -s /opt/sd/sd-server /usr/local/bin/sd-server
+
+COPY upstream-entrypoint.sh /usr/local/bin/entrypoint.sh
+RUN chmod 0755 /usr/local/bin/entrypoint.sh \
+    && useradd --create-home --uid 10001 sduser
+
+ENV LD_LIBRARY_PATH=/opt/sd
+USER 10001:10001
+EXPOSE 8080
+ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
