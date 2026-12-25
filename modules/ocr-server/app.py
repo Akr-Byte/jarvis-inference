@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import hmac
 import io
 import os
@@ -15,6 +16,7 @@ DEFAULT_LANG = os.getenv("OCR_DEFAULT_LANG", "eng")
 API_KEY = os.getenv("OCR_API_KEY", "").strip()
 ALLOWED_FORMATS = {"PNG", "JPEG", "WEBP", "TIFF", "BMP"}
 Image.MAX_IMAGE_PIXELS = 25_000_000
+_OCR_LOCK = asyncio.Lock()
 
 
 @app.get("/health")
@@ -64,7 +66,10 @@ async def ocr(
     except OSError as exc:
         raise HTTPException(status_code=400, detail="unable to decode image") from exc
     try:
-        text = pytesseract.image_to_string(image, lang=lang)
+        if _OCR_LOCK.locked():
+            raise HTTPException(status_code=429, detail="OCR worker is busy; retry shortly")
+        async with _OCR_LOCK:
+            text = await asyncio.to_thread(pytesseract.image_to_string, image, lang=lang)
     except pytesseract.TesseractNotFoundError as exc:
         raise HTTPException(status_code=503, detail="OCR engine unavailable") from exc
     return {"text": text, "language": lang, "engine": "tesseract", "characters": len(text)}
