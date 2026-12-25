@@ -1,14 +1,13 @@
-name: Stable Diffusion Upstream Image Validation
+name: Stable Diffusion Upstream Release Image Validation
 
-# Validate the official stable-diffusion.cpp image and the CLI options used by
-# our thin launcher. Custom source builds remain an explicit opt-in.
+# Package the official upstream CPU release binary; this does not compile
+# stable-diffusion.cpp from source. The source Dockerfile remains opt-in.
 on:
   pull_request:
     paths:
       - "modules/stable-diffusion/**"
       - "docker-compose.yml"
       - "docker-compose.newsroom-vm.yml"
-      - "docker-compose.nomic-embeddings.yml"
       - "docker-compose.custom-engines.yml"
       - "docker-compose.newsroom-custom-engines.yml"
   push:
@@ -18,6 +17,7 @@ on:
       - "docker-compose.yml"
       - "docker-compose.newsroom-vm.yml"
       - "docker-compose.custom-engines.yml"
+      - "docker-compose.newsroom-custom-engines.yml"
   schedule:
     - cron: "23 5 * * 1"
   workflow_dispatch:
@@ -30,22 +30,24 @@ permissions:
   contents: read
 
 jobs:
-  sd-upstream-image:
+  sd-upstream-release:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
-    env:
-      SD_CPP_IMAGE: ghcr.io/leejet/stable-diffusion.cpp:master
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7.0.1
-      - name: Validate wrapper syntax
+      - name: Validate launcher syntax
         run: sh -n modules/stable-diffusion/upstream-entrypoint.sh
-      - name: Pull official stable-diffusion.cpp image
-        run: docker pull "$SD_CPP_IMAGE"
-      - name: Verify upstream image shell and server binary
-        run: docker run --rm --entrypoint /bin/sh "$SD_CPP_IMAGE" -ec "test -x /sd-server"
-      - name: Verify upstream server CLI compatibility
+      - name: Package official upstream CPU release
+        run: |
+          docker buildx build \
+            --cache-from type=gha \
+            --cache-to type=gha,mode=max,ignore-error=true \
+            -f modules/stable-diffusion/Dockerfile.release \
+            -t jarvis-sd-server:upstream-ci --load \
+            modules/stable-diffusion
+      - name: Verify upstream sd-server executable and API options
         shell: bash
         run: |
           set -o pipefail
-          docker run --rm --entrypoint /sd-server "$SD_CPP_IMAGE" --help 2>&1 |
+          docker run --rm --entrypoint /usr/local/bin/sd-server jarvis-sd-server:upstream-ci --help 2>&1 |
             grep -E -- '--api-key|--listen-port|--listen-ip|--cors-origins'
