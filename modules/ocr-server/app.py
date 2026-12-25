@@ -14,6 +14,7 @@ MAX_UPLOAD = max(1, int(os.getenv("OCR_MAX_UPLOAD_MIB", "10"))) * 1024 * 1024
 DEFAULT_LANG = os.getenv("OCR_DEFAULT_LANG", "eng")
 API_KEY = os.getenv("OCR_API_KEY", "").strip()
 ALLOWED_FORMATS = {"PNG", "JPEG", "WEBP", "TIFF", "BMP"}
+Image.MAX_IMAGE_PIXELS = 25_000_000
 
 
 @app.get("/health")
@@ -31,11 +32,17 @@ async def ocr(
         supplied = authorization.removeprefix("Bearer ").strip() if authorization else ""
         if not hmac.compare_digest(supplied, API_KEY):
             raise HTTPException(status_code=401, detail="invalid OCR API key")
-    if not lang or len(lang) > 64 or any(c not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_-" for c in lang):
+    if (
+        not lang
+        or len(lang) > 64
+        or any(c not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_-" for c in lang)
+    ):
         raise HTTPException(status_code=400, detail="invalid OCR language code")
     raw = await file.read(MAX_UPLOAD + 1)
     if len(raw) > MAX_UPLOAD:
-        raise HTTPException(status_code=413, detail=f"file exceeds {MAX_UPLOAD // (1024 * 1024)} MiB limit")
+        raise HTTPException(
+            status_code=413, detail=f"file exceeds {MAX_UPLOAD // (1024 * 1024)} MiB limit"
+        )
     try:
         with Image.open(io.BytesIO(raw)) as source:
             if source.format not in ALLOWED_FORMATS:
@@ -43,6 +50,8 @@ async def ocr(
             source.verify()
         with Image.open(io.BytesIO(raw)) as source:
             image = source.convert("RGB")
+    except Image.DecompressionBombError as exc:
+        raise HTTPException(status_code=413, detail="image dimensions exceed the pixel limit") from exc
     except UnidentifiedImageError as exc:
         raise HTTPException(status_code=415, detail="invalid image file") from exc
     except OSError as exc:

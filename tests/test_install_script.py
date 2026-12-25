@@ -18,6 +18,6 @@ def test_install_script_requires_a_mounted_gguf_model() -> None:
     assert "find \"$model_dir\" -maxdepth 2 -name '*.gguf'" in content
     assert 'model_dir="$HOME/models"' in content
     assert 'model_dir="${MODEL_DIRECTORY' not in content
-    assert "~/models:/models:ro" in compose
+    assert "${MODEL_DIRECTORY:?Set MODEL_DIRECTORY to an absolute host path}:/models:ro" in compose
     assert "No GGUF model found in $model_dir" in content
     assert "ollama pull" not in content

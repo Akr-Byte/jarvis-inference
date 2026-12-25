@@ -65,7 +65,7 @@ def test_model_directory_can_point_at_host_home() -> None:
     assert "MODEL_DIRECTORY=" not in env_example
     compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf-8"))
     volumes = compose["services"]["llama-small-server"]["volumes"]
-    assert "~/models:/models:ro" in volumes
+    assert "${MODEL_DIRECTORY:?Set MODEL_DIRECTORY to an absolute host path}:/models:ro" in volumes
     installer = (ROOT / "scripts" / "install.sh").read_text(encoding="utf-8")
     assert 'model_dir="$HOME/models"' in installer
     assert 'model_dir="${MODEL_DIRECTORY' not in installer
@@ -169,7 +169,7 @@ def test_remote_gateway_configuration_is_documented() -> None:
     # Env-driven publish (`${INFERENCE_BIND_HOST:-0.0.0.0}:${INFERENCE_PORT:-8080}:8080`);
     # default keeps the documented remote-gateway posture (LAN peer VM -> 0.0.0.0:8080).
     assert any(p.startswith("${INFERENCE_BIND_HOST") for p in ports)
-    assert "~/models:/models:ro" in llama["volumes"]
+    assert "${MODEL_DIRECTORY:?Set MODEL_DIRECTORY to an absolute host path}:/models:ro" in llama["volumes"]
     assert "LLAMACPP_URL: http://llama-small-server:8080" in compose_text
     assert any(port.startswith("127.0.0.1:8085:8080") for port in llama["ports"])
     assert "LLAMACPP_THREADS=8" in llama["environment"]
@@ -255,6 +255,22 @@ def test_two_chat_engine_topology_small_plus_coding() -> None:
     # b13146+ is required for Qwen4 GGUFs (qwen4 tokenizer); b12671 fails load.
     # b13171 is the latest continuous build at bump time (Dec 2026).
     assert "ARG LLAMA_CPP_RELEASE=b13171" in dockerfile
+
+
+
+def test_ocr_and_sdxl_are_in_both_canonical_deployments() -> None:
+    for filename in ("docker-compose.yml", "docker-compose.lightweight.yml"):
+        compose = yaml.safe_load((ROOT / filename).read_text(encoding="utf-8"))
+        services = compose["services"]
+        assert "ocr-server" in services
+        assert "sd-server" in services
+        assert services["ocr-server"]["mem_limit"] == "384m"
+        assert services["ocr-server"]["read_only"] is True
+        assert services["sd-server"]["profiles"] == ["image-generation"]
+    app = (ROOT / "modules" / "ocr-server" / "app.py").read_text(encoding="utf-8")
+    assert '@app.post("/ocr")' in app
+    assert "MAX_UPLOAD" in app
+    assert "compare_digest" in app
 
 
 def test_gateway_compose_env_vars_are_actually_read_by_code() -> None:

@@ -43,8 +43,7 @@ if [[ "$MODE" == "image" ]]; then
   "${COMPOSE[@]}" --profile image-generation pull sd-server
   "${COMPOSE[@]}" --profile image-generation up -d sd-server
   "${COMPOSE[@]}" ps
-  echo "SDXL Turbo is running in exclusive image-generation mode. OCR is paused to preserve VM memory."
-  echo "OCR will be restored when --text is selected."
+  echo "SDXL Turbo is running in exclusive image-generation mode."
   exit 0
 fi
 
