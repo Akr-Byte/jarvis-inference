@@ -34,6 +34,8 @@ if [[ ! -f config/providers.yaml ]]; then
 fi
 
 if [[ "$MODE" == "image" ]]; then
+  sd_model="${SD_MODEL_PATH:-$MODEL_DIRECTORY/stable-diffusion/sdxl_turbo-q4_0.gguf}"
+  [[ -f "$sd_model" ]] || fail "SDXL GGUF not found at $sd_model."
   sd_key="$(sed -n 's/^SD_SERVER_API_KEY=//p' .env | tail -n1 | tr -d '\r')"
   [[ -n "$sd_key" && "$sd_key" != *'<'* ]] || fail "Set a real SD_SERVER_API_KEY in .env."
   "${COMPOSE[@]}" stop jarvis-inference llama-small-server llama-embed-server || true
@@ -46,6 +48,8 @@ if [[ "$MODE" == "image" ]]; then
 fi
 
 "${COMPOSE[@]}" stop sd-server >/dev/null 2>&1 || true
+mapfile -t gguf_models < <(find "$MODEL_DIRECTORY" -maxdepth 3 -type f -name '*.gguf' | LC_ALL=C sort)
+(( ${#gguf_models[@]} > 0 )) || fail "No GGUF model found under $MODEL_DIRECTORY. Download Gemma and Nomic models first."
 "${COMPOSE[@]}" config --quiet
 "${COMPOSE[@]}" pull llama-small-server llama-embed-server
 "${COMPOSE[@]}" build jarvis-inference

@@ -33,6 +33,8 @@ MODEL_DIRECTORY="${MODEL_DIRECTORY:-$HOME/models}"
 export MODEL_DIRECTORY
 export WAN_HF_CACHE="${WAN_HF_CACHE:-$HOME/.cache/huggingface}"
 mkdir -p "$MODEL_DIRECTORY" "$WAN_HF_CACHE"
+mapfile -t gguf_models < <(find "$MODEL_DIRECTORY" -maxdepth 3 -type f -name '*.gguf' | LC_ALL=C sort)
+(( ${#gguf_models[@]} > 0 )) || fail "No GGUF model found under $MODEL_DIRECTORY. Download the configured chat/embedding models first."
 if [[ ! -f config/providers.yaml ]]; then
   cp config/providers.example.yaml config/providers.yaml
   chmod 644 config/providers.yaml

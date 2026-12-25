@@ -193,7 +193,7 @@ read-only at `/models`. Highlights:
 | `INFERENCE_PORT` † | `8080` | Gateway bind port. |
 | `INFERENCE_BIND_ADDRESS` † | `127.0.0.1` | Host-side bind address; set to `0.0.0.0` for remote access. |
 | `INFERENCE_API_KEY` | *(empty)* | Bearer token required by authenticated endpoints; required when remotely reachable. |
-| `SD_SERVER_API_KEY` | *(empty)* | Shared secret for the optional sd-server illustration engine; must match the Newsroom deployment's `SD_SERVER_API_KEY`. |
+| `SD_SERVER_API_KEY` | *(empty)* | Shared secret for the optional sd-server illustration engine; must match the image-generation client configuration. |
 | `SD_SERVER_PORT` | `8095` | Host port published for sd-server (compose `${SD_SERVER_PORT:-8095}`). |
 | `SD_BIND_HOST` | `0.0.0.0` | Host publish address for sd-server (`${SD_BIND_HOST:-0.0.0.0}`); set `127.0.0.1` for a local-only posture. |
 | `TTS_SERVER_API_KEY` | *(empty)* | Shared secret for the optional tts-server speech engine. |
@@ -257,7 +257,7 @@ cp config/providers.example.yaml config/providers.yaml
 chmod 600 .env
 chmod 644 config/providers.yaml
 # Edit config/providers.yaml; set OPENAI_API_KEY in .env.
-docker compose -f docker-compose.yml -f docker-compose.providers.yml up -d --build
+docker compose -f docker-compose.yml up -d --build
 ```
 
 The provider override mounts `config/providers.yaml` read-only at
@@ -554,7 +554,7 @@ calls get 401), then `docker compose up -d sd-server`. It publishes on
 set `SD_BIND_HOST=127.0.0.1` for a local-only posture) hard-capped at 6 CPUs so
 LLM inference always wins contention on shared hosts; benchmarked at
 ~44s/image under load at 6 threads. Consumers reach it cross-VM via a
-configurable URL (Newsroom: `SD_SERVER_URL`, mirroring `INFERENCE_BASE_URL`).
+configurable URL (for example, `SD_SERVER_URL`, mirroring `INFERENCE_BASE_URL`).
 
 ## Optional speech engines (tts-server / whisper-server)
 

@@ -90,7 +90,7 @@ export MODEL_DIRECTORY="$HOME/models"
 Compose bind mounts require an absolute path; a literal `~/models` is not
 expanded. Keep `MODEL_DIRECTORY` exported in the shell used for Compose.
 
-Download the small chat and embedding models:
+Download the small chat and embedding models before running `./deploy-lightweight.sh`:
 
 ```bash
 hf download bartowski/google_gemma-3-4b-it-GGUF google_gemma-3-4b-it-Q4_K_M.gguf --local-dir "$MODEL_DIRECTORY/gemma3-4b"

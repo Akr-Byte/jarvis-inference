@@ -1,7 +1,7 @@
 # Provider configuration example for the jarvis-inference multi-provider gateway.
 #
 # Copy to config/providers.yaml and start the default llama.cpp stack with:
-#   docker compose -f docker-compose.yml -f docker-compose.providers.yml up -d --build
+#   docker compose -f docker-compose.yml up -d --build
 #
 # credentials come from environment variables or mounted secret files at
 # startup. Never put plaintext keys in this document. When
