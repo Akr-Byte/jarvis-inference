@@ -10,19 +10,23 @@ we have no engine-specific patch to maintain.
 |---|---|---|
 | Gateway | Akr-Byte `jarvis-inference` image | API, routing, auth, queues, model registry and integrations |
 | llama.cpp | `ghcr.io/ggml-org/llama.cpp:server` | Thin launcher that maps Jarvis environment settings to upstream CLI flags |
-| stable-diffusion.cpp | `ghcr.io/leejet/stable-diffusion.cpp:master` | Thin launcher for model path, bind address, CORS and API-key enforcement |
+| stable-diffusion.cpp | `jarvis-sd-server:upstream` (Akr-Byte packaging of the official upstream CPU release binary) | Thin launcher for model path, bind address, CORS and API-key enforcement |
 | Model weights | Host-mounted model directory | Download, checksum, permissions and lifecycle |
 
 The upstream llama.cpp server image contains `/app/llama-server`. The
-stable-diffusion.cpp image contains `/sd-server`; its server supports the
-Stable Diffusion WebUI-compatible `/sdapi/v1/txt2img` endpoint and API-key
-authentication. Our launchers preserve the existing environment-variable
-contract without compiling either engine.
+upstream stable-diffusion.cpp project publishes a CPU Linux release archive,
+but its documented GHCR image reference is not currently pullable and its
+published container variants do not provide a CPU image. We therefore package
+the official Ubuntu 24.04 x86-64 release archive into a small Akr-Byte runtime
+image. This downloads the prebuilt binary; it does not compile the C++ engine.
+The SD server supports the Stable Diffusion WebUI-compatible
+`/sdapi/v1/txt2img` endpoint and API-key authentication. Our launchers preserve
+the existing environment-variable contract.
 
-Image references can be overridden with `LLAMA_CPP_IMAGE` and
-`SD_CPP_IMAGE`. For production deployments, resolve the upstream image to a
-manifest digest and set the variables to immutable `tag@sha256:...` references.
-The defaults are convenient floating upstream tags, not immutable pins.
+The llama image can be overridden with `LLAMA_CPP_IMAGE`. The SD binary
+release is pinned by `SD_CPP_RELEASE_TAG` and `SD_CPP_RELEASE_ASSET` build args.
+Update these together when adopting a newer upstream release; verify the
+release asset checksum before production rollout.
 
 ## Routine deployment
 
@@ -50,7 +54,7 @@ For the newsroom VM:
 ```bash
 docker compose -f docker-compose.newsroom-vm.yml pull llama-small-server llama-embed-server
 # Optional; only when image generation is needed:
-docker compose -f docker-compose.newsroom-vm.yml --profile image-generation pull sd-server
+docker compose -f docker-compose.newsroom-vm.yml --profile image-generation build sd-server
 docker compose -f docker-compose.newsroom-vm.yml build jarvis-inference
 docker compose -f docker-compose.newsroom-vm.yml up -d
 ```
@@ -113,7 +117,7 @@ revision, rationale, compatibility tests and upgrade path.
 |---|---|
 | Gateway code/dependencies | `docker compose build jarvis-inference` |
 | Upstream llama.cpp update | Change `LLAMA_CPP_IMAGE`, then pull and run engine validation |
-| Upstream SD.cpp update | Change `SD_CPP_IMAGE`, then pull and run engine validation |
+| Upstream SD.cpp update | Update `SD_CPP_RELEASE_TAG` and `SD_CPP_RELEASE_ASSET`, then build and run engine validation |
 | Custom llama.cpp patch | Use the custom overlay and `modules/llama/Dockerfile` |
 | Custom SD.cpp patch | Use the custom overlay and `modules/stable-diffusion/Dockerfile` |
 
