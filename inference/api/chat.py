@@ -97,7 +97,23 @@ async def chat(
         **_attribution_headers(request),
     }
     body = payload.model_dump(exclude_none=True)
-    body["model"] = body.get("model") or settings.default_model
+    # Optional role/workload routing (additive). Explicit model wins.
+    from inference.routing import resolve_model_for_request
+
+    resolved_model, routing_policy, resolved_role, resolved_workload = resolve_model_for_request(
+        model=body.get("model"),
+        role=body.get("model_role") or body.get("role"),
+        workload=body.get("workload"),
+        policy=body.get("routing_policy") or body.get("policy"),
+    )
+    body["model"] = resolved_model or settings.default_model
+    body.pop("model_role", None)
+    body.pop("routing_policy", None)
+    body.pop("workload", None)
+    # Preserve legacy field name 'policy' only if it wasn't meant for routing; keep harmless.
+    request.state.routing_policy = routing_policy
+    request.state.model_role = resolved_role
+    request.state.workload = resolved_workload
     # `developer` is an OpenAI alias for `system`; normalize to `system` so
     # backends whose chat template only knows `system` accept it.
     for _msg in body.get("messages") or []:
@@ -134,6 +150,30 @@ async def chat(
         model_manager.validate_chat(str(body["model"]))
     except InferenceError as exc:
         return _error_response(exc, request_id, correlation_id, request)
+    # Enforce routing policy/privacy on the resolved model (defense in depth).
+    routing_policy = getattr(request.state, "routing_policy", "local_first")
+    if routing_policy in {"local_only"}:
+        reg = scheduler.registry
+        if reg is not None:
+            route = reg.route(str(body["model"]))
+            runtime = reg.provider(route.provider) if route is not None else None
+            if runtime is not None and runtime.config.type not in {
+                "llamacpp",
+                "ollama",
+                "local",
+                "sd",
+                "tts",
+                "whisper",
+                "local_video",
+            }:
+                return _error_response(
+                    InferenceError(
+                        "POLICY_VIOLATION", "local_only policy forbids hosted providers", False, 403
+                    ),
+                    request_id,
+                    correlation_id,
+                    request,
+                )
     # Record attribution only after the request is known-valid, and with a
     # bounded/sanitized model label (no unbounded Prometheus cardinality).
     _record_attribution(request, str(body["model"]))

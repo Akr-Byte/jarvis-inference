@@ -37,7 +37,19 @@ TaskStatus = Literal[
     "failed",
     "cancelled",
 ]
-ExecutionPolicy = Literal["local_only", "hosted_only", "prefer_local", "prefer_hosted", "hybrid"]
+ExecutionPolicy = Literal[
+    "local_only",
+    "local_first",
+    "free_first",
+    "lowest_cost",
+    "quality_first",
+    "hosted_only",
+    "premium_allowed",
+    "automatic",
+    "prefer_local",
+    "prefer_hosted",
+    "hybrid",
+]
 
 
 class TaskConstraints(BaseModel):
@@ -60,6 +72,8 @@ class TaskRequest(BaseModel):
 
     kind: TaskKind
     model: str | None = None
+    model_role: Literal["smaller", "coding", "remote"] | None = None
+    workload: str | None = None
     input: dict[str, Any]
     constraints: TaskConstraints = Field(default_factory=TaskConstraints)
     callback_url: str | None = None

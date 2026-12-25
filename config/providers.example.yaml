@@ -64,6 +64,38 @@ providers:
     # For a mounted secret instead of an environment variable, set:
     # api_key_file: /run/secrets/openai-key
 
+  # Hosted providers (all opt-in; keep local roles as default).
+  # OpenRouter (OpenAI-compatible; explicitly configure free models by id):
+  # openrouter:
+  #   type: openrouter
+  #   base_url: https://openrouter.ai/api/v1
+  #   api_key_env: OPENROUTER_API_KEY
+  #   required: false
+  # Groq (OpenAI-compatible):
+  # groq:
+  #   type: groq
+  #   base_url: https://api.groq.com/openai/v1
+  #   api_key_env: GROQ_API_KEY
+  #   required: false
+  # Cerebras (OpenAI-compatible):
+  # cerebras:
+  #   type: cerebras
+  #   base_url: https://api.cerebras.ai/v1
+  #   api_key_env: CEREBRAS_API_KEY
+  #   required: false
+  # Cloudflare Workers AI (OpenAI-compatible endpoint):
+  # cloudflare:
+  #   type: cloudflare
+  #   base_url: https://api.cloudflare.com/client/v4/accounts/<ACCOUNT_ID>/ai/v1
+  #   api_key_env: CLOUDFLARE_API_TOKEN
+  #   required: false
+  # Gemini (native adapter):
+  # gemini:
+  #   type: gemini
+  #   base_url: https://generativelanguage.googleapis.com
+  #   api_key_env: GEMINI_API_KEY
+  #   required: false
+
   # Optional Kling video generation. Configure KLING_API_KEY securely.
   kling:
     type: kling
@@ -188,5 +220,23 @@ aliases:
   video: kling-text-to-video
   speech: speech-local
   transcription: whisper-local
+
+# Three-category model roles (P0 compatibility): smaller/coding stay local by
+# default; remote is opt-in and must never replace local roles.
+model_roles:
+  smaller: local-chat
+  coding: claude-chat
+  # remote: gemini-chat   # uncomment when a hosted remote role is configured
+
+# Workload defaults (scheduled/background remain local-only).
+workloads:
+  scheduled_automation: { role: smaller, policy: local_only }
+  background_jobs:      { role: smaller, policy: local_only }
+  classification:       { role: smaller, policy: local_first }
+  summarization:        { role: smaller, policy: local_first }
+  normal_coding:        { role: coding,  policy: local_first }
+  complex_coding:       { role: remote,  policy: local_first }
+  advanced_reasoning:   { role: remote,  policy: local_first }
+  sensitive_private:    { role: smaller, policy: local_only }
 
 embedding_model: text-embedding-3-small

@@ -124,13 +124,36 @@ def _normalize_image_input(payload: dict[str, Any]) -> str | None:
 
 
 def _route_task_model(request: TaskRequest) -> str:
+    from inference.routing import resolve_model_for_request
+
+    resolved_model, resolved_policy, _role, _workload = resolve_model_for_request(
+        model=request.model,
+        role=request.model_role,
+        workload=request.workload,
+        policy=request.constraints.policy,
+    )
+    # apply resolved policy back (workload default may have set it)
+    if resolved_policy != request.constraints.policy:
+        request.constraints.policy = resolved_policy  # type: ignore[assignment]
+    request.model = resolved_model
     if request.kind == "batch":
         return request.model
     registry = getattr(scheduler, "_registry", None)
     if registry is None:
-        if request.constraints.policy in {"hosted_only", "prefer_hosted"}:
+        if request.constraints.policy in {
+            "hosted_only",
+            "prefer_hosted",
+            "free_first",
+            "lowest_cost",
+            "quality_first",
+            "premium_allowed",
+            "automatic",
+        }:
             raise InferenceError(
-                "ROUTE_UNAVAILABLE", "Hosted routing requires a provider registry", False, 400
+                "ROUTE_UNAVAILABLE",
+                "Hosted/automatic routing requires a provider registry",
+                False,
+                400,
             )
         return request.model or (
             settings.embedding_model if request.kind == "embedding" else settings.default_model
@@ -147,7 +170,13 @@ def _route_task_model(request: TaskRequest) -> str:
         required.update({"chat", "vision"})
     elif request.kind == "reranking":
         required.add("chat")
-    policy = request.constraints.policy
+    policy = (request.constraints.policy or "local_first").strip().lower()
+    policy_alias = {
+        "prefer_local": "local_first",
+        "prefer_hosted": "hosted_only",
+        "hybrid": "automatic",
+    }
+    policy = policy_alias.get(policy, policy)
     explicit_route = registry.route(request.model) if request.model else None
     if request.model and explicit_route is None:
         raise InferenceError("UNKNOWN_MODEL", f"Unknown model route '{request.model}'", False, 400)
@@ -163,6 +192,7 @@ def _route_task_model(request: TaskRequest) -> str:
             continue
         if policy == "hosted_only" and local:
             continue
+        # premium_allowed/local_first/automatic/free_first/lowest_cost/quality_first may include hosted
         if explicit_route is not None and route.id != explicit_route.id:
             continue
         candidates.append((route, local))
@@ -177,21 +207,92 @@ def _route_task_model(request: TaskRequest) -> str:
 
     stats = {row["model"]: row for row in benchmark_summary(limit=300)}
 
+    def _known_zero_cost(route) -> bool:
+        # Only local routes are known-zero by default. Never assume hosted is free.
+        runtime = registry.provider(route.provider)
+        if runtime is not None and runtime.config.type in _LOCAL_PROVIDER_TYPES:
+            return True
+        prices = [
+            getattr(route, "input_cost_per_million_tokens", None),
+            getattr(route, "output_cost_per_million_tokens", None),
+            getattr(route, "image_cost_usd", None),
+            getattr(route, "video_cost_per_second_usd", None),
+            getattr(route, "audio_cost_per_second_usd", None),
+        ]
+        known = [p for p in prices if p is not None]
+        return bool(known) and all(p == 0 for p in known)
+
+    def _cost_hint(route) -> float:
+        # Conservative cost hint for ordering only (unknown => +inf, never "free").
+        vals = [
+            v
+            for v in [
+                getattr(route, "input_cost_per_million_tokens", None),
+                getattr(route, "output_cost_per_million_tokens", None),
+                getattr(route, "image_cost_usd", None),
+                getattr(route, "video_cost_per_second_usd", None),
+                getattr(route, "audio_cost_per_second_usd", None),
+            ]
+            if v is not None
+        ]
+        if not vals:
+            # Local zero-cost handled above; unknown hosted cost sorts last for cost policies.
+            runtime = registry.provider(route.provider)
+            if runtime is not None and runtime.config.type in _LOCAL_PROVIDER_TYPES:
+                return 0.0
+            return float("inf")
+        return float(sum(vals))
+
     def score(item):
         route, local = item
         sample = stats.get(route.id, {})
-        locality = (
-            0
-            if (
-                (policy in {"prefer_local", "local_only"} and local)
-                or (policy in {"prefer_hosted", "hosted_only"} and not local)
-            )
-            else 1
-        )
         success = float(sample.get("success_rate") or 0) if sample.get("samples", 0) >= 3 else 0
         tps = float(sample.get("median_tokens_per_second") or 0)
         latency = float(sample.get("median_latency_ms") or 1e9)
-        return locality, -success, -tps, latency, route.id
+        cost = _cost_hint(route)
+        free = 0 if _known_zero_cost(route) else 1
+        locality = 0 if local else 1
+        # Policy-specific ordering; preserve local preference for existing/local-first defaults.
+        if policy in {"local_only", "local_first"}:
+            return (locality, -success, -tps, latency, route.id)
+        if policy == "hosted_only":
+            return (locality, -success, -tps, latency, route.id)  # hosted already filtered
+        if policy == "free_first":
+            return (free, locality, cost, -success, latency, route.id)
+        if policy == "lowest_cost":
+            return (cost, locality, -success, latency, route.id)
+        if policy == "quality_first":
+            return (-success, latency, locality, cost, route.id)
+        if policy == "premium_allowed":
+            return (-success, latency, cost, locality, route.id)
+        # automatic: respect local-first for safety, then success/latency/cost
+        return (locality, -success, latency, cost, -tps, route.id)
+
+    # Budget/premium safety: if policy disallows paid premium by name, keep as-is;
+    # hard spending limits are enforced by billing.reserve().
+    if policy == "free_first":
+        # Prefer known-zero/free routes; if none, fall back to local-only candidates
+        # rather than silently selecting paid hosted providers.
+        free_candidates = [(r, local) for (r, local) in candidates if _known_zero_cost(r)]
+        if free_candidates:
+            candidates = free_candidates
+        else:
+            local_candidates = [(r, local) for (r, local) in candidates if local]
+            if local_candidates:
+                candidates = local_candidates
+            else:
+                raise InferenceError(
+                    "ROUTE_UNAVAILABLE",
+                    "No free/local route available under free_first policy",
+                    False,
+                    400,
+                )
+
+    if policy == "lowest_cost":
+        # Never pick an unknown-cost hosted route when a known-cost route exists.
+        known = [(r, local) for (r, local) in candidates if _cost_hint(r) != float("inf")]
+        if known:
+            candidates = known
 
     return sorted(candidates, key=score)[0][0].id
 

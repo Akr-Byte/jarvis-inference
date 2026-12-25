@@ -28,13 +28,19 @@ PROVIDER_TYPES = {
     "openai": "openai_compatible",
     "openai_compatible": "openai_compatible",
     "openai-compatible": "openai_compatible",
+    "openrouter": "openai_compatible",
+    "groq": "openai_compatible",
+    "cerebras": "openai_compatible",
+    "cloudflare": "openai_compatible",
+    "cloudflare_workers_ai": "openai_compatible",
+    "workers_ai": "openai_compatible",
     "anthropic": "anthropic",
     "gemini": "gemini",
+    "google": "gemini",
     "kling": "kling",
     "runway": "runway",
     "local_video": "local_video",
     "local-video": "local_video",
-    "google": "gemini",
 }
 CAPABILITIES = frozenset(
     {
@@ -126,7 +132,9 @@ _MODEL_KEYS = frozenset(
         "audio_cost_per_second_usd",
     }
 )
-_TOP_LEVEL_KEYS = frozenset({"providers", "models", "embedding_model", "aliases"})
+_TOP_LEVEL_KEYS = frozenset(
+    {"providers", "models", "embedding_model", "aliases", "model_roles", "workloads"}
+)
 
 
 class ProviderConfigError(ValueError):
@@ -137,6 +145,7 @@ class ProviderConfigError(ValueError):
 class ProviderConfig:
     name: str
     type: str
+    kind: str = ""  # original declared type (e.g. groq/openrouter) for display
     base_url: str = ""
     model_path: str = ""
     api_key_env: str | None = None
@@ -184,6 +193,11 @@ class ProviderDocument:
     # Consumers reference roles; the gateway owns which engine/model serves
     # each role, so model swaps never require consumer changes.
     aliases: Mapping[str, str] = field(default_factory=dict)
+    # Three-category role bindings (smaller/coding/remote). Values are model ids
+    # or aliases. Missing roles fall back to legacy defaults for compat.
+    model_roles: Mapping[str, str] = field(default_factory=dict)
+    # Workload -> routing defaults (role/policy/constraints). Optional.
+    workloads: Mapping[str, dict[str, Any]] = field(default_factory=dict)
 
     @property
     def chat_models(self) -> tuple[str, ...]:
@@ -329,6 +343,7 @@ def _parse_provider(name: str, raw: Any, source: str | None) -> ProviderConfig:
     return ProviderConfig(
         name=name,
         type=provider_type,
+        kind=raw_type,
         base_url=base_url,
         model_path=model_path,
         api_key_env=api_key_env,
@@ -587,6 +602,27 @@ def parse_provider_document(raw: Any, *, source: str | None = None) -> ProviderD
     }
     _validate_aliases(models, aliases, source)
 
+    model_roles_raw = _mapping(data.get("model_roles"), "model_roles", source)
+    allowed_roles = {"smaller", "coding", "remote"}
+    unknown_roles = sorted(set(model_roles_raw) - allowed_roles)
+    if unknown_roles:
+        raise _error(source, f"model_roles has unsupported key(s): {', '.join(unknown_roles)}")
+    model_roles: dict[str, str] = {}
+    for role, target in model_roles_raw.items():
+        if target is None or (isinstance(target, str) and not target.strip()):
+            continue
+        target = _string(target, f"model_roles.{role}", source)
+        if target not in models and target not in aliases:
+            raise _error(source, f"model_roles.{role} references unknown model/alias '{target}'")
+        model_roles[role] = target
+
+    workloads_raw = _mapping(data.get("workloads"), "workloads", source)
+    workloads: dict[str, dict[str, Any]] = {}
+    for name, value in workloads_raw.items():
+        if not _SAFE_NAME.fullmatch(name):
+            raise _error(source, f"workload '{name}' is not a safe identifier")
+        workloads[name] = _mapping(value, f"workloads.{name}", source)
+
     embedding_model = data.get("embedding_model")
     if embedding_model is not None:
         embedding_model = _string(embedding_model, "embedding_model", source)
@@ -606,6 +642,8 @@ def parse_provider_document(raw: Any, *, source: str | None = None) -> ProviderD
         models=models,
         aliases=aliases,
         embedding_model=embedding_model,
+        model_roles=model_roles,
+        workloads=workloads,
         source=source,
     )
 

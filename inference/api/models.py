@@ -230,6 +230,18 @@ async def capabilities(
         ],
         "models": models,
         "providers": sorted(scheduler.providers_status()),
+        "model_roles": settings.model_roles,
+        "workloads": settings.workload_defaults,
+        "routing_policies": [
+            "local_only",
+            "local_first",
+            "free_first",
+            "lowest_cost",
+            "quality_first",
+            "hosted_only",
+            "premium_allowed",
+            "automatic",
+        ],
         "limits": {
             "max_concurrent_requests": settings.max_concurrent_requests,
             "max_queue_size": settings.max_queue_size,
@@ -253,8 +265,26 @@ async def providers(
 ) -> dict[str, object]:
     """Authenticated provider health, circuit and routing status."""
     await _auth(_bearer(authorization), request)
+    reg = scheduler.registry
+    provider_rows = scheduler.providers_status()
+    # Enrich with local/hosted classification and non-secret config metadata.
+    for name, row in provider_rows.items():
+        runtime = reg.provider(name) if reg is not None else None
+        ptype = runtime.config.type if runtime is not None else row.get("type")
+        row["local"] = ptype in {
+            "llamacpp",
+            "ollama",
+            "local",
+            "sd",
+            "tts",
+            "whisper",
+            "local_video",
+        }
+        row["kind"] = (
+            getattr(runtime.config, "kind", ptype) if runtime is not None else row.get("type")
+        )
     return {
-        "providers": scheduler.providers_status(),
+        "providers": provider_rows,
         "models": {
             model_id: {
                 "provider": route.provider,
@@ -262,9 +292,103 @@ async def providers(
                 "capabilities": list(route.capabilities),
                 "sampling": dict(route.sampling),
                 "fallback": list(route.fallback),
+                "context_length": route.context_length,
+                "pricing": {
+                    "input_cost_per_million_tokens": route.input_cost_per_million_tokens,
+                    "output_cost_per_million_tokens": route.output_cost_per_million_tokens,
+                    "image_cost_usd": route.image_cost_usd,
+                    "video_cost_per_second_usd": route.video_cost_per_second_usd,
+                    "audio_cost_per_second_usd": route.audio_cost_per_second_usd,
+                },
             }
             for model_id, route in settings.model_routes.items()
         },
+    }
+
+
+@router.get("/v1/model-roles")
+async def model_roles(
+    request: Request,
+    authorization: str | None = Header(default=None),
+) -> dict[str, object]:
+    """Three-category model roles and workload defaults (no credentials)."""
+    await _auth(_bearer(authorization), request)
+    return {
+        "roles": settings.model_roles,
+        "workloads": settings.workload_defaults,
+        "policies": [
+            "local_only",
+            "local_first",
+            "free_first",
+            "lowest_cost",
+            "quality_first",
+            "hosted_only",
+            "premium_allowed",
+            "automatic",
+        ],
+    }
+
+
+@router.post("/v1/routing/resolve")
+async def routing_resolve(
+    request: Request,
+    authorization: str | None = Header(default=None),
+) -> dict[str, object]:
+    """Resolve role/workload/policy to a model selection (no execution)."""
+    await _auth(_bearer(authorization), request)
+    body = (
+        await request.json()
+        if request.headers.get("content-type", "").startswith("application/json")
+        else {}
+    )
+    if not isinstance(body, dict):
+        body = {}
+    from inference.routing import resolve_model_for_request
+
+    model, policy, role, workload = resolve_model_for_request(
+        model=body.get("model"),
+        role=body.get("model_role") or body.get("role"),
+        workload=body.get("workload"),
+        policy=body.get("routing_policy") or body.get("policy"),
+    )
+    selected = model or settings.default_model
+    provider = None
+    local = None
+    reg = scheduler.registry
+    if reg is not None:
+        route = reg.route(selected)
+        if route is not None:
+            provider = route.provider
+            runtime = reg.provider(route.provider)
+            if runtime is not None:
+                local = runtime.config.type in {
+                    "llamacpp",
+                    "ollama",
+                    "local",
+                    "sd",
+                    "tts",
+                    "whisper",
+                    "local_video",
+                }
+    else:
+        local = True
+    return {
+        "decision": {
+            "requested_model": body.get("model"),
+            "requested_role": body.get("model_role") or body.get("role"),
+            "workload": body.get("workload"),
+            "policy": policy,
+            "selected_model": selected,
+            "selected_provider": provider,
+            "local": local,
+            "reason": "explicit_model"
+            if body.get("model")
+            else (
+                "role_or_workload"
+                if (body.get("model_role") or body.get("role") or body.get("workload"))
+                else "legacy_default"
+            ),
+        }
     }
 
 
