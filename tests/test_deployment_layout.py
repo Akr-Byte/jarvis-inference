@@ -315,3 +315,12 @@ def test_nomic_overlay_uses_same_model_directory_and_waits_for_embeddings() -> N
 
     assert "${MODEL_DIRECTORY:-~/models}:/models:ro" in embed["volumes"]
     assert gateway["depends_on"]["llama-embed-server"]["condition"] == "service_healthy"
+
+
+def test_docker_build_context_excludes_model_weights_and_unused_compose_volume() -> None:
+    dockerignore = (ROOT / ".dockerignore").read_text()
+    compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text())
+
+    assert "models/" in dockerignore
+    assert "**/*.gguf" in dockerignore
+    assert "wan-hf" not in compose.get("volumes", {})

@@ -3,7 +3,7 @@ services:
   # Always-on small-model engine for automation workloads (Newsroom
   # rewrites, image-prompt planning, bulk generation). Gemma-3-4B Q4_K_M
   # (~2.7GB weights): roughly 2x the dense 9B's per-token speed on this CPU
-  # host, and queue-isolated from the 9B engine. Reasoning OFF (entrypoint
+  # host, and queue-isolated from the optional MoE coding engine. Reasoning OFF (entrypoint
   # default, stated explicitly): thinking tokens must not consume the
   # caller's max_tokens budget and return empty final content.
   llama-small-server:
@@ -321,5 +321,3 @@ services:
       retries: 3
       start_period: 60s
 
-volumes:
-  wan-hf:
