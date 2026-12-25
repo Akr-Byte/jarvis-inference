@@ -41,7 +41,5 @@ jobs:
         run: docker pull "$LLAMA_CPP_IMAGE"
       - name: Verify upstream server binary
         run: docker run --rm --entrypoint /app/llama-server "$LLAMA_CPP_IMAGE" --version
-      - name: Verify upstream server health endpoint
-        run: |
-          docker run -d --name llama-upstream-smoke -p 127.0.0.1:18080:8080 "$LLAMA_CPP_IMAGE" --version
-          docker rm -f llama-upstream-smoke
+      - name: Verify upstream server executable path
+        run: docker run --rm --entrypoint /bin/sh "$LLAMA_CPP_IMAGE" -ec "test -x /app/llama-server"
