@@ -5,9 +5,9 @@
 #   chmod 644 config/providers.yaml
 #   # set NOMIC_EMBEDDING_GGUF in .env, for example:
 #   #   NOMIC_EMBEDDING_GGUF=/models/nomic-embed-text-v1.5-Q8_0.gguf
-#   docker compose -f docker-compose.yml -f docker-compose.nomic-embeddings.yml pull llama-small-server llama-embed-server
-  docker compose -f docker-compose.yml -f docker-compose.nomic-embeddings.yml build jarvis-inference
-  docker compose -f docker-compose.yml -f docker-compose.nomic-embeddings.yml up -d
+# #   docker compose -f docker-compose.yml -f docker-compose.nomic-embeddings.yml pull llama-small-server llama-embed-server
+# docker compose -f docker-compose.yml -f docker-compose.nomic-embeddings.yml build jarvis-inference
+# docker compose -f docker-compose.yml -f docker-compose.nomic-embeddings.yml up -d
 #
 # The file is mounted read-only; the gateway never writes provider config.
 
