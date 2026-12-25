@@ -55,6 +55,7 @@ for _ in {1..90}; do
   if curl -fsS "http://127.0.0.1:$port/ready" >/dev/null 2>&1; then
     "${COMPOSE[@]}" "${PROFILES[@]}" ps
     echo "Full Jarvis inference is ready at http://127.0.0.1:$port"
+    echo "OCR sidecar: http://127.0.0.1:${OCR_SERVER_PORT:-8096}/ocr"
     exit 0
   fi
   sleep 2

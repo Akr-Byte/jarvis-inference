@@ -42,7 +42,8 @@ serialize image jobs and defer them while the service is busy.
 |---|---:|---:|---|
 | Small chat model | 1.25 CPU | 5.5 GiB | One active generation; 8K context |
 | Nomic embeddings | 0.25 CPU | 768 MiB | Modest batches |
-| Jarvis gateway | 0.5 CPU | 512 MiB | Bounded queue and admission control |
+| Jarvis gateway | 0.4 CPU | 512 MiB | Bounded queue and admission control |
+| Tesseract OCR | 0.1 CPU | 384 MiB | Always-on sidecar; single worker |
 | SDXL Turbo | 2 CPU | 6 GiB | Separate on-demand mode; stop text services first |
 
 The normal text/embedding CPU quotas total 2 vCPU. Container memory limits are
