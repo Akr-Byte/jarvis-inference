@@ -315,9 +315,14 @@ def test_both_deployments_include_dedicated_embeddings_and_optional_sd() -> None
         compose = yaml.safe_load((ROOT / filename).read_text())
         services = compose["services"]
         assert "llama-embed-server" in services
-        assert services["jarvis-inference"]["depends_on"]["llama-embed-server"]["condition"] == "service_healthy"
+        assert (
+            services["jarvis-inference"]["depends_on"]["llama-embed-server"]["condition"]
+            == "service_healthy"
+        )
         assert services["sd-server"]["profiles"] == ["image-generation"]
-        assert any("MODEL_DIRECTORY" in mount for mount in services["llama-embed-server"]["volumes"])
+        assert any(
+            "MODEL_DIRECTORY" in mount for mount in services["llama-embed-server"]["volumes"]
+        )
 
 
 def test_docker_build_context_excludes_model_weights_and_unused_compose_volume() -> None:
