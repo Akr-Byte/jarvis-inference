@@ -30,7 +30,7 @@ Pull upstream engine images and build only the Akr-Byte gateway when its source
 or dependencies change:
 
 ```bash
-docker compose pull llama-small-server
+docker compose pull llama-small-server llama-embed-server
 # Optional engines are pulled only when their profiles are enabled.
 docker compose --profile moe pull llama-moe-server
 docker compose --profile image-generation pull sd-server
