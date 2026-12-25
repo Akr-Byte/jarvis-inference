@@ -90,6 +90,8 @@ services:
       start_period: 120s
 
   sd-server:
+    # Expensive C++ engine; opt in so normal text/embedding deployment skips it.
+    profiles: ["image-generation"]
     build:
       context: ./modules/stable-diffusion
       dockerfile: Dockerfile
