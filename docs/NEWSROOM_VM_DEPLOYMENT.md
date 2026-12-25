@@ -81,7 +81,9 @@ cp config/providers.nomic-embeddings.example.yaml config/providers.yaml
 chmod 644 config/providers.yaml
 
 # start
-docker compose -f docker-compose.newsroom-vm.yml up -d --build
+docker compose -f docker-compose.newsroom-vm.yml pull llama-small-server llama-embed-server
+docker compose -f docker-compose.newsroom-vm.yml build jarvis-inference
+docker compose -f docker-compose.newsroom-vm.yml up -d
 
 # verify
 docker compose -f docker-compose.newsroom-vm.yml ps
