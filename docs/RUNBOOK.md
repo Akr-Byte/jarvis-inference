@@ -5,7 +5,7 @@
 From the inference VM:
 
 ```bash
-docker compose ps
+docker compose -f docker-compose.yml ps
 curl http://127.0.0.1:8080/health
 curl http://127.0.0.1:8080/ready
 ```
@@ -21,35 +21,35 @@ curl http://<INFERENCE_IP>:8080/ready
 Restart only the gateway when the application is unhealthy:
 
 ```bash
-docker compose restart jarvis-inference
+docker compose -f docker-compose.yml restart jarvis-inference
 ```
 
-Restart the engine when llama-server is unhealthy:
+Restart the engine when llama-small-server is unhealthy:
 
 ```bash
-docker compose restart llama-server
+docker compose -f docker-compose.yml restart llama-small-server
 ```
 
 Restart both services:
 
 ```bash
-docker compose restart llama-server jarvis-inference
+docker compose -f docker-compose.yml restart llama-small-server jarvis-inference
 ```
 
 ## llama.cpp engine and model switching
 
-The default Compose profile runs llama-server in its own container. The binary is installed in the
+The default Compose profile runs llama-small-server in its own container. The binary is installed in the
 image; only the host `MODEL_DIRECTORY` (default `./models`, `~/models` in the shipped `.env`) is
 mounted into the container as `/models:ro`. Check the engine and gateway:
 
 ```bash
-docker compose ps
+docker compose -f docker-compose.yml ps
 curl -sS http://127.0.0.1:8081/health
 curl -sS http://127.0.0.1:8080/ready
-docker compose logs --tail=100 llama-server
+docker compose -f docker-compose.yml logs --tail=100 llama-small-server
 ```
 
-`llama-server` loads exactly one GGUF when its process starts. The gateway lifecycle endpoints
+`llama-small-server` loads exactly one GGUF when its process starts. The gateway lifecycle endpoints
 (`/v1/models/{id}/load` and `/unload`) are disabled in this profile because `LLAMACPP_MANAGED=false`
 is set for the gateway, so **changing models requires restarting the engine container**. The
 gateway normally does not need a restart as long as the public alias stays the same.
@@ -70,7 +70,7 @@ gateway normally does not need a restart as long as the public alias stays the s
 3. Recreate the engine, then verify:
 
    ```bash
-   docker compose up -d --force-recreate llama-server
+   docker compose -f docker-compose.yml up -d --force-recreate llama-small-server
    curl -sS http://127.0.0.1:8081/health
    curl -sS http://127.0.0.1:8080/ready
    ```
@@ -79,12 +79,12 @@ If the alias also changes, update `LLAMACPP_ALIAS` in `.env`
 and recreate both services. The shipped default is `qwen3.5-9b`.
 
 ```bash
-docker compose up -d --force-recreate llama-server jarvis-inference
+docker compose -f docker-compose.yml up -d --force-recreate llama-small-server jarvis-inference
 ```
 
 Native managed mode is still available for workstation deployments that enable
 `LLAMACPP_MANAGED` in `inference/config.py` (it is not read from the environment) and let the
-gateway supervise its own llama-server child. In that mode the
+gateway supervise its own llama-small-server child. In that mode the
 authenticated `/v1/runtime/status`, `/v1/runtime/capabilities` and model load/unload endpoints can
 switch among configured `LLAMACPP_MODEL_MAP` profiles without restarting the gateway.
 
@@ -103,26 +103,26 @@ The measured baseline is 8 threads / 1 slot / gateway concurrency 4; 12-thread a
 regressed both p95 TTFT and aggregate throughput. Useful engine-side checks:
 
 ```bash
-# llama-server Prometheus metrics are enabled by LLAMACPP_METRICS=true.
+# llama-small-server Prometheus metrics are enabled by LLAMACPP_METRICS=true.
 curl -sS http://127.0.0.1:8081/metrics | grep -E 'llama:|cache|prompt|tokens' | head -50
 
 # Effective runtime flags in the container process list.
-docker compose exec llama-server ps -o args= -p 1
+docker compose -f docker-compose.yml exec llama-small-server ps -o args= -p 1
 ```
 
 Compare `decode_tokens_per_s` after changing threads, draft models, KV quantization or cache reuse.
 Keep `MAX_CONCURRENT_REQUESTS <= LLAMACPP_PARALLEL`; extra gateway concurrency only queues inside
-llama-server. Quantized KV types (`q8_0`, `q4_0`, ...) require flash attention; the container
+llama-small-server. Quantized KV types (`q8_0`, `q4_0`, ...) require flash attention; the container
 entrypoint enables it automatically and skips unsupported flags with a warning.
 
 ## Update
 
 ```bash
 git pull --ff-only
-bash scripts/install.sh
+./deploy-full.sh
 ```
 
-The installer rebuilds the gateway and llama-server image. GGUF files in the host `MODEL_DIRECTORY`
+The installer rebuilds the gateway and llama-small-server image. GGUF files in the host `MODEL_DIRECTORY`
 are preserved.
 
 ## Networking
@@ -150,7 +150,7 @@ chmod 600 .env
 # copy at least one GGUF into ./models
 cp /path/to/model.gguf models/
 # edit .env; for cross-VM access set INFERENCE_BIND_ADDRESS=0.0.0.0 and a real INFERENCE_API_KEY
-bash scripts/install.sh
+./deploy-full.sh
 ```
 
 ### Update and redeploy
@@ -159,7 +159,7 @@ bash scripts/install.sh
 cd ~/docker/jarvis-inference
 git status
 git pull --ff-only
-bash scripts/install.sh
+./deploy-full.sh
 ```
 
 The installer is the canonical redeployment path. It preserves GGUF files in the host
@@ -202,7 +202,7 @@ Only do this when retiring the VM/application. Preserve the production `.env` se
 ### Verify after reboot
 
 ```bash
-docker compose ps
+docker compose -f docker-compose.yml ps
 curl -sS http://127.0.0.1:8080/health
 curl -sS http://127.0.0.1:8080/ready
 ```
@@ -210,7 +210,7 @@ curl -sS http://127.0.0.1:8080/ready
 If services did not start automatically:
 
 ```bash
-docker compose up -d
+docker compose -f docker-compose.yml up -d
 ```
 
 ## Audio engines (optional)

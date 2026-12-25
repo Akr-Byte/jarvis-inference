@@ -11,7 +11,10 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def test_production_deployment_layout_is_minimal() -> None:
     assert (ROOT / "docker-compose.yml").is_file()
-    assert (ROOT / "scripts" / "install.sh").is_file()
+    assert (ROOT / "deploy-lightweight.sh").is_file()
+    assert (ROOT / "deploy-full.sh").is_file()
+    assert not (ROOT / "scripts" / "install.sh").exists()
+    assert not (ROOT / "deploy.sh").exists()
     assert not (ROOT / "docker" / "docker-compose.yml").exists()
     assert not (ROOT / "scripts" / "install-optiplex.sh").exists()
     assert not (ROOT / "scripts" / "watchdog.sh").exists()
@@ -19,14 +22,15 @@ def test_production_deployment_layout_is_minimal() -> None:
     assert not (ROOT / "deploy").exists()
 
 
-def test_install_script_has_valid_shell_syntax() -> None:
-    result = subprocess.run(
-        ["bash", "-n", str(ROOT / "scripts" / "install.sh")],
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    assert result.returncode == 0, result.stderr
+def test_deployment_scripts_have_valid_shell_syntax() -> None:
+    for script in ("deploy-lightweight.sh", "deploy-full.sh"):
+        result = subprocess.run(
+            ["bash", "-n", str(ROOT / script)],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        assert result.returncode == 0, f"{script}: {result.stderr}"
 
 
 def test_release_workflow_builds_an_existing_dockerfile() -> None:
@@ -65,11 +69,10 @@ def test_model_directory_can_point_at_host_home() -> None:
     assert "MODEL_DIRECTORY=" not in env_example
     compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf-8"))
     volumes = compose["services"]["llama-small-server"]["volumes"]
-    assert "~/models:/models:ro" in volumes
-    installer = (ROOT / "scripts" / "install.sh").read_text(encoding="utf-8")
-    assert 'model_dir="$HOME/models"' in installer
-    assert 'model_dir="${MODEL_DIRECTORY' not in installer
-    assert "$HOME" in installer, "installer must expand ~ to the host home directory"
+    assert any("MODEL_DIRECTORY" in mount and mount.endswith(":/models:ro") for mount in volumes)
+    installer = (ROOT / "deploy-full.sh").read_text(encoding="utf-8")
+    assert 'MODEL_DIRECTORY="${MODEL_DIRECTORY:-$HOME/models}"' in installer
+    assert "must be an absolute path" in installer
 
 
 def test_example_provider_document_is_valid_and_opt_in() -> None:
@@ -80,7 +83,8 @@ def test_example_provider_document_is_valid_and_opt_in() -> None:
     assert document.providers["remote"].required is False
     assert document.providers["remote"].connect_timeout_seconds == 30
     assert document.models["remote-chat"].fallback == ("local-chat",)
-    assert document.default_embedding_model == "text-embedding-3-small"
+    assert document.default_embedding_model == "nomic-embed-text"
+    assert "embed" in document.providers
 
     env_example = (ROOT / ".env.example").read_text(encoding="utf-8")
     assert "INFERENCE_PROVIDERS_CONFIG=" not in env_example
@@ -89,7 +93,7 @@ def test_example_provider_document_is_valid_and_opt_in() -> None:
 
 
 def test_provider_compose_override_mounts_read_only_config() -> None:
-    compose = yaml.safe_load((ROOT / "docker-compose.providers.yml").read_text())
+    compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text())
     gateway = compose["services"]["jarvis-inference"]
 
     assert gateway["environment"]["INFERENCE_PROVIDERS_CONFIG"] == ("/etc/jarvis/providers.yaml")
@@ -277,7 +281,7 @@ def test_gateway_compose_env_vars_are_actually_read_by_code() -> None:
     assert ignored == [], f"compose sets env vars the gateway ignores: {ignored}"
 
 
-def test_newsroom_compose_is_sized_for_two_vcpu_eight_gib() -> None:
+def test_lightweight_compose_is_sized_for_two_vcpu_eight_gib() -> None:
     compose = yaml.safe_load((ROOT / "docker-compose.lightweight.yml").read_text())
     services = compose["services"]
     chat = services["llama-small-server"]
@@ -308,13 +312,14 @@ def test_engine_services_use_akrbyte_published_images_without_source_mounts() ->
     assert "build" not in sd
 
 
-def test_nomic_overlay_uses_same_model_directory_and_waits_for_embeddings() -> None:
-    overlay = yaml.safe_load((ROOT / "docker-compose.nomic-embeddings.yml").read_text())
-    embed = overlay["services"]["llama-embed-server"]
-    gateway = overlay["services"]["jarvis-inference"]
-
-    assert "${MODEL_DIRECTORY:-~/models}:/models:ro" in embed["volumes"]
-    assert gateway["depends_on"]["llama-embed-server"]["condition"] == "service_healthy"
+def test_both_deployments_include_dedicated_embeddings_and_optional_sd() -> None:
+    for filename in ("docker-compose.yml", "docker-compose.lightweight.yml"):
+        compose = yaml.safe_load((ROOT / filename).read_text())
+        services = compose["services"]
+        assert "llama-embed-server" in services
+        assert services["jarvis-inference"]["depends_on"]["llama-embed-server"]["condition"] == "service_healthy"
+        assert services["sd-server"]["profiles"] == ["image-generation"]
+        assert any("MODEL_DIRECTORY" in mount for mount in services["llama-embed-server"]["volumes"])
 
 
 def test_docker_build_context_excludes_model_weights_and_unused_compose_volume() -> None:

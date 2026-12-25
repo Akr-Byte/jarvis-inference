@@ -107,6 +107,15 @@ GGUF runtime and optimized kernels; in native managed mode Jarvis starts and sup
 `llama-server` process while leaving tensor execution and KV/prompt caching inside llama.cpp.
 External llama-server and Ollama workflows remain supported through independent HTTP adapters.
 
+## Deployment profiles
+
+There are two canonical deployment paths, each with one Compose file and one script:
+
+- **Lightweight:** `docker-compose.lightweight.yml` + `./deploy-lightweight.sh`. Small local chat model, dedicated Nomic embeddings and optional exclusive SDXL Turbo image generation for a 2-vCPU / 8-GiB host. Run `./deploy-lightweight.sh --image-generation` to switch from text/embeddings to image generation; run `./deploy-lightweight.sh --text` to switch back.
+- **Full:** `docker-compose.yml` + `./deploy-full.sh`. Includes small chat, dedicated embeddings, optional MoE, SDXL Turbo, audio and video profiles. Enable optional capabilities with `--with-moe`, `--with-image-generation`, `--with-audio` and `--with-video`.
+
+Both scripts create `.env` and `config/providers.yaml` from tracked examples when missing, require a real API key, and default `MODEL_DIRECTORY` to `$HOME/models`. The full profile is intended for a larger host; do not assume all optional models can run concurrently.
+
 ## Quick start
 
 Requirements: Docker Engine, Docker Compose v2 and `curl`.
@@ -121,7 +130,7 @@ chmod 600 .env
 mkdir -p ~/models/gemma3-4b
 cp /path/to/Gemma-3-4B-Q4_K_M.gguf ~/models/gemma3-4b/
 # Set INFERENCE_BIND_ADDRESS=0.0.0.0 and a long INFERENCE_API_KEY for remote access.
-bash scripts/install.sh
+./deploy-full.sh
 ```
 
 The installer validates Docker/Compose, checks that a GGUF model is mounted, builds the bundled
@@ -164,7 +173,7 @@ published.
 Install:
 
 ```bash
-bash scripts/install.sh
+./deploy-full.sh
 ```
 
 ## Configuration
@@ -450,7 +459,7 @@ The constrained Ollama example is [.env.constrained-homelab.example](.env.constr
 It keeps 8K context, one active generation and the standalone Ollama backend. The installer creates
 `.env` only when absent, so upgrades do not overwrite user configuration; keep a backup of `.env`
 before editing it. For rollback, restore the previous revision and `.env`, then run
-`bash scripts/install.sh`; mounted GGUF files are preserved.
+`./deploy-full.sh`; mounted GGUF files are preserved.
 
 ## Production and constrained-host profiles
 
@@ -521,10 +530,10 @@ The shared GGUF is intentionally kept for low-volume embeddings. If retrieval vo
 small dedicated engine without changing the chat default:
 
 ```bash
-cp config/providers.nomic-embeddings.example.yaml config/providers.yaml
+cp config/providers.example.yaml config/providers.yaml
 chmod 644 config/providers.yaml
 # In .env: NOMIC_EMBEDDING_GGUF=/models/<nomic-embed-text-GGUF-filename>
-docker compose -f docker-compose.yml -f docker-compose.nomic-embeddings.yml up -d --build
+docker compose -f docker-compose.yml up -d --build
 ```
 
 This starts `jarvis-embed-server` on loopback port 8082 (2K context, `mean` pooling) and switches
@@ -636,7 +645,7 @@ Keep TCP 8080 restricted to trusted private-network clients. Ollama port 11434 m
 Run the idempotent installer:
 
 ```bash
-bash scripts/install.sh
+./deploy-full.sh
 ```
 
 Verify:
@@ -672,7 +681,7 @@ If `git status` shows local source changes, stop and review them before pulling.
 Use the same installer:
 
 ```bash
-bash scripts/install.sh
+./deploy-full.sh
 ```
 
 It validates Compose, rebuilds the gateway, starts the services, ensures configured Ollama models
@@ -863,7 +872,7 @@ docker compose up -d
 If the gateway image or source needs rebuilding:
 
 ```bash
-bash scripts/install.sh
+./deploy-full.sh
 ```
 
 ### 9. Troubleshooting remote connection refused
@@ -928,7 +937,7 @@ Upgrade the application:
 
 ```bash
 git pull --ff-only
-bash scripts/install.sh
+./deploy-full.sh
 ```
 
 This rebuilds the gateway while preserving the Ollama model volume.

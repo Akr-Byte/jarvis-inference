@@ -15,7 +15,7 @@ services:
     ports:
       - "127.0.0.1:8085:8080"
     volumes:
-      - ~/models:/models:ro
+      - ${MODEL_DIRECTORY:?Set MODEL_DIRECTORY to an absolute host path}:/models:ro
     cpus: 8
     mem_limit: 16g
     pids_limit: 256
@@ -50,6 +50,34 @@ services:
       retries: 30
       start_period: 120s
 
+  # Dedicated local embedding engine. Model weights stay on MODEL_DIRECTORY.
+  llama-embed-server:
+    image: ${JARVIS_LLAMA_IMAGE:-ghcr.io/akr-byte/jarvis-llama:main}
+    container_name: jarvis-embed-server
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 30s
+    ports:
+      - "127.0.0.1:8082:8080"
+    volumes:
+      - ${MODEL_DIRECTORY:?Set MODEL_DIRECTORY to an absolute host path}:/models:ro
+    cpus: 2
+    mem_limit: 4g
+    pids_limit: 128
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      LLAMA_MODEL: ${NOMIC_EMBEDDING_GGUF:-/models/nomic-embed-text/nomic-embed-text-v1.5.Q8_0.gguf}
+      LLAMA_ALIAS: nomic-embed-text
+      LLAMA_CTX_SIZE: "8192"
+      LLAMA_EXTRA_ARGS: --embedding --pooling mean --batch-size 2048 --ubatch-size 512
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://127.0.0.1:8080/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+      start_period: 120s
+
   # Optional MoE quality route (profile-gated, OFF by default on personal
   # hosts): start with `docker compose --profile moe up -d llama-moe-server`.
   # 18.9GB Q4_0 weights + KV; cpus/threads deliberately capped at 12.
@@ -63,7 +91,7 @@ services:
     ports:
       - "127.0.0.1:8083:8080"
     volumes:
-      - ~/models:/models:ro
+      - ${MODEL_DIRECTORY:?Set MODEL_DIRECTORY to an absolute host path}:/models:ro
     cpus: 12
     mem_limit: 48g
     pids_limit: 256
@@ -107,7 +135,7 @@ services:
       retries: 30
       start_period: 300s
 
-  # On-demand newsroom illustration engine (SDXL-Turbo Q4, CPU). Idle cost is
+  # On-demand image-generation engine (SDXL-Turbo Q4, CPU). Idle cost is
   # RAM only (~3GB weights); generations are editor-triggered and serialized
   # by the newsroom image worker. Hard-capped at 6 CPUs so the LLM gateway
   # always wins contention on this shared personal host.
@@ -127,7 +155,7 @@ services:
       # SD_ALLOW_NO_AUTH=1) and every call must present the Bearer key.
       - "${SD_BIND_HOST:-0.0.0.0}:${SD_SERVER_PORT:-8095}:8080"
     volumes:
-      - ~/models:/models:ro
+      - ${MODEL_DIRECTORY:?Set MODEL_DIRECTORY to an absolute host path}:/models:ro
     cpus: 6
     mem_limit: 10g
     pids_limit: 256
@@ -163,7 +191,7 @@ services:
     security_opt:
       - no-new-privileges:true
     volumes:
-      - ~/models:/models:ro
+      - ${MODEL_DIRECTORY:?Set MODEL_DIRECTORY to an absolute host path}:/models:ro
     environment:
       TTS_SERVER_API_KEY: ${TTS_SERVER_API_KEY:-}
       TTS_VOICE: ${TTS_VOICE:-en}
@@ -193,7 +221,7 @@ services:
     security_opt:
       - no-new-privileges:true
     volumes:
-      - ~/models:/models:ro
+      - ${MODEL_DIRECTORY:?Set MODEL_DIRECTORY to an absolute host path}:/models:ro
     environment:
       WHISPER_MODEL_PATH: ${WHISPER_MODEL_PATH:-}
       WHISPER_SERVER_API_KEY: ${WHISPER_SERVER_API_KEY:-}
@@ -218,6 +246,8 @@ services:
       - .env
     depends_on:
       llama-small-server:
+        condition: service_healthy
+      llama-embed-server:
         condition: service_healthy
     ports:
       # Host publish address is env-driven (`INFERENCE_BIND_HOST`) so a LAN
@@ -252,7 +282,6 @@ services:
       RATE_LIMIT_WINDOW_SECONDS: "${RATE_LIMIT_WINDOW_SECONDS:-60}"
       EMBEDDING_TIMEOUT_SECONDS: "30"
       INFERENCE_ALLOW_INSECURE_NO_AUTH: "false"
-      LLAMA_EXTRA_ARGS: "--embedding --pooling mean"
       MAX_CONCURRENT_REQUESTS: "4"
       MAX_CONTEXT_LENGTH: "262144"
       MAX_EMBEDDING_BATCH_SIZE: "64"

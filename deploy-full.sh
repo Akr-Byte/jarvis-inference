@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# Deploy the full Jarvis inference stack. Optional engines are explicitly enabled.
+set -Eeuo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$ROOT"
+COMPOSE=(docker compose -f docker-compose.yml)
+PROFILES=()
+usage() { echo "Usage: $0 [--with-image-generation] [--with-moe] [--with-audio] [--with-video]"; }
+for arg in "$@"; do
+  case "$arg" in
+    --with-image-generation) PROFILES+=(--profile image-generation) ;;
+    --with-moe) PROFILES+=(--profile moe) ;;
+    --with-audio) PROFILES+=(--profile audio) ;;
+    --with-video) PROFILES+=(--profile video) ;;
+    -h|--help) usage; exit 0 ;;
+    *) usage >&2; exit 2 ;;
+  esac
+done
+fail() { echo "ERROR: $*" >&2; exit 1; }
+command -v docker >/dev/null || fail "Docker is required."
+docker compose version >/dev/null 2>&1 || fail "Docker Compose v2 is required."
+command -v curl >/dev/null || fail "curl is required."
+if [[ ! -f .env ]]; then
+  cp .env.example .env
+  chmod 600 .env
+  echo "Created .env. Set INFERENCE_API_KEY, then rerun."
+  exit 1
+fi
+api_key="$(sed -n 's/^INFERENCE_API_KEY=//p' .env | tail -n1 | tr -d '\r')"
+[[ -n "$api_key" && "$api_key" != *'<'* ]] || fail "Set a real INFERENCE_API_KEY in .env."
+MODEL_DIRECTORY="${MODEL_DIRECTORY:-$HOME/models}"
+[[ "$MODEL_DIRECTORY" = /* ]] || fail "MODEL_DIRECTORY must be an absolute path."
+export MODEL_DIRECTORY
+export WAN_HF_CACHE="${WAN_HF_CACHE:-$HOME/.cache/huggingface}"
+mkdir -p "$MODEL_DIRECTORY" "$WAN_HF_CACHE"
+if [[ ! -f config/providers.yaml ]]; then
+  cp config/providers.example.yaml config/providers.yaml
+  chmod 644 config/providers.yaml
+fi
+"${COMPOSE[@]}" "${PROFILES[@]}" config --quiet
+"${COMPOSE[@]}" "${PROFILES[@]}" pull llama-small-server llama-embed-server
+if [[ " ${PROFILES[*]} " == *"image-generation"* ]]; then
+  sd_key="$(sed -n 's/^SD_SERVER_API_KEY=//p' .env | tail -n1 | tr -d '\r')"
+  [[ -n "$sd_key" && "$sd_key" != *'<'* ]] || fail "Set a real SD_SERVER_API_KEY in .env."
+  "${COMPOSE[@]}" --profile image-generation pull sd-server
+fi
+"${COMPOSE[@]}" "${PROFILES[@]}" build jarvis-inference
+if [[ " ${PROFILES[*]} " == *"video"* ]]; then "${COMPOSE[@]}" --profile video build wan-server; fi
+"${COMPOSE[@]}" "${PROFILES[@]}" up -d
+port="${INFERENCE_PORT:-8080}"
+for _ in {1..90}; do
+  if curl -fsS "http://127.0.0.1:$port/ready" >/dev/null 2>&1; then
+    "${COMPOSE[@]}" "${PROFILES[@]}" ps
+    echo "Full Jarvis inference is ready at http://127.0.0.1:$port"
+    exit 0
+  fi
+  sleep 2
+done
+"${COMPOSE[@]}" "${PROFILES[@]}" ps
+"${COMPOSE[@]}" logs --tail=100 jarvis-inference llama-small-server llama-embed-server
+fail "Gateway did not become ready within 180 seconds."

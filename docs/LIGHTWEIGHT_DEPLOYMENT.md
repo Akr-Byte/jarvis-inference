@@ -81,7 +81,7 @@ cd jarvis-inference
 cp .env.lightweight.example .env
 chmod 600 .env
 # Edit .env: set strong, unique INFERENCE_API_KEY and SD_SERVER_API_KEY values.
-cp config/providers.nomic-embeddings.example.yaml config/providers.yaml
+cp config/providers.example.yaml config/providers.yaml
 chmod 644 config/providers.yaml
 mkdir -p "$HOME/models/gemma3-4b" "$HOME/models/nomic-embed-text" "$HOME/models/stable-diffusion"
 export MODEL_DIRECTORY="$HOME/models"
@@ -111,9 +111,7 @@ files and checksums before downloading.
 Pull the prebuilt engine images and build only the Jarvis gateway:
 
 ```bash
-docker compose -f docker-compose.lightweight.yml pull llama-small-server llama-embed-server
-docker compose -f docker-compose.lightweight.yml build jarvis-inference
-docker compose -f docker-compose.lightweight.yml up -d
+./deploy-lightweight.sh
 ```
 
 ## Run image generation (exclusive mode)
@@ -121,16 +119,13 @@ docker compose -f docker-compose.lightweight.yml up -d
 On this small host, stop text and embedding services before image generation:
 
 ```bash
-docker compose -f docker-compose.lightweight.yml stop jarvis-inference llama-small-server llama-embed-server
-docker compose -f docker-compose.lightweight.yml --profile image-generation pull sd-server
-docker compose -f docker-compose.lightweight.yml --profile image-generation up -d sd-server
+./deploy-lightweight.sh --image-generation
 ```
 
 After the image job finishes:
 
 ```bash
-docker compose -f docker-compose.lightweight.yml stop sd-server
-docker compose -f docker-compose.lightweight.yml up -d llama-small-server llama-embed-server jarvis-inference
+./deploy-lightweight.sh --text
 ```
 
 ## Scheduled task integration
