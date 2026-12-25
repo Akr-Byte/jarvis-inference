@@ -22,14 +22,12 @@ def test_production_deployment_layout_is_minimal() -> None:
     assert not (ROOT / "deploy").exists()
 
 
-def test_install_script_has_valid_shell_syntax() -> None:
-    result = subprocess.run(
-        ["bash", "-n", str(ROOT / "scripts" / "install.sh")],
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    assert result.returncode == 0, result.stderr
+def test_deployment_scripts_have_valid_shell_syntax() -> None:
+    for name in ("deploy-full.sh", "deploy-lightweight.sh"):
+        result = subprocess.run(
+            ["bash", "-n", str(ROOT / name)], check=False, capture_output=True, text=True
+        )
+        assert result.returncode == 0, result.stderr
 
 
 def test_release_workflow_builds_an_existing_dockerfile() -> None:

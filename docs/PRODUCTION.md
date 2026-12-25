@@ -42,6 +42,7 @@ Optional capabilities can be enabled explicitly:
 - OCR is a single-worker sidecar with upload and image-dimension limits.
 - SDXL is demand-loaded; the lightweight profile runs it exclusively to avoid OOM and CPU contention.
 - Keep `.env` at mode 0600 and configure strong inference and SDXL API keys.
+- The deployment scripts create `config/providers.yaml` from the example with mode 0644 when absent; this file contains routing metadata, not credentials.
 - Restrict gateway access to trusted private-network clients; keep engine ports private.
 
 ## Operations
