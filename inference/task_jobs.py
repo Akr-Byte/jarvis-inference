@@ -554,7 +554,13 @@ class TaskManager:
             60.0, request.constraints.max_latency_seconds or 60.0
         )
         while True:
-            resources.admit_request()
+            pressure = False
+            try:
+                resources.admit_request()
+            except InferenceError as exc:
+                if exc.code != "RESOURCE_PRESSURE":
+                    raise
+                pressure = True
             available = resources.memory_available_gb()
             required = request.constraints.max_memory_gib or settings.memory_headroom_gb
             if available >= required:
@@ -562,7 +568,7 @@ class TaskManager:
 
                 cpu = await asyncio.to_thread(psutil.cpu_percent, 0.2)
                 limit = request.constraints.max_cpu_percent or 90.0
-                if cpu <= limit:
+                if not pressure and cpu <= limit:
                     return
             if asyncio.get_running_loop().time() >= deadline:
                 raise InferenceError(

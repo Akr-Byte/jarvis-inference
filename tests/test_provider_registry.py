@@ -166,6 +166,27 @@ def test_registry_requires_configured_secret(tmp_path: Path, monkeypatch) -> Non
         ProviderRegistry.from_settings(settings)
 
 
+def test_optional_provider_without_secret_is_unavailable_not_fatal(
+    tmp_path: Path, monkeypatch
+) -> None:
+    path = tmp_path / "providers.yaml"
+    path.write_text(
+        CONFIG.replace(
+            "    api_key_env: REMOTE_API_KEY\n    max_concurrency: 2",
+            "    api_key_env: OPTIONAL_REMOTE_KEY\n    required: false\n    max_concurrency: 2",
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(settings, "providers_config_file", path)
+    monkeypatch.delenv("OPTIONAL_REMOTE_KEY", raising=False)
+
+    registry = ProviderRegistry.from_settings(settings)
+
+    assert registry is not None
+    assert registry.providers["remote"].backend._api_key == ""
+    assert registry.providers["remote"].required is False
+
+
 def test_registry_returns_none_without_config(monkeypatch) -> None:
     monkeypatch.setattr(settings, "providers_config_file", None)
     assert ProviderRegistry.from_settings(settings) is None

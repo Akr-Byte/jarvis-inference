@@ -30,20 +30,26 @@ def _read_secret(config: ProviderConfig) -> str | None:
     if config.api_key_env:
         value = os.getenv(config.api_key_env, "").strip()
         if not value:
-            raise ProviderConfigError(
-                f"provider '{config.name}' requires environment variable "
-                f"{config.api_key_env} to be set"
-            )
+            if config.required:
+                raise ProviderConfigError(
+                    f"provider '{config.name}' requires environment variable "
+                    f"{config.api_key_env} to be set"
+                )
+            return None
         return value
     if config.api_key_file:
         path = Path(config.api_key_file).expanduser()
         try:
             value = path.read_text(encoding="utf-8").strip()
         except OSError as exc:
+            if not config.required:
+                return None
             raise ProviderConfigError(
                 f"provider '{config.name}' could not read api_key_file: {exc}"
             ) from exc
         if not value:
+            if not config.required:
+                return None
             raise ProviderConfigError(f"provider '{config.name}' api_key_file is empty")
         return value
     return None

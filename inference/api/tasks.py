@@ -7,6 +7,7 @@ job identifier. Tenant ownership is enforced on every read/mutation.
 from __future__ import annotations
 
 import time
+from urllib.parse import urlsplit
 
 from fastapi import Header, HTTPException, Request
 
@@ -18,6 +19,14 @@ from inference.task_contracts import TaskRequest
 from inference.task_jobs import task_manager
 
 
+def _validate_callback_url(url: str | None) -> None:
+    if not url:
+        return
+    parsed = urlsplit(url)
+    if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
+        raise HTTPException(422, "callback_url must be an HTTPS URL without credentials")
+
+
 @router.post("/v1/tasks", status_code=202)
 async def submit_task(request: Request, authorization: str | None = Header(default=None)):
     tenant = await _auth(_bearer(authorization), request)
@@ -26,6 +35,7 @@ async def submit_task(request: Request, authorization: str | None = Header(defau
         task = TaskRequest.model_validate(payload)
     except Exception as exc:
         raise HTTPException(422, "invalid task request") from exc
+    _validate_callback_url(task.callback_url)
     source = _source_from_user_agent(request.headers.get("user-agent")) or "unknown"
     return task_manager.submit(task, tenant, source)
 
