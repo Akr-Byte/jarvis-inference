@@ -41,6 +41,8 @@ jobs:
         run: sh -n modules/stable-diffusion/upstream-entrypoint.sh
       - name: Pull official stable-diffusion.cpp image
         run: docker pull "$SD_CPP_IMAGE"
+      - name: Verify upstream image shell and server binary
+        run: docker run --rm --entrypoint /bin/sh "$SD_CPP_IMAGE" -ec "test -x /sd-server"
       - name: Verify upstream server CLI compatibility
         shell: bash
         run: |
