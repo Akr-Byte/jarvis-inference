@@ -1,22 +1,25 @@
-name: SD Server Build
+name: Stable Diffusion Upstream Image Validation
 
-# sd.cpp is a full C++ compile (~26 min on GH runners) and is NOT needed by
-# the gateway test suite (see ci.yml). Build it only when the sd module
-# changes, plus a weekly schedule to catch base-image/toolchain drift.
+# Validate the official stable-diffusion.cpp image and the CLI options used by
+# our thin launcher. Custom source builds remain an explicit opt-in.
 on:
   pull_request:
     paths:
       - "modules/stable-diffusion/**"
+      - "docker-compose.yml"
+      - "docker-compose.newsroom-vm.yml"
+      - "docker-compose.custom-engines.yml"
   push:
     branches: [main]
     paths:
       - "modules/stable-diffusion/**"
+      - "docker-compose.yml"
+      - "docker-compose.newsroom-vm.yml"
+      - "docker-compose.custom-engines.yml"
   schedule:
     - cron: "23 5 * * 1"
   workflow_dispatch:
 
-# Cancel superseded runs when a newer commit lands on the same branch
-# (group key normalizes PR vs push refs to the branch name).
 concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: true
@@ -25,18 +28,20 @@ permissions:
   contents: read
 
 jobs:
-  sd-server-build:
+  sd-upstream-image:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 10
+    env:
+      SD_CPP_IMAGE: ghcr.io/leejet/stable-diffusion.cpp:master
     steps:
       - uses: actions/checkout@v7.0.1
-      - name: Build sd-server image
+      - name: Validate wrapper syntax
+        run: sh -n modules/stable-diffusion/upstream-entrypoint.sh
+      - name: Pull official stable-diffusion.cpp image
+        run: docker pull "$SD_CPP_IMAGE"
+      - name: Verify upstream server CLI compatibility
+        shell: bash
         run: |
-          docker buildx build \
-            --cache-from type=gha \
-            --cache-to type=gha,mode=max,ignore-error=true \
-            -f modules/stable-diffusion/Dockerfile \
-            -t jarvis-sd-server:ci --load \
-            modules/stable-diffusion
-      - name: Verify sd-server binary present
-        run: docker run --rm --entrypoint /usr/local/bin/sd-server jarvis-sd-server:ci --help >/dev/null
+          set -o pipefail
+          docker run --rm --entrypoint /sd-server "$SD_CPP_IMAGE" --help 2>&1 |
+            grep -E -- '--api-key|--listen-port|--listen-ip|--cors-origins'
