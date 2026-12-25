@@ -35,7 +35,10 @@ async def ocr(
     if (
         not lang
         or len(lang) > 64
-        or any(c not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_-" for c in lang)
+        or any(c not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_+-" for c in lang)
+        or lang.startswith("+")
+        or lang.endswith("+")
+        or "++" in lang
     ):
         raise HTTPException(status_code=400, detail="invalid OCR language code")
     raw = await file.read(MAX_UPLOAD + 1)

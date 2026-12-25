@@ -271,6 +271,7 @@ def test_ocr_and_sdxl_are_in_both_canonical_deployments() -> None:
     assert '@app.post("/ocr")' in app
     assert "MAX_UPLOAD" in app
     assert "compare_digest" in app
+    assert "tesseract-ocr-ben" in (ROOT / "modules" / "ocr-server" / "Dockerfile").read_text(encoding="utf-8")
 
 
 def test_gateway_compose_env_vars_are_actually_read_by_code() -> None:
