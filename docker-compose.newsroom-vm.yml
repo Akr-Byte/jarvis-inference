@@ -101,6 +101,7 @@ services:
       args:
         SD_CPP_RELEASE_TAG: ${SD_CPP_RELEASE_TAG:-master-1307-0a45f1e}
         SD_CPP_RELEASE_ASSET: ${SD_CPP_RELEASE_ASSET:-sd-master-0a45f1e-bin-Linux-Ubuntu-24.04-x86_64.zip}
+        SD_CPP_RELEASE_SHA256: ${SD_CPP_RELEASE_SHA256:-f260e334c67355a7b40f97121d188c55a683cdb94571ff79c7d8b64293bf99d1}
     container_name: jarvis-sd-server
     restart: unless-stopped
     init: true
