@@ -13,12 +13,20 @@ COPY requirements.txt ./
 RUN apt-get update \
     && apt-get install -y --no-install-recommends curl zlib1g ca-certificates \
     && for attempt in 1 2 3 4 5 6; do pip install --no-cache-dir -r requirements.txt && break; if [ "$attempt" -eq 6 ]; then exit 1; fi; echo "pip install failed (attempt $attempt/6); retrying in 20s..."; sleep 20; done \
-    && rm -rf /var/lib/apt/lists/* \
-             /usr/local/lib/python3.15/site-packages/pip \
-             /usr/local/lib/python3.15/site-packages/pip-*.dist-info \
-             /usr/local/lib/python3.15/ensurepip
+    && rm -rf /var/lib/apt/lists/*
+
+# Optional local-video runtime (wan-server service + in-process fallback).
+# Torch CPU wheel first so the diffusers stack does not pull CUDA wheels;
+# on a GPU host rebuild with a CUDA index instead of the CPU one.
+RUN pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu \
+        torch \
+    && pip install --no-cache-dir \
+        "diffusers>=0.35,<1" "transformers>=4.47,<5" accelerate \
+        "imageio>=2.36,<3" "imageio-ffmpeg>=0.5,<1" \
+    && pip uninstall -y pip
 
 COPY inference/ ./inference/
+COPY scripts/ ./scripts/
 
 # Run the gateway as an unprivileged user (Trivy DS-0002, defense in depth).
 # Host-mounted provider YAML must be world-readable (0644) for this UID.

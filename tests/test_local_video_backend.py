@@ -129,3 +129,43 @@ async def test_invalid_duration_and_missing_prompt_rejected(fake_diffusers):
 async def test_health_requires_optional_deps(monkeypatch: pytest.MonkeyPatch):
     assert await LocalVideoBackend("fake-wan").health() is False  # deps absent here
     assert await LocalVideoBackend("").health() is False
+
+
+@pytest.mark.asyncio
+async def test_http_mode_delegates_to_wan_worker(monkeypatch: pytest.MonkeyPatch):
+    """With base_url set, generate() POSTs to the wan-server instead of loading a pipeline."""
+    import httpx
+
+    seen: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["path"] = request.url.path
+        import json as _json
+
+        seen["body"] = _json.loads(request.content)
+        return httpx.Response(200, json={"video_base64": "AAAA", "mime_type": "video/mp4"})
+
+    transport = httpx.MockTransport(handler)
+    real_async_client = httpx.AsyncClient
+
+    def factory(*args: Any, **kwargs: Any) -> Any:
+        kwargs["transport"] = transport
+        return real_async_client(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", factory)
+    backend = LocalVideoBackend("", base_url="http://wan-server:8080")
+    result = await backend.generate(
+        kind="text_to_video",
+        model="wan-local",
+        payload={"prompt": "x", "duration": 5},
+        timeout_seconds=60,
+    )
+    assert result["mime_type"] == "video/mp4"
+    assert seen["path"] == "/generate"
+    assert seen["body"]["payload"]["duration"] == 5
+
+
+@pytest.mark.asyncio
+async def test_http_health_false_when_worker_down():
+    backend = LocalVideoBackend("", base_url="http://127.0.0.1:9")
+    assert await backend.health() is False

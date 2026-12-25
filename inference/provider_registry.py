@@ -164,7 +164,9 @@ class ProviderRegistry:
                 )
             elif config.type == "local_video":
                 backend = LocalVideoBackend(
-                    config.model_path or config.base_url, timeout_seconds=timeout
+                    config.model_path or "wan-local",
+                    timeout_seconds=timeout,
+                    base_url=config.base_url,
                 )
             elif config.type == "gemini":
                 backend = GeminiBackend(

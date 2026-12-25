@@ -124,12 +124,17 @@ Kling uses the current document API: POST `/text-to-video/{model}` or `/image-to
 
 Runway is also supported as a video provider. Configure `type: runway`, base URL `https://api.dev.runwayml.com`, and secret environment variable `RUNWAYML_API_SECRET`. The adapter submits to `/v1/text_to_video` or `/v1/image_to_video`, polls `/v1/tasks/{id}`, and sends the required `X-Runway-Version: 2024-11-06` header. Cancelling a running Runway job also requests provider-side task cancellation.
 
-Local video is provided by the optional `local_video` provider. Install
-`pip install -e '.[video]'`, configure `model_path` with a Wan Diffusers model
-such as `Wan-AI/Wan2.1-T2V-1.3B-Diffusers`, and expose a route with
-`text_to_video` or `image_to_video`. The gateway loads the pipeline lazily,
-keeps generation off the event loop, and returns the generated MP4 through the
-same task contract. Large models require a compatible GPU and sufficient VRAM;
-the provider is intentionally optional and does not affect CPU-only startup.
+Local video is provided by the optional `local_video` provider, executed by
+the standalone `wan-server` service (`scripts/wan_server.py`, compose service
+`wan-server` with its own CPU/memory limits and HF cache volume) — the
+gateway container is too small to host a Diffusers pipeline. Configure
+`base_url: http://wan-server:8080` plus `model_path` (e.g.
+`Wan-AI/Wan2.1-T2V-1.3B-Diffusers`) and expose `text_to_video` /
+`image_to_video` routes. With no `base_url`, the pipeline loads lazily
+in-process (GPU hosts only). Large models require a compatible GPU and
+sufficient VRAM for production quality; the provider is optional
+(`required: false`) and does not affect CPU-only startup. The gateway image
+includes the `.[video]` extra (CPU torch by default; rebuild with a CUDA
+index on GPU hosts).
 
 Task submission also accepts an optional HTTPS `callback_url`. The gateway rejects non-HTTPS URLs and targets resolving to non-public IP addresses, disables redirects, and sends a terminal job payload after completion or cancellation. Task inputs are deleted from the task-input store after terminal processing; job results and usage remain available for polling and audit. Shared SQLite claims use an atomic status transition so the same queued job is not executed twice by competing workers.

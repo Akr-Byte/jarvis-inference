@@ -36,23 +36,77 @@ def _decode_image(value: str) -> Any:
 
 
 class LocalVideoBackend:
-    """Run a local Wan-compatible Diffusers pipeline in the gateway process."""
+    """Wan video generation: HTTP worker mode (preferred) or in-process.
+
+    With ``base_url`` set, requests go to the standalone wan-server
+    (scripts/wan_server.py) — the gateway container is far too small to
+    host a Diffusers pipeline. Without it, the pipeline loads lazily in
+    this process (only viable on a GPU host running the gateway itself).
+    """
 
     name = "local-video"
 
-    def __init__(self, model_id: str, timeout_seconds: float = 1800) -> None:
+    def __init__(
+        self,
+        model_id: str,
+        timeout_seconds: float = 1800,
+        *,
+        base_url: str = "",
+    ) -> None:
         self.model_id = model_id
+        self.base_url = base_url.rstrip("/")
         self.timeout_seconds = timeout_seconds
         self._pipeline: Any = None
         self._pipeline_kind = ""
         self._lock = Lock()
 
     async def health(self) -> bool:
+        if self.base_url:
+            try:
+                import httpx
+
+                async with httpx.AsyncClient(timeout=5.0) as client:
+                    resp = await client.get(f"{self.base_url}/health")
+                return resp.status_code == 200
+            except Exception:  # noqa: BLE001 - health probe boundary
+                return False
         if not self.model_id:
             return False
         import importlib.util
 
         return all(importlib.util.find_spec(name) is not None for name in ("diffusers", "torch"))
+
+    async def _generate_remote(
+        self, *, kind: str, model: str, payload: dict[str, Any], timeout_seconds: float
+    ) -> dict[str, Any]:
+        import httpx
+
+        timeout = min(timeout_seconds, self.timeout_seconds)
+        try:
+            async with httpx.AsyncClient(timeout=timeout + 30) as client:
+                resp = await client.post(
+                    f"{self.base_url}/generate",
+                    json={
+                        "kind": kind,
+                        "model": model,
+                        "payload": payload,
+                        "timeout_seconds": timeout,
+                    },
+                )
+        except httpx.HTTPError as exc:
+            raise InferenceError(
+                "PROVIDER_UNAVAILABLE", "Wan worker unreachable", True, 503
+            ) from exc
+        if resp.status_code >= 400:
+            try:
+                body = resp.json()
+                code = str(body.get("error") or "PROVIDER_ERROR")
+                message = str(body.get("message") or "Wan worker failed")
+            except ValueError:
+                code, message = "PROVIDER_ERROR", "Wan worker failed"
+            retryable = resp.status_code >= 500
+            raise InferenceError(code, message, retryable, resp.status_code)
+        return resp.json()
 
     async def close(self) -> None:
         self._pipeline = None
@@ -164,6 +218,10 @@ class LocalVideoBackend:
         timeout_seconds: float,
         progress=None,
     ) -> dict[str, Any]:
+        if self.base_url:
+            return await self._generate_remote(
+                kind=kind, model=model, payload=payload, timeout_seconds=timeout_seconds
+            )
         del model
         timeout = min(timeout_seconds, self.timeout_seconds)
         return await asyncio.wait_for(
