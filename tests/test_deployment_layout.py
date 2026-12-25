@@ -117,35 +117,31 @@ def test_benchmark_reports_concurrency_p95_and_reads_env_without_sourcing() -> N
     assert '"aggregate_output_tokens_per_second"' in harness
 
 
-def test_optional_nomic_embedding_profile_is_valid_and_opt_in() -> None:
-    raw = yaml.safe_load((ROOT / "config" / "providers.nomic-embeddings.example.yaml").read_text())
-    document = parse_provider_document(raw, source="providers.nomic-embeddings.example.yaml")
+def test_default_provider_config_and_compose_include_dedicated_embeddings() -> None:
+    raw = yaml.safe_load((ROOT / "config" / "providers.example.yaml").read_text())
+    document = parse_provider_document(raw, source="providers.example.yaml")
 
     assert document.providers["local"].required is True
     assert document.providers["embed"].required is False
-    assert document.models["gemma3-4b"].supports("chat")
     assert document.models["nomic-embed-text"].capabilities == ("embeddings",)
     assert document.default_embedding_model == "nomic-embed-text"
 
-    env_example = (ROOT / ".env.example").read_text(encoding="utf-8")
-    assert "NOMIC_EMBEDDING_GGUF=" not in env_example
-    assert "EMBEDDING_MODEL=qwen3.5-9b" not in env_example
-
-    overlay = yaml.safe_load((ROOT / "docker-compose.nomic-embeddings.yml").read_text())
-    embed = overlay["services"]["llama-embed-server"]
+    compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text())
+    embed = compose["services"]["llama-embed-server"]
     assert embed["container_name"] == "jarvis-embed-server"
     assert embed["environment"]["LLAMA_ALIAS"] == "nomic-embed-text"
     assert "--embedding --pooling mean" in embed["environment"]["LLAMA_EXTRA_ARGS"]
     assert any(":8082:8080" in port for port in embed["ports"])
-    gateway = overlay["services"]["jarvis-inference"]
+    gateway = compose["services"]["jarvis-inference"]
     assert gateway["environment"]["INFERENCE_PROVIDERS_CONFIG"] == "/etc/jarvis/providers.yaml"
+    assert gateway["depends_on"]["llama-embed-server"]["condition"] == "service_healthy"
     assert any(mount.endswith(":/etc/jarvis/providers.yaml:ro") for mount in gateway["volumes"])
 
 
 def test_provider_config_permissions_allow_container_app_user() -> None:
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     production = (ROOT / "docs" / "PRODUCTION.md").read_text(encoding="utf-8")
-    compose = (ROOT / "docker-compose.providers.yml").read_text(encoding="utf-8")
+    compose = (ROOT / "deploy-full.sh").read_text(encoding="utf-8")
     dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
     script = (ROOT / "scripts" / "test_provider_container.sh").read_text(encoding="utf-8")
 

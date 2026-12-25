@@ -60,7 +60,7 @@ then stops SD before restoring the text stack.
   examples when missing, without overwriting existing configuration.
 - Set a strong `INFERENCE_API_KEY` before deployment. Set
   `SD_SERVER_API_KEY` before enabling image generation.
-- Provider YAML must be readable by the non-root container UID (0644).
+- Run `chmod 600 .env` and `chmod 644 config/providers.yaml`; the gateway runs as UID 10001 and requires the provider file to be world-readable.
   Secrets belong in `.env` (0600) or secret mounts.
 - Model weights remain on host storage and are mounted read-only; they are
   never baked into runtime images.
