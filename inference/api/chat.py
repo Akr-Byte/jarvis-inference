@@ -46,6 +46,7 @@ from inference.api.streaming import (
 from inference.config import settings
 from inference.errors import InferenceError
 from inference.models import model_manager
+from inference.runs import arecord_run
 from inference.scheduler import StreamLease, _aclose_quietly, scheduler
 from inference.schemas import ChatCompletionRequest
 
@@ -272,8 +273,52 @@ async def chat(
             )
         except InferenceError as exc:
             return _error_response(exc, request_id, correlation_id, request)
+        started = time.perf_counter()
+        tenant, actor = _attribution(request)
+        source = _request_source(request)
+
+        async def _recorded_stream():
+            status = "succeeded"
+            error_code = None
+            try:
+                async for chunk in _stream(body, request_id, lease, correlation_id):
+                    yield chunk
+            except _ClientDisconnected:
+                status = "cancelled"
+                raise
+            except InferenceError as exc:
+                status = (
+                    "timeout"
+                    if exc.code in {"TIMEOUT", "QUEUE_TIMEOUT", "STREAM_TIMEOUT"}
+                    else "error"
+                )
+                error_code = exc.code
+                raise
+            except Exception:
+                status = "error"
+                raise
+            finally:
+                try:
+                    await arecord_run(
+                        {
+                            "request_id": request_id,
+                            "model": str(body.get("model") or "unknown"),
+                            "provider": getattr(lease, "provider", "") or "",
+                            "status": status,
+                            "kind": "chat",
+                            "stream": True,
+                            "latency_ms": int((time.perf_counter() - started) * 1000),
+                            "source": source,
+                            "tenant": tenant,
+                            "actor": actor,
+                            "error_code": error_code,
+                        }
+                    )
+                except Exception:
+                    pass
+
         return StreamingResponse(
-            _stream(body, request_id, lease, correlation_id),
+            _recorded_stream(),
             media_type="text/event-stream",
             headers={
                 **trace_headers,
@@ -282,19 +327,35 @@ async def chat(
             },
             background=BackgroundTask(scheduler.release_stream, lease),
         )
+    started = time.perf_counter()
+    tenant, actor = _attribution(request)
+    source = _request_source(request)
     try:
         result = await _await_until_disconnect(
             request,
             _chat_frontier(
                 body,
                 request_id=request_id,
-                tenant=_safe_attribution(getattr(request.state, "tenant", None))
-                or _attribution(request)[0],
-                actor=_attribution(request)[1],
-                source=_request_source(request),
+                tenant=_safe_attribution(getattr(request.state, "tenant", None)) or tenant,
+                actor=actor,
+                source=source,
             ),
         )
     except _ClientDisconnected:
+        await arecord_run(
+            {
+                "request_id": request_id,
+                "model": str(body.get("model") or "unknown"),
+                "provider": "",
+                "status": "cancelled",
+                "kind": "chat",
+                "stream": False,
+                "latency_ms": int((time.perf_counter() - started) * 1000),
+                "source": source,
+                "tenant": tenant,
+                "actor": actor,
+            }
+        )
         return JSONResponse(
             status_code=499,
             content={
@@ -308,6 +369,24 @@ async def chat(
             headers=trace_headers,
         )
     except InferenceError as exc:
+        await arecord_run(
+            {
+                "request_id": request_id,
+                "model": str(body.get("model") or "unknown"),
+                "provider": "",
+                "status": "timeout"
+                if exc.code in {"TIMEOUT", "QUEUE_TIMEOUT", "STREAM_TIMEOUT"}
+                else "error",
+                "kind": "chat",
+                "stream": False,
+                "latency_ms": int((time.perf_counter() - started) * 1000),
+                "source": source,
+                "tenant": tenant,
+                "actor": actor,
+                "error_code": exc.code,
+                "error_message": str(exc)[:300],
+            }
+        )
         return _error_response(exc, request_id, correlation_id, request)
     result.pop("_inference", None)
     choices_obj = result.get("choices") or []
@@ -324,6 +403,30 @@ async def chat(
     result.setdefault("object", "chat.completion")
     result.setdefault("choices", [])
     result.setdefault("usage", {})
+    usage = result.get("usage") if isinstance(result.get("usage"), dict) else {}
+    await arecord_run(
+        {
+            "request_id": request_id,
+            "model": str(result.get("model") or body.get("model") or "unknown"),
+            "provider": "",
+            "status": "succeeded",
+            "kind": "chat",
+            "stream": False,
+            "prompt_tokens": int(usage.get("prompt_tokens") or 0),
+            "completion_tokens": int(usage.get("completion_tokens") or 0),
+            "total_tokens": int(usage.get("total_tokens") or 0),
+            "cached_tokens": int(
+                (usage.get("prompt_tokens_details") or {}).get("cached_tokens") or 0
+            ),
+            "reasoning_tokens": int(
+                (usage.get("completion_tokens_details") or {}).get("reasoning_tokens") or 0
+            ),
+            "latency_ms": int((time.perf_counter() - started) * 1000),
+            "source": source,
+            "tenant": tenant,
+            "actor": actor,
+        }
+    )
     return JSONResponse(content=result, headers=trace_headers)
 
 
