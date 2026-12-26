@@ -1,4 +1,5 @@
 """Optional local ONNX-format text embedding service (one worker, lazy model)."""
+
 import asyncio
 import gc
 import os
@@ -39,7 +40,9 @@ def load():
         options = ort.SessionOptions()
         options.intra_op_num_threads = THREADS
         options.inter_op_num_threads = 1
-        session = ort.InferenceSession(model, sess_options=options, providers=["CPUExecutionProvider"])
+        session = ort.InferenceSession(
+            model, sess_options=options, providers=["CPUExecutionProvider"]
+        )
         names = [item.name for item in session.get_inputs()]
         outputs = [item.name for item in session.get_outputs()]
 
@@ -66,7 +69,7 @@ def encode(runtime, texts):
     tokenizer, run = runtime
     result = []
     for start in range(0, len(texts), BATCH):
-        encoded = tokenizer.encode_batch(texts[start:start + BATCH])
+        encoded = tokenizer.encode_batch(texts[start : start + BATCH])
         inputs = {
             "input_ids": np.asarray([e.ids for e in encoded], dtype=np.int64),
             "attention_mask": np.asarray([e.attention_mask for e in encoded], dtype=np.int64),
@@ -125,9 +128,13 @@ app = FastAPI(lifespan=lifespan)
 
 @app.get("/health")
 def health():
-    return {"status": "ok", "engine": ENGINE, "loaded": _runtime is not None,
-            "model_present": (MODEL_DIR / "model.onnx").is_file()
-            and (MODEL_DIR / "tokenizer.json").is_file()}
+    return {
+        "status": "ok",
+        "engine": ENGINE,
+        "loaded": _runtime is not None,
+        "model_present": (MODEL_DIR / "model.onnx").is_file()
+        and (MODEL_DIR / "tokenizer.json").is_file(),
+    }
 
 
 @app.get("/v1/models")
@@ -153,7 +160,11 @@ async def embeddings(req: EmbeddingRequest):
             _last_used = time.monotonic()
         except Exception as exc:
             raise HTTPException(503, "Embedding engine unavailable") from exc
-    return {"object": "list", "model": MODEL_ID,
-            "data": [{"object": "embedding", "index": i, "embedding": v}
-                     for i, v in enumerate(vectors)],
-            "usage": {"prompt_tokens": 0, "total_tokens": 0}}
+    return {
+        "object": "list",
+        "model": MODEL_ID,
+        "data": [
+            {"object": "embedding", "index": i, "embedding": v} for i, v in enumerate(vectors)
+        ],
+        "usage": {"prompt_tokens": 0, "total_tokens": 0},
+    }
