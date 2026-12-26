@@ -25,7 +25,7 @@ parallelism or batch sizes.
 
 | Workload | Default policy |
 |---|---|
-| Small chat/planning model | Gemma 3 4B Q4_K_M; one generation slot; 8K context |
+| Small chat/planning model | Gemma 3 4B Q4_K_M; one generation slot; 32K context (Newsroom-ready; validate RAM on 8 GiB hosts) |
 | Embeddings | Nomic Embed Text v1.5; separate small service |
 | Scheduled automation | Requests go through the gateway's bounded queue; avoid overlapping heavy generations |
 | Image generation | SDXL Turbo runtime included; start on-demand and exclusively on this host |
@@ -40,7 +40,7 @@ serialize image jobs and defer them while the service is busy.
 
 | Service | CPU quota | Memory limit | Policy |
 |---|---:|---:|---|
-| Small chat model | 1.25 CPU | 5.5 GiB | One active generation; 8K context |
+| Small chat model | 1.25 CPU | 5.5 GiB | One active generation; 32K context |
 | Nomic embeddings | 0.25 CPU | 768 MiB | Modest batches |
 | Jarvis gateway | 0.5 CPU | 512 MiB | Bounded queue and admission control |
 | SDXL Turbo | 2 CPU | 6 GiB | Separate on-demand mode; stop text services first |
