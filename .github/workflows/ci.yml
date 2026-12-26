@@ -50,6 +50,8 @@ jobs:
       #  bash scripts/test_provider_container.sh`.
       - name: Build container images (sd-server builds in sd-build.yml when its module changes)
         if: github.event_name != 'pull_request'
+        env:
+          MODEL_DIRECTORY: /tmp/models
         run: docker compose build jarvis-inference ocr-server
       - name: Provider-config container startup smoke test
         if: github.event_name != 'pull_request'
