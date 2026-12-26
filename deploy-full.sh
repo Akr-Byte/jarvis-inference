@@ -42,11 +42,17 @@ if [[ ! -f config/providers.yaml ]]; then
   chmod 644 config/providers.yaml
 fi
 "${COMPOSE[@]}" "${PROFILES[@]}" config --quiet
-"${COMPOSE[@]}" "${PROFILES[@]}" pull llama-small-server llama-embed-server
+if ! "${COMPOSE[@]}" "${PROFILES[@]}" pull llama-small-server llama-embed-server; then
+  echo "WARN: could not pull llama runtime image; building locally from modules/llama"
+  docker build -t "${JARVIS_LLAMA_IMAGE:-ghcr.io/akr-byte/jarvis-llama:main}" modules/llama
+fi
 if [[ " ${PROFILES[*]} " == *"image-generation"* ]]; then
   sd_key="$(sed -n 's/^SD_SERVER_API_KEY=//p' .env | tail -n1 | tr -d '\r')"
   [[ -n "$sd_key" && "$sd_key" != *'<'* ]] || fail "Set a real SD_SERVER_API_KEY in .env."
-  "${COMPOSE[@]}" --profile image-generation pull sd-server
+  if ! "${COMPOSE[@]}" --profile image-generation pull sd-server; then
+    echo "WARN: could not pull SD runtime image; building locally from modules/stable-diffusion"
+    docker build -t "${JARVIS_SD_IMAGE:-ghcr.io/akr-byte/jarvis-sd:main}" modules/stable-diffusion
+  fi
 fi
 "${COMPOSE[@]}" "${PROFILES[@]}" build jarvis-inference ocr-server
 if [[ " ${PROFILES[*]} " == *"video"* ]]; then "${COMPOSE[@]}" --profile video build wan-server; fi

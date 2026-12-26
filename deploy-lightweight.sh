@@ -40,7 +40,10 @@ if [[ "$MODE" == "image" ]]; then
   [[ -n "$sd_key" && "$sd_key" != *'<'* ]] || fail "Set a real SD_SERVER_API_KEY in .env."
   "${COMPOSE[@]}" stop jarvis-inference llama-small-server llama-embed-server ocr-server || true
   "${COMPOSE[@]}" --profile image-generation config --quiet
-  "${COMPOSE[@]}" --profile image-generation pull sd-server
+  if ! "${COMPOSE[@]}" --profile image-generation pull sd-server; then
+    echo "WARN: could not pull SD runtime image; building locally from modules/stable-diffusion"
+    docker build -t "${JARVIS_SD_IMAGE:-ghcr.io/akr-byte/jarvis-sd:main}" modules/stable-diffusion
+  fi
   "${COMPOSE[@]}" --profile image-generation up -d sd-server
   "${COMPOSE[@]}" ps
   echo "SDXL Turbo is running in exclusive image-generation mode."
@@ -51,7 +54,10 @@ fi
 mapfile -t gguf_models < <(find "$MODEL_DIRECTORY" -maxdepth 3 -type f -name '*.gguf' | LC_ALL=C sort)
 (( ${#gguf_models[@]} > 0 )) || fail "No GGUF model found under $MODEL_DIRECTORY. Download Gemma and Nomic models first."
 "${COMPOSE[@]}" config --quiet
-"${COMPOSE[@]}" pull llama-small-server llama-embed-server
+if ! "${COMPOSE[@]}" pull llama-small-server llama-embed-server; then
+  echo "WARN: could not pull llama runtime image; building locally from modules/llama"
+  docker build -t "${JARVIS_LLAMA_IMAGE:-ghcr.io/akr-byte/jarvis-llama:main}" modules/llama
+fi
 "${COMPOSE[@]}" build jarvis-inference ocr-server
 "${COMPOSE[@]}" up -d llama-small-server llama-embed-server ocr-server jarvis-inference
 port="${INFERENCE_PORT:-8080}"
