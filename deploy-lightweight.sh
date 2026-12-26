@@ -46,9 +46,8 @@ if [[ "$MODE" == "image" ]]; then
   if [[ "$BUILD_ENGINES" == "true" ]]; then
     echo "Building SD runtime image locally from modules/stable-diffusion"
     docker build -t "${JARVIS_SD_IMAGE:-ghcr.io/akr-byte/jarvis-sd:main}" modules/stable-diffusion
-  elif ! "${COMPOSE[@]}" --profile image-generation pull sd-server; then
-    echo "WARN: could not pull SD runtime image; building locally from modules/stable-diffusion"
-    docker build -t "${JARVIS_SD_IMAGE:-ghcr.io/akr-byte/jarvis-sd:main}" modules/stable-diffusion
+  else
+    "${COMPOSE[@]}" --profile image-generation pull sd-server
   fi
   "${COMPOSE[@]}" --profile image-generation up -d sd-server
   "${COMPOSE[@]}" ps
@@ -63,9 +62,8 @@ mapfile -t gguf_models < <(find "$MODEL_DIRECTORY" -maxdepth 3 -type f -name '*.
 if [[ "$BUILD_ENGINES" == "true" ]]; then
   echo "Building llama runtime image locally from modules/llama"
   docker build -t "${JARVIS_LLAMA_IMAGE:-ghcr.io/akr-byte/jarvis-llama:main}" modules/llama
-elif ! "${COMPOSE[@]}" pull llama-small-server llama-embed-server; then
-  echo "WARN: could not pull llama runtime image; building locally from modules/llama"
-  docker build -t "${JARVIS_LLAMA_IMAGE:-ghcr.io/akr-byte/jarvis-llama:main}" modules/llama
+else
+  "${COMPOSE[@]}" pull llama-small-server llama-embed-server
 fi
 "${COMPOSE[@]}" build jarvis-inference ocr-server
 "${COMPOSE[@]}" up -d llama-small-server llama-embed-server ocr-server jarvis-inference

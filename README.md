@@ -142,7 +142,7 @@ this repository; the repository deliberately maintains only two canonical Compos
 
 For a dedicated lightweight VM use `./deploy-lightweight.sh`. For a larger host use
 `./deploy-full.sh`. Both scripts preserve `.env` and model files, validate Compose configuration,
-pull or build engine images (use `--build-engines` to force local llama/SD builds),
+pull engine images from GHCR by default (use `--build-engines` to build llama/SD locally),
 build the gateway and OCR runtime, and wait for gateway readiness.
 
 ## Configuration
