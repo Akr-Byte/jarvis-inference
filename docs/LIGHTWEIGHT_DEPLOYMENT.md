@@ -119,7 +119,7 @@ By default the script pulls published llama/SD runtime images from GHCR. Use `--
 
 ## Run image generation (exclusive mode)
 
-On this small host, stop text and embedding services before image generation:
+On an 8 GiB host, stop text and embedding services before image generation:
 
 ```bash
 ./deploy-lightweight.sh --image-generation
@@ -130,6 +130,23 @@ After the image job finishes:
 ```bash
 ./deploy-lightweight.sh --text
 ```
+
+## Run SD alongside text stack (10 GiB+ RAM)
+
+If the VM has enough RAM/swap (recommended: 10–12 GiB RAM + 8–16 GiB swap), you can keep
+text/embedding/OCR/gateway running and start SD too:
+
+```bash
+# build SD image locally only if missing/unavailable from GHCR
+docker build -t ${JARVIS_SD_IMAGE:-ghcr.io/akr-byte/jarvis-sd:main} modules/stable-diffusion
+
+docker compose -f docker-compose.lightweight.yml --profile image-generation up -d sd-server
+docker stats --no-stream
+free -h
+```
+
+This bypasses the exclusive-mode script on purpose. Monitor memory pressure; if the host swaps heavily,
+return to exclusive mode or reduce `LLAMA_CTX_SIZE`/`MAX_CONTEXT_LENGTH`.
 
 ## Scheduled task integration
 
