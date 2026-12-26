@@ -153,7 +153,9 @@ models:
   local-chat:
     provider: local
     upstream_model: gemma3-4b
-    context_length: 131072
+    # 32K fits lightweight 8GiB profile and Newsroom prepublish payloads.
+    # Raise to 131072+ only when MAX_CONTEXT_LENGTH and llama context match.
+    context_length: 32768
     # Capability enforcement is honored: declare what the upstream supports.
     capabilities: [chat, streaming, structured_output, tools, reasoning, vision, ocr, reranking]
 
