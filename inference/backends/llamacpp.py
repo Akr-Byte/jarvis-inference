@@ -106,6 +106,10 @@ class LlamaCppBackend:
             # stable-diffusion.cpp) have no /health route; fall back to
             # the model catalog, which they do serve.
             response = await self._client.get(f"{self.base_url}/v1/models", timeout=3)
+            if 200 <= response.status_code < 300:
+                return True
+            # stable-diffusion.cpp exposes an A1111-style options endpoint.
+            response = await self._client.get(f"{self.base_url}/sdapi/v1/options", timeout=3)
             return 200 <= response.status_code < 300
         except httpx.HTTPError:
             return False
