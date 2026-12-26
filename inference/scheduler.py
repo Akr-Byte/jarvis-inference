@@ -586,6 +586,8 @@ class Scheduler:
             ACTIVE_REQUEST_AGE.set(max(0.0, time.perf_counter() - oldest))
         else:
             ACTIVE_REQUEST_AGE.set(0)
+        if swept:
+            logger.warning("swept stale inference slots: %s", ",".join(swept))
         return swept
 
     def start_sweeper(self) -> None:
