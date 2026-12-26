@@ -49,7 +49,7 @@ sh -n modules/llama/entrypoint.sh
 python scripts/check_release_consistency.py
 python -m pytest -q --cov=inference --cov-report=term-missing --cov-fail-under=70
 docker compose build
-docker compose -f docker-compose.yml -f docker-compose.providers.yml config >/dev/null
+MODEL_DIRECTORY=/tmp/models docker compose -f docker-compose.yml config >/dev/null
 bash scripts/test_provider_container.sh
 python -m build
 python -m twine check dist/*.whl dist/*.tar.gz

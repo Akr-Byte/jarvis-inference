@@ -104,26 +104,23 @@ regressed both p95 TTFT and aggregate throughput. Useful engine-side checks:
 
 ```bash
 # llama-server Prometheus metrics are enabled by LLAMACPP_METRICS=true.
-curl -sS http://127.0.0.1:8081/metrics | grep -E 'llama:|cache|prompt|tokens' | head -50
+curl -sS http://127.0.0.1:8085/metrics | grep -E 'llamacpp:|cache|prompt|tokens' | head -50
 
 # Effective runtime flags in the container process list.
-docker compose exec llama-server ps -o args= -p 1
+docker compose exec llama-small-server ps -o args= -p 1
 ```
 
 Compare `decode_tokens_per_s` after changing threads, draft models, KV quantization or cache reuse.
-Keep `MAX_CONCURRENT_REQUESTS <= LLAMACPP_PARALLEL`; extra gateway concurrency only queues inside
-llama-server. Quantized KV types (`q8_0`, `q4_0`, ...) require flash attention; the container
-entrypoint enables it automatically and skips unsupported flags with a warning.
+Keep `MAX_CONCURRENT_REQUESTS` aligned with backend capacity. Quantized KV types (`q8_0`, `q4_0`, ...) require flash attention; the llama entrypoint enables it automatically and skips unsupported flags with a warning.
 
 ## Update
 
 ```bash
 git pull --ff-only
-bash scripts/install.sh
+./deploy-full.sh  # or ./deploy-lightweight.sh
 ```
 
-The installer rebuilds the gateway and llama-server image. GGUF files in the host `MODEL_DIRECTORY`
-are preserved.
+The deploy scripts pull/rebuild images as needed. GGUF files in the host `MODEL_DIRECTORY` are preserved.
 
 ## Networking
 
@@ -147,10 +144,10 @@ git clone https://github.com/Akr-Byte/jarvis-inference.git
 cd jarvis-inference
 cp .env.example .env
 chmod 600 .env
-# copy at least one GGUF into ./models
-cp /path/to/model.gguf models/
-# edit .env; for cross-VM access set INFERENCE_BIND_ADDRESS=0.0.0.0 and a real INFERENCE_API_KEY
-bash scripts/install.sh
+export MODEL_DIRECTORY="$HOME/models"
+# place required GGUF models under $MODEL_DIRECTORY
+# edit .env; set a real INFERENCE_API_KEY
+./deploy-lightweight.sh  # or ./deploy-full.sh
 ```
 
 ### Update and redeploy
@@ -159,10 +156,10 @@ bash scripts/install.sh
 cd ~/docker/jarvis-inference
 git status
 git pull --ff-only
-bash scripts/install.sh
+./deploy-full.sh  # or ./deploy-lightweight.sh
 ```
 
-The installer is the canonical redeployment path. It preserves GGUF files in the host
+The deploy scripts are the canonical redeployment path. They preserve GGUF files in the host
 `MODEL_DIRECTORY`.
 
 ### Stop / start

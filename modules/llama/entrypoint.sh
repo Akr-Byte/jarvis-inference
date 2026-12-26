@@ -103,6 +103,13 @@ is_quantized() {
     esac
 }
 
+# Optional upstream idle sleep. Unsupported builds keep their existing behavior.
+idle_seconds="${LLAMACPP_SLEEP_IDLE_SECONDS:-0}"
+case "$idle_seconds" in '' | *[!0-9]*) idle_seconds=0 ;; esac
+if [ "$idle_seconds" -gt 0 ]; then
+    add_valued --sleep-idle-seconds "$idle_seconds"
+fi
+
 append -m
 append "$MODEL_PATH"
 append --host

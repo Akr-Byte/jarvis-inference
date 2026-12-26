@@ -1,0 +1,9 @@
+[Unit]
+Description=Recover unhealthy Jarvis inference containers
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+# Replace /opt/jarvis-inference with the checkout path.
+ExecStart=/usr/bin/env bash /opt/jarvis-inference/scripts/recover-unhealthy.sh

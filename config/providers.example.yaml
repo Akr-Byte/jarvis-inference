@@ -1,7 +1,7 @@
 # Provider configuration example for the jarvis-inference multi-provider gateway.
 #
 # Copy to config/providers.yaml and start the default llama.cpp stack with:
-#   docker compose -f docker-compose.yml -f docker-compose.providers.yml up -d --build
+#   ./deploy-full.sh
 #
 # credentials come from environment variables or mounted secret files at
 # startup. Never put plaintext keys in this document. When
@@ -22,6 +22,13 @@ providers:
     # max_concurrency: 1
     # circuit_failure_threshold: 3
     # circuit_recovery_seconds: 15
+
+  # Dedicated local embedding engine (docker-compose.yml / lightweight profile).
+  embed:
+    type: llamacpp
+    base_url: http://llama-embed-server:8080
+    required: false
+    max_concurrency: 4
 
   # Optional sd-server image passthrough (single loaded checkpoint).
   sd:
@@ -150,6 +157,12 @@ models:
     # Capability enforcement is honored: declare what the upstream supports.
     capabilities: [chat, streaming, structured_output, tools, reasoning, vision, ocr, reranking]
 
+  nomic-embed-text:
+    provider: embed
+    upstream_model: nomic-embed-text
+    context_length: 8192
+    capabilities: [embeddings]
+
   sd-image:
     provider: sd
     upstream_model: sdxl-turbo
@@ -221,7 +234,7 @@ aliases:
   default: local-chat
   automation: local-chat
   coding: local-chat
-  embeddings: text-embedding-3-small
+  embeddings: nomic-embed-text
   image: sd-image
   video: kling-text-to-video
   speech: speech-local
@@ -245,4 +258,19 @@ workloads:
   advanced_reasoning:   { role: remote,  policy: local_first }
   sensitive_private:    { role: smaller, policy: local_only }
 
-embedding_model: text-embedding-3-small
+# Local default embedding model (matches the bundled llama-embed-server).
+embedding_model: nomic-embed-text
+
+# Optional accelerated embedding route (enable the accelerated-embeddings
+# Compose profile and supply a compatible ONNX model first):
+# providers:
+#   accelerated:
+#     type: openai
+#     base_url: http://embedding-accelerated:8080/v1
+#     required: false
+#     max_concurrency: 1
+# models:
+#   accelerated-embedding:
+#     provider: accelerated
+#     upstream_model: local-embedding
+#     capabilities: [embeddings]

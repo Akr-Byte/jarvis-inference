@@ -1,0 +1,249 @@
+name: jarvis-inference
+
+# Lightweight inference profile for small-model automation, scheduled tasks, embeddings, OCR and on-demand SDXL.
+# Target: 2 vCPU / 8 GiB RAM / 4 GiB swap. SD is exclusive/on-demand.
+#
+# Usage:
+#   ./deploy-lightweight.sh
+#   ./deploy-lightweight.sh --image-generation  # exclusive SDXL mode
+#   ./deploy-lightweight.sh --text              # restore chat + embeddings
+#
+# Notes:
+# - Text chat uses one generation slot; embedding has a separate small service.
+# - Stop text/embedding before starting CPU-only SDXL Turbo.
+# - Keep MAX_CONTEXT_LENGTH aligned with LLAMA_CTX_SIZE/slots.
+# - 32K context fits Newsroom prepublish payloads but needs RAM validation on 8 GiB hosts.
+
+services:
+  # Optional ONNX-format embedding engine. Build only when explicitly enabled.
+  embedding-accelerated:
+    profiles: ["accelerated-embeddings"]
+    build:
+      context: ./modules/embedding-server
+      args:
+        EMBEDDING_ENGINE: ${EMBEDDING_ENGINE:-onnx}
+    image: jarvis-embedding-accelerated:${EMBEDDING_ENGINE:-onnx}
+    restart: unless-stopped
+    init: true
+    cpus: ${EMBEDDING_CPUS:-1}
+    mem_limit: ${EMBEDDING_MEMORY:-1536m}
+    pids_limit: 128
+    stop_grace_period: 30s
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - ${MODEL_DIRECTORY:?Set MODEL_DIRECTORY to an absolute host path}:/models:ro
+    environment:
+      EMBEDDING_ENGINE: ${EMBEDDING_ENGINE:-onnx}
+      EMBEDDING_MODEL_DIR: /models/embedding-onnx
+      EMBEDDING_MODEL_ID: ${EMBEDDING_MODEL_ID:-local-embedding}
+      EMBEDDING_THREADS: ${EMBEDDING_THREADS:-1}
+      EMBEDDING_BATCH_SIZE: ${EMBEDDING_BATCH_SIZE:-8}
+      EMBEDDING_MAX_TOKENS: ${EMBEDDING_MAX_TOKENS:-512}
+      EMBEDDING_IDLE_SECONDS: ${EMBEDDING_IDLE_SECONDS:-300}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,json; assert json.load(urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=3))['model_present']"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  llama-small-server:
+    image: ${JARVIS_LLAMA_IMAGE:-ghcr.io/akr-byte/jarvis-llama:main}
+    container_name: jarvis-llama-small-server
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 30s
+    ports:
+      - "127.0.0.1:8085:8080"
+    volumes:
+      - ${MODEL_DIRECTORY:?Set MODEL_DIRECTORY to an absolute host path}:/models:ro
+    cpus: 1.25
+    mem_limit: 5500m
+    pids_limit: 256
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      - LLAMACPP_SLEEP_IDLE_SECONDS=${LLAMACPP_SLEEP_IDLE_SECONDS:-0}
+      - LLAMA_MODEL_PATH=/models
+      - LLAMA_MODEL=${GEMMA_GGUF:-/models/gemma3-4b/gemma-3-4b-it-Q4_K_M.gguf}
+      - LLAMA_ALIAS=gemma3-4b
+      - LLAMA_CTX_SIZE=32768
+      - LLAMACPP_PARALLEL=1
+      - LLAMACPP_THREADS=2
+      - LLAMACPP_BATCH_THREADS=2
+      - LLAMACPP_BATCH_SIZE=256
+      - LLAMACPP_UBATCH_SIZE=128
+      - LLAMACPP_GPU_LAYERS=0
+      - LLAMACPP_CACHE_PROMPT=true
+      - LLAMACPP_CACHE_RAM_MIB=512
+      - LLAMACPP_CACHE_REUSE=256
+      - LLAMACPP_CACHE_TYPE_K=q8_0
+      - LLAMACPP_CACHE_TYPE_V=q8_0
+      - LLAMACPP_FLASH_ATTENTION=true
+      - LLAMACPP_JINJA=true
+      - LLAMACPP_METRICS=true
+      - LLAMACPP_MLOCK=false
+      - LLAMACPP_REASONING_FORMAT=none
+      - LLAMACPP_REASONING=off
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://127.0.0.1:8080/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 120s
+
+  llama-embed-server:
+    image: ${JARVIS_LLAMA_IMAGE:-ghcr.io/akr-byte/jarvis-llama:main}
+    container_name: jarvis-embed-server
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 30s
+    ports:
+      - "127.0.0.1:8082:8080"
+    volumes:
+      - ${MODEL_DIRECTORY:?Set MODEL_DIRECTORY to an absolute host path}:/models:ro
+    cpus: 0.20
+    mem_limit: 768m
+    pids_limit: 128
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      LLAMA_MODEL: ${NOMIC_EMBEDDING_GGUF:-/models/nomic-embed-text/nomic-embed-text-v1.5.Q8_0.gguf}
+      LLAMACPP_SLEEP_IDLE_SECONDS: ${EMBEDDING_SLEEP_IDLE_SECONDS:-0}
+      LLAMA_ALIAS: nomic-embed-text
+      LLAMA_CTX_SIZE: "8192"
+      LLAMA_EXTRA_ARGS: --embedding --pooling mean --batch-size 512 --ubatch-size 128
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://127.0.0.1:8080/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+      start_period: 120s
+
+  sd-server:
+    # Optional upstream engine; pull/start only with the image-generation profile.
+    profiles: ["image-generation"]
+    image: ${JARVIS_SD_IMAGE:-ghcr.io/akr-byte/jarvis-sd:main}
+    container_name: jarvis-sd-server
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 30s
+    ports:
+      - "${SD_BIND_HOST:-0.0.0.0}:${SD_SERVER_PORT:-8095}:8080"
+    volumes:
+      - ${MODEL_DIRECTORY:?Set MODEL_DIRECTORY to an absolute host path}:/models:ro
+    cpus: 2
+    mem_limit: 6g
+    pids_limit: 256
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      SD_SERVER_API_KEY: ${SD_SERVER_API_KEY:-}
+      SD_MODEL: ${SD_MODEL_PATH:-/models/stable-diffusion/sdxl_turbo-q4_0.gguf}
+      SD_THREADS: ${SD_THREADS:-2}
+      SD_CORS_ORIGINS: "${SD_CORS_ORIGINS:-http://127.0.0.1:8095,http://sd-server:8080}"
+      SD_ALLOW_NO_AUTH: ${SD_ALLOW_NO_AUTH:-0}
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f -H \"Authorization: Bearer $${SD_SERVER_API_KEY}\" http://127.0.0.1:8080/sdapi/v1/options || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 180s
+
+  # Always-available, lightweight OCR sidecar. Model-free Tesseract runtime.
+  ocr-server:
+    build:
+      context: ./modules/ocr-server
+      dockerfile: Dockerfile
+    image: jarvis-ocr-server
+    container_name: jarvis-ocr-server
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 10s
+    ports:
+      - "127.0.0.1:${OCR_SERVER_PORT:-8096}:8080"
+    cpus: 0.10
+    mem_limit: 384m
+    pids_limit: 64
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,noexec,nosuid
+    environment:
+      OCR_API_KEY: ${OCR_API_KEY:-}
+      OCR_MAX_UPLOAD_MIB: ${OCR_MAX_UPLOAD_MIB:-10}
+      OCR_DEFAULT_LANG: ${OCR_DEFAULT_LANG:-eng}
+      OMP_THREAD_LIMIT: "1"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  jarvis-inference:
+    image: jarvis-inference
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: gateway
+    container_name: jarvis-inference
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 30s
+    env_file:
+      - .env
+    depends_on:
+      llama-small-server:
+        condition: service_healthy
+      llama-embed-server:
+        condition: service_healthy
+    ports:
+      - "${INFERENCE_BIND_HOST:-0.0.0.0}:${INFERENCE_PORT:-8080}:8080"
+    cpus: 0.40
+    mem_limit: 512m
+    pids_limit: 128
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp:size=128m,noexec,nosuid
+    volumes:
+      - ${INFERENCE_PROVIDERS_CONFIG_HOST:-./config/providers.yaml}:/etc/jarvis/providers.yaml:ro
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+    environment:
+      BACKEND_HTTP_TIMEOUT_SECONDS: "600"
+      CHAT_TIMEOUT_SECONDS: "600"
+      CIRCUIT_FAILURE_THRESHOLD: "3"
+      CIRCUIT_RECOVERY_SECONDS: "15"
+      RATE_LIMIT_REQUESTS: "${RATE_LIMIT_REQUESTS:-1200}"
+      RATE_LIMIT_WINDOW_SECONDS: "${RATE_LIMIT_WINDOW_SECONDS:-60}"
+      EMBEDDING_TIMEOUT_SECONDS: "30"
+      INFERENCE_ALLOW_INSECURE_NO_AUTH: "false"
+      MAX_CONCURRENT_REQUESTS: "2"
+      MAX_CONTEXT_LENGTH: "32768"
+      MAX_EMBEDDING_BATCH_SIZE: "16"
+      MAX_LOADED_MODELS: "1"
+      MAX_OUTPUT_TOKENS: "2048"
+      MAX_QUEUE_SIZE: "64"
+      MEMORY_BUDGET_GB: "6"
+      MEMORY_HEADROOM_GB: "1.5"
+      MODEL_REFRESH_SECONDS: "15"
+      QUEUE_TIMEOUT_SECONDS: "300"
+      SHUTDOWN_TIMEOUT_SECONDS: "30"
+      STREAM_TIMEOUT_SECONDS: "300"
+      LLAMACPP_URL: http://llama-small-server:8080
+      OCR_SERVER_URL: http://ocr-server:8080
+      OCR_API_KEY: ${OCR_API_KEY:-}
+      OCR_MAX_UPLOAD_MIB: ${OCR_MAX_UPLOAD_MIB:-10}
+      SD_SERVER_URL: http://sd-server:8080
+      SD_SERVER_API_KEY: ${SD_SERVER_API_KEY:-}
+      SD_TIMEOUT_SECONDS: ${SD_TIMEOUT_SECONDS:-600}
+      SD_CORS_ORIGINS: "${SD_CORS_ORIGINS:-http://127.0.0.1:8095,http://sd-server:8080}"
+      INFERENCE_PROVIDERS_CONFIG: /etc/jarvis/providers.yaml

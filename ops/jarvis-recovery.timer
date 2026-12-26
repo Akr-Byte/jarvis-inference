@@ -1,0 +1,10 @@
+[Unit]
+Description=Check Jarvis inference container health periodically
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=5min
+Unit=jarvis-recovery.service
+
+[Install]
+WantedBy=timers.target
