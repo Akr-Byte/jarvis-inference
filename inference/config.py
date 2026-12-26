@@ -236,7 +236,8 @@ class Settings:
     # origin the entrypoint allowlists for cross-container workers.
     sd_cors_origin: str = field(
         default_factory=lambda: (
-            os.getenv("SD_CORS_ORIGIN", "http://host.docker.internal:8095").strip()
+            os.getenv("SD_CORS_ORIGIN", "").strip()
+            or (os.getenv("SD_CORS_ORIGINS", "").split(",")[0].strip())
             or "http://host.docker.internal:8095"
         )
     )
