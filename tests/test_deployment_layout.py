@@ -84,10 +84,14 @@ def test_example_provider_document_is_valid_and_opt_in() -> None:
     document = parse_provider_document(raw, source="providers.example.yaml")
 
     assert document.providers["local"].required is True
+    assert document.providers["embed"].required is False
+    assert document.providers["embed"].base_url == "http://llama-embed-server:8080"
     assert document.providers["remote"].required is False
     assert document.providers["remote"].connect_timeout_seconds == 30
     assert document.models["remote-chat"].fallback == ("local-chat",)
-    assert document.default_embedding_model == "text-embedding-3-small"
+    assert document.models["nomic-embed-text"].provider == "embed"
+    assert document.default_embedding_model == "nomic-embed-text"
+    assert document.aliases["embeddings"] == "nomic-embed-text"
 
     env_example = (ROOT / ".env.example").read_text(encoding="utf-8")
     assert "INFERENCE_PROVIDERS_CONFIG=" not in env_example

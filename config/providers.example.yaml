@@ -23,6 +23,13 @@ providers:
     # circuit_failure_threshold: 3
     # circuit_recovery_seconds: 15
 
+  # Dedicated local embedding engine (docker-compose.yml / lightweight profile).
+  embed:
+    type: llamacpp
+    base_url: http://llama-embed-server:8080
+    required: false
+    max_concurrency: 4
+
   # Optional sd-server image passthrough (single loaded checkpoint).
   sd:
     type: llamacpp
@@ -150,6 +157,12 @@ models:
     # Capability enforcement is honored: declare what the upstream supports.
     capabilities: [chat, streaming, structured_output, tools, reasoning, vision, ocr, reranking]
 
+  nomic-embed-text:
+    provider: embed
+    upstream_model: nomic-embed-text
+    context_length: 8192
+    capabilities: [embeddings]
+
   sd-image:
     provider: sd
     upstream_model: sdxl-turbo
@@ -221,7 +234,7 @@ aliases:
   default: local-chat
   automation: local-chat
   coding: local-chat
-  embeddings: text-embedding-3-small
+  embeddings: nomic-embed-text
   image: sd-image
   video: kling-text-to-video
   speech: speech-local
@@ -245,7 +258,8 @@ workloads:
   advanced_reasoning:   { role: remote,  policy: local_first }
   sensitive_private:    { role: smaller, policy: local_only }
 
-embedding_model: text-embedding-3-small
+# Local default embedding model (matches the bundled llama-embed-server).
+embedding_model: nomic-embed-text
 
 # Optional accelerated embedding route (enable the accelerated-embeddings
 # Compose profile and supply a compatible ONNX model first):

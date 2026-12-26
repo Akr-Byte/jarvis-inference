@@ -19,7 +19,7 @@ command -v curl >/dev/null || fail "curl is required."
 if [[ ! -f .env ]]; then
   cp .env.lightweight.example .env
   chmod 600 .env
-  echo "Created .env. Set INFERENCE_API_KEY and SD_SERVER_API_KEY, then rerun."
+  echo "Created .env. Set INFERENCE_API_KEY (and SD_SERVER_API_KEY for image mode), then rerun."
   exit 1
 fi
 api_key="$(sed -n 's/^INFERENCE_API_KEY=//p' .env | tail -n1 | tr -d '\r')"
