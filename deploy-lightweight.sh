@@ -10,9 +10,10 @@ for arg in "$@"; do
   case "$arg" in
     ""|--text) MODE="text" ;;
     --image-generation) MODE="image" ;;
+    --with-sd) MODE="text+sd" ;;
     --build-engines) BUILD_ENGINES="true" ;;
-    -h|--help) echo "Usage: $0 [--text|--image-generation] [--build-engines]"; exit 0 ;;
-    *) echo "Usage: $0 [--text|--image-generation] [--build-engines]" >&2; exit 2 ;;
+    -h|--help) echo "Usage: $0 [--text|--image-generation|--with-sd] [--build-engines]"; exit 0 ;;
+    *) echo "Usage: $0 [--text|--image-generation|--with-sd] [--build-engines]" >&2; exit 2 ;;
   esac
 done
 fail() { echo "ERROR: $*" >&2; exit 1; }
@@ -55,7 +56,9 @@ if [[ "$MODE" == "image" ]]; then
   exit 0
 fi
 
-"${COMPOSE[@]}" stop sd-server >/dev/null 2>&1 || true
+if [[ "$MODE" == "text" ]]; then
+  "${COMPOSE[@]}" stop sd-server >/dev/null 2>&1 || true
+fi
 mapfile -t gguf_models < <(find "$MODEL_DIRECTORY" -maxdepth 3 -type f -name '*.gguf' | LC_ALL=C sort)
 (( ${#gguf_models[@]} > 0 )) || fail "No GGUF model found under $MODEL_DIRECTORY. Download Gemma and Nomic models first."
 "${COMPOSE[@]}" config --quiet
@@ -67,6 +70,17 @@ else
 fi
 "${COMPOSE[@]}" build jarvis-inference ocr-server
 "${COMPOSE[@]}" up -d llama-small-server llama-embed-server ocr-server jarvis-inference
+if [[ "$MODE" == "text+sd" ]]; then
+  sd_model="${SD_MODEL_PATH:-$MODEL_DIRECTORY/stable-diffusion/sdxl_turbo-q4_0.gguf}"
+  [[ -f "$sd_model" ]] || fail "SDXL GGUF not found at $sd_model."
+  if [[ "$BUILD_ENGINES" == "true" ]]; then
+    echo "Building SD runtime image locally from modules/stable-diffusion"
+    docker build -t "${JARVIS_SD_IMAGE:-ghcr.io/akr-byte/jarvis-sd:main}" modules/stable-diffusion
+  else
+    "${COMPOSE[@]}" --profile image-generation pull sd-server || echo "WARN: could not pull SD image; use --build-engines if missing"
+  fi
+  "${COMPOSE[@]}" --profile image-generation up -d sd-server
+fi
 port="${INFERENCE_PORT:-8080}"
 for _ in {1..90}; do
   if curl -fsS "http://127.0.0.1:$port/ready" >/dev/null 2>&1; then
