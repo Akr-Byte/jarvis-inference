@@ -66,6 +66,18 @@ jobs:
           curl -fsS http://127.0.0.1:18096/health | grep -q '"engine":"tesseract"'
           python -c "from PIL import Image; Image.new('RGB', (32, 32), 'white').save('/tmp/ocr-smoke.png')"
           curl -fsS -F "file=@/tmp/ocr-smoke.png" http://127.0.0.1:18096/ocr | grep -q '"engine":"tesseract"'
+      - name: Smoke-test optional ONNX embedding runtime
+        run: |
+          docker build --build-arg EMBEDDING_ENGINE=onnx -t jarvis-embedding:ci modules/embedding-server
+          docker run -d --name jarvis-embedding-ci -p 127.0.0.1:18097:8080 jarvis-embedding:ci
+          trap 'docker rm -f jarvis-embedding-ci >/dev/null 2>&1 || true' EXIT
+          for attempt in {1..20}; do
+            if curl -fsS http://127.0.0.1:18097/health >/dev/null; then break; fi
+            sleep 2
+          done
+          curl -fsS http://127.0.0.1:18097/health | grep -q '"engine":"onnx"'
+          curl -fsS http://127.0.0.1:18097/v1/models | grep -q local-embedding
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' -d '{"model":"wrong","input":"test"}' http://127.0.0.1:18097/v1/embeddings)" = 400
       - run: python -m pytest -q --cov=inference --cov-report=term-missing --cov-fail-under=70
       - name: Write commit-bound certification manifest
         if: always()
