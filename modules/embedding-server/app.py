@@ -88,6 +88,16 @@ def encode(runtime, texts):
     return result
 
 
+async def run_blocking(fn, *args):
+    """Keep the worker lease until native inference actually finishes on disconnect."""
+    task = asyncio.create_task(asyncio.to_thread(fn, *args))
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        await task
+        raise
+
+
 async def reap():
     global _runtime
     while True:
@@ -131,15 +141,15 @@ async def embeddings(req: EmbeddingRequest):
     if req.model != MODEL_ID:
         raise HTTPException(400, "Unknown model")
     texts = [req.input] if isinstance(req.input, str) else req.input
-    if not texts or len(texts) > BATCH:
+    if not texts or len(texts) > BATCH or any(len(t) > 65536 for t in texts):
         raise HTTPException(400, "Invalid batch size")
     if _lock.locked():
         raise HTTPException(429, "Embedding worker busy")
     async with _lock:
         try:
             if _runtime is None:
-                _runtime = await asyncio.to_thread(load)
-            vectors = await asyncio.to_thread(encode, _runtime, texts)
+                _runtime = await run_blocking(load)
+            vectors = await run_blocking(encode, _runtime, texts)
             _last_used = time.monotonic()
         except Exception as exc:
             raise HTTPException(503, "Embedding engine unavailable") from exc

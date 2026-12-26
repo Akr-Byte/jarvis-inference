@@ -57,3 +57,47 @@ curl -fsS http://127.0.0.1:8096/health
 ```
 
 Use `docker-compose.yml` instead for the full deployment.
+## Optional accelerated embeddings (experimental)
+
+Both Compose profiles include the opt-in `accelerated-embeddings` service.
+It is an alternative embedding engine, not a replacement for the default Nomic
+llama.cpp service. It supports ONNX Runtime CPU (`EMBEDDING_ENGINE=onnx`) or
+OpenVINO CPU (`EMBEDDING_ENGINE=openvino`), built separately to avoid loading
+both runtimes. This is **embedding-only**, not a chat or image backend.
+
+Prepare a compatible ONNX text encoder and tokenizer under
+`$MODEL_DIRECTORY/embedding-onnx/` as `model.onnx` and `tokenizer.json`.
+The encoder must accept int64 input_ids and optionally attention_mask and
+token_type_ids, and export either sentence_embedding or last_hidden_state.
+The service uses masked mean pooling for the latter and L2 normalization.
+Model-specific prompts and pooling must be validated against the original
+model before replacing existing embeddings; do not mix vectors from different
+models in one index. No weights are downloaded at startup.
+
+```bash
+# Full host; defaults to ONNX Runtime
+./deploy-full.sh --with-accelerated-embeddings
+
+# Lightweight: explicitly opt in only with sufficient spare RAM
+EMBEDDING_ENGINE=onnx docker compose -f docker-compose.lightweight.yml \
+  --profile accelerated-embeddings up -d --build embedding-accelerated
+```
+
+Set `EMBEDDING_ENGINE=openvino` in .env and rebuild to use OpenVINO.
+Configure an optional OpenAI-compatible provider at
+`http://embedding-accelerated:8080/v1` with model ID
+`local-embedding` (or EMBEDDING_MODEL_ID), capability `embeddings`, and
+max_concurrency 1. Route only the desired embedding model to it. Set the
+gateway embedding batch limit no higher than EMBEDDING_BATCH_SIZE (default 8).
+The service lazy-loads on first request, serializes inference, and drops its
+runtime after EMBEDDING_IDLE_SECONDS (default 300; 0 disables eviction).
+CPU and memory ceilings are configurable with EMBEDDING_CPUS and
+EMBEDDING_MEMORY. The lightweight VM should not run this alongside all
+existing engines without measuring peak memory first.
+
+Health checks report model presence, not a guarantee of successful inference.
+Container restart policies recover exited processes; Docker does not restart a
+merely unhealthy container automatically. The gateway's circuit breakers
+protect requests but do not restart external containers. SDXL remains
+available in both profiles and is started on demand; lightweight image mode
+stops the other engines to avoid contention.

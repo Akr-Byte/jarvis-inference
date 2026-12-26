@@ -1368,6 +1368,7 @@ class Scheduler:
             acquired = True
             self._dequeue()
             queued = False
+            admit_request()
             yield
         finally:
             if acquired:

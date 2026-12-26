@@ -5,13 +5,14 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$ROOT"
 COMPOSE=(docker compose -f docker-compose.yml)
 PROFILES=()
-usage() { echo "Usage: $0 [--with-image-generation] [--with-moe] [--with-audio] [--with-video] [--with-ollama]"; }
+usage() { echo "Usage: $0 [--with-image-generation] [--with-moe] [--with-audio] [--with-video] [--with-ollama] [--with-accelerated-embeddings]"; }
 for arg in "$@"; do
   case "$arg" in
     --with-image-generation) PROFILES+=(--profile image-generation) ;;
     --with-moe) PROFILES+=(--profile moe) ;;
     --with-audio) PROFILES+=(--profile audio) ;;
     --with-video) PROFILES+=(--profile video) ;;
+    --with-accelerated-embeddings) PROFILES+=(--profile accelerated-embeddings) ;;
     --with-ollama) PROFILES+=(--profile ollama) ;;
     -h|--help) usage; exit 0 ;;
     *) usage >&2; exit 2 ;;

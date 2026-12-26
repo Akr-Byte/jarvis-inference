@@ -246,3 +246,17 @@ workloads:
   sensitive_private:    { role: smaller, policy: local_only }
 
 embedding_model: text-embedding-3-small
+
+# Optional accelerated embedding route (enable the accelerated-embeddings
+# Compose profile and supply a compatible ONNX model first):
+# providers:
+#   accelerated:
+#     type: openai
+#     base_url: http://embedding-accelerated:8080/v1
+#     required: false
+#     max_concurrency: 1
+# models:
+#   accelerated-embedding:
+#     provider: accelerated
+#     upstream_model: local-embedding
+#     capabilities: [embeddings]
