@@ -1,14 +1,9 @@
 name: SD Server Build
 
-# sd.cpp is a full C++ compile (~26 min on GH runners) and is NOT needed by
-# the gateway test suite (see ci.yml). Build it only when the sd module
-# changes, plus a weekly schedule to catch base-image/toolchain drift.
-# Publishes immutable SHA + moving main tags on main.
+# sd.cpp is a full C++ compile (~26 min) and not needed by gateway tests.
+# Build/verify on module changes (main/manual/schedule); publish on main.
+# PRs skip this workflow to keep feedback fast (same pattern as heavy CI builds).
 on:
-  pull_request:
-    paths:
-      - "modules/stable-diffusion/**"
-      - ".github/workflows/sd-build.yml"
   push:
     branches: [main]
     paths:
@@ -18,8 +13,6 @@ on:
     - cron: "23 5 * * 1"
   workflow_dispatch:
 
-# Cancel superseded runs when a newer commit lands on the same branch
-# (group key normalizes PR vs push refs to the branch name).
 concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: true
