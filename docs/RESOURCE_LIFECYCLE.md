@@ -50,3 +50,19 @@ independent containers. Compose memory limits and exclusive lightweight
 image mode remain the primary host resource controls. Idle sleep depends on
 the upstream engine; SDXL still loads when its container starts. Optional
 ONNX/OpenVINO support is for embeddings, not chat or SDXL.
+
+### Install the optional recovery timer
+
+On the Docker host, edit the checkout path in `ops/jarvis-recovery.service`,
+then install and enable the timer (requires administrator access):
+
+```bash
+sudo install -m 644 ops/jarvis-recovery.service /etc/systemd/system/
+sudo install -m 644 ops/jarvis-recovery.timer /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now jarvis-recovery.timer
+systemctl list-timers jarvis-recovery.timer
+```
+
+The timer runs every five minutes. It is not enabled automatically. To stop
+recovery, disable the timer. The service runs with host Docker privileges.
