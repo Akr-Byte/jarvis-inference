@@ -1,6 +1,6 @@
 name: SD Server Build
 
-# sd.cpp is a full C++ compile (~26 min) and not needed by gateway tests.
+# Uses official sd.cpp release binary (no source compile).
 # Build/verify on module changes (main/manual/schedule); publish on main.
 # PRs skip this workflow to keep feedback fast (same pattern as heavy CI builds).
 on:
@@ -28,7 +28,7 @@ env:
 jobs:
   sd-server-build:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7.0.1
       - name: Set up Docker Buildx
