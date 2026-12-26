@@ -156,6 +156,10 @@ free -h
 Use `./deploy-lightweight.sh --text` to return to exclusive text mode (stops SD). Monitor memory pressure;
 if the host swaps heavily, return to exclusive mode or reduce `LLAMA_CTX_SIZE`/`MAX_CONTEXT_LENGTH`.
 
+If `sd` shows unhealthy in the gateway UI but `jarvis-sd-server` is healthy, ensure `config/providers.yaml`
+has `api_key_env: SD_SERVER_API_KEY` under the `sd` provider (and `SD_SERVER_API_KEY` is set in `.env`), then
+restart `jarvis-inference`.
+
 ## Scheduled task integration
 
 OCR is exposed as a small local sidecar (`POST /ocr`, multipart field `file`) at `http://127.0.0.1:8096`. Set `OCR_API_KEY` in `.env` and send it as `Authorization: Bearer ...`; omit the key only on a host-local, trusted deployment. `GET /health` is unauthenticated for container health checks. The service enforces an upload-size limit and uses Tesseract language packs installed in the image (English, Bengali and Thai; English by default). Pass `lang=eng+ben` for mixed-language pages. It is independent of the LLM lifecycle.
