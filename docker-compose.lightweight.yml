@@ -247,3 +247,10 @@ services:
       SD_TIMEOUT_SECONDS: ${SD_TIMEOUT_SECONDS:-600}
       SD_CORS_ORIGINS: "${SD_CORS_ORIGINS:-http://127.0.0.1:8095,http://sd-server:8080}"
       INFERENCE_PROVIDERS_CONFIG: /etc/jarvis/providers.yaml
+
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/ready', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 25s
