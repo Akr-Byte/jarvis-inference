@@ -137,6 +137,14 @@ If the VM has enough RAM/swap (recommended: 10–12 GiB RAM + 8–16 GiB swap), 
 text/embedding/OCR/gateway running and start SD too:
 
 ```bash
+./deploy-lightweight.sh --with-sd
+# or build engine images locally when GHCR is unavailable:
+./deploy-lightweight.sh --with-sd --build-engines
+```
+
+Manual equivalent:
+
+```bash
 # build SD image locally only if missing/unavailable from GHCR
 docker build -t ${JARVIS_SD_IMAGE:-ghcr.io/akr-byte/jarvis-sd:main} modules/stable-diffusion
 
@@ -145,8 +153,8 @@ docker stats --no-stream
 free -h
 ```
 
-This bypasses the exclusive-mode script on purpose. Monitor memory pressure; if the host swaps heavily,
-return to exclusive mode or reduce `LLAMA_CTX_SIZE`/`MAX_CONTEXT_LENGTH`.
+Use `./deploy-lightweight.sh --text` to return to exclusive text mode (stops SD). Monitor memory pressure;
+if the host swaps heavily, return to exclusive mode or reduce `LLAMA_CTX_SIZE`/`MAX_CONTEXT_LENGTH`.
 
 ## Scheduled task integration
 

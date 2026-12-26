@@ -18,8 +18,8 @@ By default the script pulls published llama/SD runtime images from GHCR. Use `--
 The lightweight profile includes Gemma 3 4B, Nomic embeddings, the gateway, SDXL Turbo and Tesseract
 OCR. OCR stays available during normal inference. On 8 GiB hosts SDXL is demand-loaded and exclusive:
 `./deploy-lightweight.sh --image-generation` pauses text, embedding and OCR; `./deploy-lightweight.sh --text` restores them.
-On 10 GiB+ RAM hosts (with swap), SD can run alongside text/embedding/OCR via:
-`docker compose -f docker-compose.lightweight.yml --profile image-generation up -d sd-server` (build `modules/stable-diffusion` first if needed).
+On 10 GiB+ RAM hosts (with swap), SD can run alongside text/embedding/OCR via
+`./deploy-lightweight.sh --with-sd` (add `--build-engines` if GHCR is unavailable).
 
 ## Full deployment
 
