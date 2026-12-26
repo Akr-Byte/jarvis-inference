@@ -55,6 +55,7 @@ services:
     security_opt:
       - no-new-privileges:true
     environment:
+      - LLAMACPP_SLEEP_IDLE_SECONDS=${LLAMACPP_SLEEP_IDLE_SECONDS:-0}
       - LLAMA_MODEL_PATH=/models
       - LLAMA_MODEL=/models/gemma3-4b/gemma-3-4b-it-Q4_K_M.gguf
       - LLAMA_ALIAS=gemma3-4b
@@ -101,6 +102,7 @@ services:
       - no-new-privileges:true
     environment:
       LLAMA_MODEL: ${NOMIC_EMBEDDING_GGUF:-/models/nomic-embed-text/nomic-embed-text-v1.5.Q8_0.gguf}
+      LLAMACPP_SLEEP_IDLE_SECONDS: ${EMBEDDING_SLEEP_IDLE_SECONDS:-0}
       LLAMA_ALIAS: nomic-embed-text
       LLAMA_CTX_SIZE: "8192"
       LLAMA_EXTRA_ARGS: --embedding --pooling mean --batch-size 2048 --ubatch-size 512
@@ -131,6 +133,7 @@ services:
     security_opt:
       - no-new-privileges:true
     environment:
+      - LLAMACPP_SLEEP_IDLE_SECONDS=${LLAMACPP_SLEEP_IDLE_SECONDS:-0}
       - LLAMA_MODEL_PATH=/models
       - LLAMA_MODEL=/models/mellum-2.1-thinking/Mellum2.1-12B-A2.5B-Thinking-Q4_K_M.gguf
       - LLAMA_ALIAS=mellum-2.1-thinking
@@ -362,6 +365,9 @@ services:
       # llama-server runs as a separate container, so the gateway connects over HTTP
       # instead of spawning its own managed llama-server process.
       LLAMACPP_URL: http://llama-small-server:8080
+      OCR_SERVER_URL: http://ocr-server:8080
+      OCR_API_KEY: ${OCR_API_KEY:-}
+      OCR_MAX_UPLOAD_MIB: ${OCR_MAX_UPLOAD_MIB:-10}
       SD_SERVER_URL: http://sd-server:8080
       SD_SERVER_API_KEY: ${SD_SERVER_API_KEY:-}
       SD_TIMEOUT_SECONDS: ${SD_TIMEOUT_SECONDS:-600}

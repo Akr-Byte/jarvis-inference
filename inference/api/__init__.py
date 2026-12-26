@@ -48,6 +48,7 @@ for _route_module in (
     "metrics",
     "chat",
     "images",
+    "ocr",
     "audio",
     "tasks",
     "system_stats",
