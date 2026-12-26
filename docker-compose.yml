@@ -1,5 +1,38 @@
 name: jarvis-inference
 services:
+  # Optional ONNX-format embedding engine. Build only when explicitly enabled.
+  embedding-accelerated:
+    profiles: ["accelerated-embeddings"]
+    build:
+      context: ./modules/embedding-server
+      args:
+        EMBEDDING_ENGINE: ${EMBEDDING_ENGINE:-onnx}
+    image: jarvis-embedding-accelerated:${EMBEDDING_ENGINE:-onnx}
+    restart: unless-stopped
+    init: true
+    cpus: ${EMBEDDING_CPUS:-1}
+    mem_limit: ${EMBEDDING_MEMORY:-1536m}
+    pids_limit: 128
+    stop_grace_period: 30s
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - ${MODEL_DIRECTORY:?Set MODEL_DIRECTORY to an absolute host path}:/models:ro
+    environment:
+      EMBEDDING_ENGINE: ${EMBEDDING_ENGINE:-onnx}
+      EMBEDDING_MODEL_DIR: /models/embedding-onnx
+      EMBEDDING_MODEL_ID: ${EMBEDDING_MODEL_ID:-local-embedding}
+      EMBEDDING_THREADS: ${EMBEDDING_THREADS:-1}
+      EMBEDDING_BATCH_SIZE: ${EMBEDDING_BATCH_SIZE:-8}
+      EMBEDDING_MAX_TOKENS: ${EMBEDDING_MAX_TOKENS:-512}
+      EMBEDDING_IDLE_SECONDS: ${EMBEDDING_IDLE_SECONDS:-300}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,json; assert json.load(urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=3))['model_present']"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
   # Always-on small-model engine for automation workloads (Newsroom
   # rewrites, image-prompt planning, bulk generation). Gemma-3-4B Q4_K_M
   # (~2.7GB weights): roughly 2x the dense 9B's per-token speed on this CPU
