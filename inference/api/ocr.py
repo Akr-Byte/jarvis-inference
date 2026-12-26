@@ -42,8 +42,10 @@ async def gateway_ocr(
 
     try:
         async with scheduler.admit_service_task(
-            model="ocr", request_id=f"ocr-{uuid.uuid4().hex[:12]}",
-            kind="ocr", tenant=tenant,
+            model="ocr",
+            request_id=f"ocr-{uuid.uuid4().hex[:12]}",
+            kind="ocr",
+            tenant=tenant,
         ):
             response = await _await_until_disconnect(request, forward())
     except _ClientDisconnected:
