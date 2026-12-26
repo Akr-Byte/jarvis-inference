@@ -101,3 +101,5 @@ merely unhealthy container automatically. The gateway's circuit breakers
 protect requests but do not restart external containers. SDXL remains
 available in both profiles and is started on demand; lightweight image mode
 stops the other engines to avoid contention.
+
+See [Resource lifecycle and recovery](RESOURCE_LIFECYCLE.md) for gateway OCR, optional idle sleep and host-side recovery.
