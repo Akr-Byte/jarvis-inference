@@ -1,9 +1,12 @@
 name: SD Server Build
 
 # Uses official sd.cpp release binary (no source compile).
-# Build/verify on module changes (main/manual/schedule); publish on main.
-# PRs skip this workflow to keep feedback fast (same pattern as heavy CI builds).
+# Build/verify on module changes; publish on main.
 on:
+  pull_request:
+    paths:
+      - "modules/stable-diffusion/**"
+      - ".github/workflows/sd-build.yml"
   push:
     branches: [main]
     paths:
