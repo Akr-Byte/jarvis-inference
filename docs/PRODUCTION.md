@@ -13,7 +13,7 @@ export MODEL_DIRECTORY="$HOME/models"
 ./deploy-lightweight.sh
 ```
 
-The script pulls published llama/SD runtime images when available; if GHCR is unavailable it builds them locally from `modules/llama` / `modules/stable-diffusion`.
+The script pulls published llama/SD runtime images when available. Use `--build-engines` to build llama/SD locally from `modules/llama` / `modules/stable-diffusion` (or it falls back automatically if pull fails).
 
 The lightweight profile includes Gemma 3 4B, Nomic embeddings, the gateway, SDXL Turbo and Tesseract
 OCR. OCR stays available during normal inference. SDXL is demand-loaded and exclusive:

@@ -5,7 +5,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$ROOT"
 COMPOSE=(docker compose -f docker-compose.yml)
 PROFILES=()
-usage() { echo "Usage: $0 [--with-image-generation] [--with-moe] [--with-audio] [--with-video] [--with-ollama] [--with-accelerated-embeddings]"; }
+usage() { echo "Usage: $0 [--with-image-generation] [--with-moe] [--with-audio] [--with-video] [--with-ollama] [--with-accelerated-embeddings] [--build-engines]"; }
+BUILD_ENGINES="false"
 for arg in "$@"; do
   case "$arg" in
     --with-image-generation) PROFILES+=(--profile image-generation) ;;
@@ -14,6 +15,7 @@ for arg in "$@"; do
     --with-video) PROFILES+=(--profile video) ;;
     --with-accelerated-embeddings) PROFILES+=(--profile accelerated-embeddings) ;;
     --with-ollama) PROFILES+=(--profile ollama) ;;
+    --build-engines) BUILD_ENGINES="true" ;;
     -h|--help) usage; exit 0 ;;
     *) usage >&2; exit 2 ;;
   esac
@@ -42,14 +44,20 @@ if [[ ! -f config/providers.yaml ]]; then
   chmod 644 config/providers.yaml
 fi
 "${COMPOSE[@]}" "${PROFILES[@]}" config --quiet
-if ! "${COMPOSE[@]}" "${PROFILES[@]}" pull llama-small-server llama-embed-server; then
+if [[ "$BUILD_ENGINES" == "true" ]]; then
+  echo "Building llama runtime image locally from modules/llama"
+  docker build -t "${JARVIS_LLAMA_IMAGE:-ghcr.io/akr-byte/jarvis-llama:main}" modules/llama
+elif ! "${COMPOSE[@]}" "${PROFILES[@]}" pull llama-small-server llama-embed-server; then
   echo "WARN: could not pull llama runtime image; building locally from modules/llama"
   docker build -t "${JARVIS_LLAMA_IMAGE:-ghcr.io/akr-byte/jarvis-llama:main}" modules/llama
 fi
 if [[ " ${PROFILES[*]} " == *"image-generation"* ]]; then
   sd_key="$(sed -n 's/^SD_SERVER_API_KEY=//p' .env | tail -n1 | tr -d '\r')"
   [[ -n "$sd_key" && "$sd_key" != *'<'* ]] || fail "Set a real SD_SERVER_API_KEY in .env."
-  if ! "${COMPOSE[@]}" --profile image-generation pull sd-server; then
+  if [[ "$BUILD_ENGINES" == "true" ]]; then
+    echo "Building SD runtime image locally from modules/stable-diffusion"
+    docker build -t "${JARVIS_SD_IMAGE:-ghcr.io/akr-byte/jarvis-sd:main}" modules/stable-diffusion
+  elif ! "${COMPOSE[@]}" --profile image-generation pull sd-server; then
     echo "WARN: could not pull SD runtime image; building locally from modules/stable-diffusion"
     docker build -t "${JARVIS_SD_IMAGE:-ghcr.io/akr-byte/jarvis-sd:main}" modules/stable-diffusion
   fi

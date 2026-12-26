@@ -5,13 +5,16 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$ROOT"
 COMPOSE=(docker compose -f docker-compose.lightweight.yml)
 MODE="text"
-case "${1:-}" in
-  "") MODE="text" ;;
-  --text) MODE="text" ;;
-  --image-generation) MODE="image" ;;
-  -h|--help) echo "Usage: $0 [--text|--image-generation]"; exit 0 ;;
-  *) echo "Usage: $0 [--text|--image-generation]" >&2; exit 2 ;;
-esac
+BUILD_ENGINES="false"
+for arg in "$@"; do
+  case "$arg" in
+    ""|--text) MODE="text" ;;
+    --image-generation) MODE="image" ;;
+    --build-engines) BUILD_ENGINES="true" ;;
+    -h|--help) echo "Usage: $0 [--text|--image-generation] [--build-engines]"; exit 0 ;;
+    *) echo "Usage: $0 [--text|--image-generation] [--build-engines]" >&2; exit 2 ;;
+  esac
+done
 fail() { echo "ERROR: $*" >&2; exit 1; }
 command -v docker >/dev/null || fail "Docker is required."
 docker compose version >/dev/null 2>&1 || fail "Docker Compose v2 is required."
@@ -40,7 +43,10 @@ if [[ "$MODE" == "image" ]]; then
   [[ -n "$sd_key" && "$sd_key" != *'<'* ]] || fail "Set a real SD_SERVER_API_KEY in .env."
   "${COMPOSE[@]}" stop jarvis-inference llama-small-server llama-embed-server ocr-server || true
   "${COMPOSE[@]}" --profile image-generation config --quiet
-  if ! "${COMPOSE[@]}" --profile image-generation pull sd-server; then
+  if [[ "$BUILD_ENGINES" == "true" ]]; then
+    echo "Building SD runtime image locally from modules/stable-diffusion"
+    docker build -t "${JARVIS_SD_IMAGE:-ghcr.io/akr-byte/jarvis-sd:main}" modules/stable-diffusion
+  elif ! "${COMPOSE[@]}" --profile image-generation pull sd-server; then
     echo "WARN: could not pull SD runtime image; building locally from modules/stable-diffusion"
     docker build -t "${JARVIS_SD_IMAGE:-ghcr.io/akr-byte/jarvis-sd:main}" modules/stable-diffusion
   fi
@@ -54,7 +60,10 @@ fi
 mapfile -t gguf_models < <(find "$MODEL_DIRECTORY" -maxdepth 3 -type f -name '*.gguf' | LC_ALL=C sort)
 (( ${#gguf_models[@]} > 0 )) || fail "No GGUF model found under $MODEL_DIRECTORY. Download Gemma and Nomic models first."
 "${COMPOSE[@]}" config --quiet
-if ! "${COMPOSE[@]}" pull llama-small-server llama-embed-server; then
+if [[ "$BUILD_ENGINES" == "true" ]]; then
+  echo "Building llama runtime image locally from modules/llama"
+  docker build -t "${JARVIS_LLAMA_IMAGE:-ghcr.io/akr-byte/jarvis-llama:main}" modules/llama
+elif ! "${COMPOSE[@]}" pull llama-small-server llama-embed-server; then
   echo "WARN: could not pull llama runtime image; building locally from modules/llama"
   docker build -t "${JARVIS_LLAMA_IMAGE:-ghcr.io/akr-byte/jarvis-llama:main}" modules/llama
 fi

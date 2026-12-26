@@ -115,7 +115,7 @@ Pull the prebuilt engine images and build only the Jarvis gateway:
 ./deploy-lightweight.sh
 ```
 
-If the GHCR llama/SD runtime images are unavailable, the deploy script falls back to local builds from `modules/llama` / `modules/stable-diffusion`.
+If GHCR llama/SD runtime images are unavailable, the script falls back to local builds. You can also force local engine builds explicitly with `./deploy-lightweight.sh --build-engines` (or `./deploy-lightweight.sh --image-generation --build-engines`).
 
 ## Run image generation (exclusive mode)
 
