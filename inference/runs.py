@@ -87,6 +87,10 @@ def tenant_token_events(
 
 
 def record_run(run: dict[str, Any]) -> dict[str, Any]:
+    error_code = run.get("error_code")
+    if error_code is None:
+        error_code = run.get("error")
+    error_message = run.get("error_message")
     item = {
         "run_id": run.get("run_id") or run.get("request_id") or "",
         "request_id": run.get("request_id") or run.get("run_id") or "",
@@ -117,7 +121,9 @@ def record_run(run: dict[str, Any]) -> dict[str, Any]:
         "tenant": run.get("tenant"),
         "actor": run.get("actor"),
         "source": run.get("source"),
-        "error": run.get("error"),
+        "error": run.get("error") if run.get("error") is not None else error_code,
+        "error_code": error_code,
+        "error_message": error_message,
         "usage": run.get("usage") or {},
         "timing": run.get("timing") or {},
     }

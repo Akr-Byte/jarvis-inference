@@ -52,7 +52,7 @@ def test_animated_style_is_default_preset():
 
 def test_dashboard_pages_and_system_stats_present():
     html = _html()
-    for page in ("dashboard", "runs", "models", "images", "playground", "system"):
+    for page in ("dashboard", "runs", "models", "images", "playground", "system", "tasks"):
         assert f'data-page="{page}"' in html, page
         assert f'href="#/{page}"' in html, page
     for element_id in (

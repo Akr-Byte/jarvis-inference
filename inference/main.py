@@ -23,6 +23,7 @@ from starlette.datastructures import Headers
 from inference.api import _setup_log_file_permissions, router
 from inference.api.audio import close_audio_clients
 from inference.api.images import close_sd_clients
+from inference.api.ocr import close_ocr_clients
 from inference.config import (
     _validate_limits,
     settings,
@@ -32,7 +33,7 @@ from inference.config import (
 from inference.errors import InferenceError
 from inference.llamacpp_runtime import runtime, validate_runtime_tuning
 from inference.scheduler import scheduler
-from inference.task_jobs import task_manager
+from inference.task_jobs import close_task_clients, task_manager
 
 
 def _ids_from_header_getter(get):
@@ -182,6 +183,14 @@ async def lifespan(_: FastAPI):
         pass
     try:
         await close_audio_clients()
+    except Exception:
+        pass
+    try:
+        await close_ocr_clients()
+    except Exception:
+        pass
+    try:
+        await close_task_clients()
     except Exception:
         pass
 

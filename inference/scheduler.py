@@ -112,6 +112,8 @@ class StreamLease:
     actor: str | None = None
     source: str | None = None
     circuit_trial_started: bool = False
+    terminal_status: str | None = None
+    error_code: str | None = None
 
     def cancel(self) -> None:
         """Cancel the task driving this stream, if it is still running."""
@@ -323,11 +325,13 @@ class Scheduler:
         tenant: str | None = None,
         actor: str | None = None,
         source: str | None = None,
+        deadline: float | None = None,
     ) -> str:
-        # One deadline governs both waits: previously each wait got a fresh
-        # queue_timeout budget, so worst-case queueing was 2x the configured
-        # limit despite the error message.
-        deadline = asyncio.get_running_loop().time() + settings.queue_timeout_seconds
+        # One deadline governs both waits (and any fallback re-acquire):
+        # previously each wait got a fresh queue_timeout budget, so worst-case
+        # queueing was 2x the configured limit despite the error message.
+        if deadline is None:
+            deadline = asyncio.get_running_loop().time() + settings.queue_timeout_seconds
         # Provider slot FIRST, global second: a request waiting on a busy
         # provider must not hold a global permit and starve other providers
         # (head-of-line blocking). It also keeps "global slots in use" equal
@@ -503,52 +507,61 @@ class Scheduler:
             self._model_active.pop(model, None)
         ACTIVE_MODEL.labels(model=model).set(count)
 
+    @staticmethod
+    def _prepare_budget_seconds() -> float:
+        """Upper bound for model load/prepare before execution starts."""
+        return min(max(0.0, settings.chat_timeout_seconds), 300.0)
+
     @property
     def stale_request_seconds(self) -> float:
         """Age after which an active slot must belong to an abandoned request.
 
-        Chat, stream and embedding calls are all bounded by wait_for timeouts,
-        so a slot held shortly beyond the longest of those timeouts can only be
-        a leaked stream whose cleanup never ran. Reclaim quickly enough that a
-        single abandoned stream cannot stall the only configured slot for
-        minutes.
+        A live request may spend the prepare budget (model load/availability)
+        and then its full execution timeout, so reclaiming at 1.1x execution
+        alone killed live requests on large prepare budgets. Embeddings add
+        their own execution timeout to the prepare budget.
         """
-        return 1.1 * max(settings.chat_timeout_seconds, settings.stream_timeout_seconds)
+        prepare = self._prepare_budget_seconds()
+        execution = max(
+            settings.chat_timeout_seconds,
+            settings.stream_timeout_seconds,
+            prepare + settings.embedding_timeout_seconds,
+        )
+        return 1.1 * (prepare + execution)
 
     def sweep_stale(self) -> list[str]:
         """Reclaim slots held by abandoned requests (GW-15).
 
-        Streams are swept on IDLE age (no chunk progress for longer than
-        1.1x the stream timeout), matching the per-chunk idle deadline in
-        the read loop: a stream still producing tokens is never killed for
-        being old, however long its total generation runs. Non-streaming
-        kinds use total age against their own timeouts. Returns swept keys.
+        Streams are swept on IDLE age (no chunk progress), matching the
+        per-chunk idle deadline in the read loop: a stream still producing
+        tokens is never killed for being old, however long its total
+        generation runs. Non-streaming kinds use total age against prepare +
+        execution budgets. Returns swept keys.
         """
         now = time.perf_counter()
         swept: list[str] = []
+        prepare_budget = self._prepare_budget_seconds()
         for slot_key, entry in list(self._active.items()):
             kind = entry.get("kind") or "chat"
             started = entry["started_monotonic"]
             if kind == "stream":
                 last = entry.get("last_progress_monotonic") or started
                 # No chunk yet -> the read loop allows the chat-timeout TTFT
-                # budget (prefill); only idle AFTER the first chunk is bounded
-                # by the stream timeout. Count chunks instead of comparing
-                # timestamps: started/last_progress are two separate clock
-                # reads and are never exactly equal.
+                # budget (prefill) after prepare; only idle AFTER the first
+                # chunk is bounded by the stream timeout. Count chunks instead
+                # of comparing timestamps: started/last_progress are two
+                # separate clock reads and are never exactly equal.
                 idle_limit = settings.stream_timeout_seconds
                 if int(entry.get("streamed_chunks") or 0) == 0:
-                    idle_limit = max(idle_limit, settings.chat_timeout_seconds)
+                    idle_limit = prepare_budget + max(idle_limit, settings.chat_timeout_seconds)
                 if now - last <= 1.1 * idle_limit:
                     continue
             elif kind == "embeddings":
-                # Model load/prepare alone can take up to min(chat, 300)s before
-                # the embedding call's own timeout starts; a 1.1x embedding
-                # timeout reclaimed live requests during cold loads.
-                load_budget = min(settings.chat_timeout_seconds, 300.0)
-                if now - started <= 1.1 * (settings.embedding_timeout_seconds + load_budget):
+                # Model load/prepare can consume the full prepare budget before
+                # the embedding call's own timeout starts.
+                if now - started <= 1.1 * (settings.embedding_timeout_seconds + prepare_budget):
                     continue
-            elif now - started <= 1.1 * settings.chat_timeout_seconds:
+            elif now - started <= 1.1 * (prepare_budget + settings.chat_timeout_seconds):
                 continue
             model = entry["model"]
             self._active.pop(slot_key, None)
@@ -664,6 +677,8 @@ class Scheduler:
         queue_seconds: float | None = None,
         time_to_first_token_seconds: float | None = None,
         wall_seconds: float | None = None,
+        kind: str = "chat",
+        record: bool = True,
     ) -> None:
         timing = data.get("_inference") or {}
         load = float(timing.get("load_seconds") or 0)
@@ -695,6 +710,8 @@ class Scheduler:
             completion / total_seconds if completion else (total / total_seconds if total else None)
         )
         total_tps = total / total_seconds if total else None
+        if not record:
+            return
         await arecord_run(
             {
                 "run_id": request_id or data.get("id") or "",
@@ -702,6 +719,7 @@ class Scheduler:
                 "model": model,
                 "provider": provider or "",
                 "status": status,
+                "kind": kind,
                 "stream": stream,
                 "tenant": tenant,
                 "actor": actor,
@@ -839,6 +857,10 @@ class Scheduler:
         inputs: list[str],
         request_id: str | None = None,
         source: str | None = None,
+        *,
+        tenant: str | None = None,
+        actor: str | None = None,
+        record: bool = True,
     ) -> list[list[float]]:
         if self._registry is None:
             if self.backend.name == "llama.cpp" and not settings.llamacpp_embeddings:
@@ -892,24 +914,25 @@ class Scheduler:
                     1,
                     (sum(len(str(item)) for item in inputs) + 2 * len(inputs)) // 3,
                 )
-                try:
-                    await arecord_run(
-                        {
-                            "run_id": request_id,
-                            "request_id": request_id,
-                            "model": model,
-                            "provider": route.provider,
-                            "status": "succeeded",
-                            "stream": False,
-                            "prompt_tokens": estimated_tokens,
-                            "total_tokens": estimated_tokens,
-                            "latency_ms": int((time.perf_counter() - _hit_started) * 1000),
-                            "kind": "embeddings",
-                            "source": source or "unknown",
-                        }
-                    )
-                except Exception:
-                    logger.debug("record_run failed for cached embeddings", exc_info=True)
+                if record:
+                    try:
+                        await arecord_run(
+                            {
+                                "run_id": request_id,
+                                "request_id": request_id,
+                                "model": model,
+                                "provider": route.provider,
+                                "status": "succeeded",
+                                "stream": False,
+                                "prompt_tokens": estimated_tokens,
+                                "total_tokens": estimated_tokens,
+                                "latency_ms": int((time.perf_counter() - _hit_started) * 1000),
+                                "kind": "embeddings",
+                                "source": source or "unknown",
+                            }
+                        )
+                    except Exception:
+                        logger.debug("record_run failed for cached embeddings", exc_info=True)
                 route.circuit.success()
                 self._record_circuit(route.circuit, route.provider)
                 REQUESTS.labels(model=model, status="success").inc()
@@ -961,24 +984,27 @@ class Scheduler:
                         1,
                         (sum(len(str(item)) for item in inputs) + 2 * len(inputs)) // 3,
                     )
-                    try:
-                        await arecord_run(
-                            {
-                                "run_id": request_id,
-                                "request_id": request_id,
-                                "model": model,
-                                "provider": route.provider,
-                                "status": "succeeded",
-                                "stream": False,
-                                "prompt_tokens": estimated_tokens,
-                                "total_tokens": estimated_tokens,
-                                "latency_ms": int((time.perf_counter() - started) * 1000),
-                                "kind": "embeddings",
-                                "source": source or "unknown",
-                            }
-                        )
-                    except Exception:
-                        pass
+                    if record:
+                        try:
+                            await arecord_run(
+                                {
+                                    "run_id": request_id,
+                                    "request_id": request_id,
+                                    "model": model,
+                                    "provider": route.provider,
+                                    "status": "succeeded",
+                                    "stream": False,
+                                    "prompt_tokens": estimated_tokens,
+                                    "total_tokens": estimated_tokens,
+                                    "latency_ms": int((time.perf_counter() - started) * 1000),
+                                    "kind": "embeddings",
+                                    "source": source or "unknown",
+                                    "tenant": tenant,
+                                    "actor": actor,
+                                }
+                            )
+                        except Exception:
+                            pass
                     route.circuit.success()
                     self._record_circuit(route.circuit, route.provider)
                     self._record_loaded(route)
@@ -996,22 +1022,23 @@ class Scheduler:
                     PROVIDER_REQUESTS.labels(
                         provider=route.provider, model=model, status="error"
                     ).inc()
-                    try:
-                        await arecord_run(
-                            {
-                                "run_id": request_id,
-                                "request_id": request_id,
-                                "model": model,
-                                "provider": route.provider,
-                                "status": "failed",
-                                "kind": "embeddings",
-                                "source": source or "unknown",
-                                "error": exc.code,
-                                "latency_ms": int((time.perf_counter() - started) * 1000),
-                            }
-                        )
-                    except Exception:
-                        pass
+                    if record:
+                        try:
+                            await arecord_run(
+                                {
+                                    "run_id": request_id,
+                                    "request_id": request_id,
+                                    "model": model,
+                                    "provider": route.provider,
+                                    "status": "failed",
+                                    "kind": "embeddings",
+                                    "source": source or "unknown",
+                                    "error": exc.code,
+                                    "latency_ms": int((time.perf_counter() - started) * 1000),
+                                }
+                            )
+                        except Exception:
+                            pass
                     raise
                 except TimeoutError as exc:
                     error = InferenceError(
@@ -1025,22 +1052,27 @@ class Scheduler:
                     PROVIDER_REQUESTS.labels(
                         provider=route.provider, model=model, status="error"
                     ).inc()
-                    try:
-                        await arecord_run(
-                            {
-                                "run_id": request_id,
-                                "request_id": request_id,
-                                "model": model,
-                                "provider": route.provider,
-                                "status": "failed",
-                                "kind": "embeddings",
-                                "source": source or "unknown",
-                                "error": error.code,
-                                "latency_ms": int((time.perf_counter() - started) * 1000),
-                            }
-                        )
-                    except Exception:
-                        pass
+                    if record:
+                        try:
+                            await arecord_run(
+                                {
+                                    "run_id": request_id,
+                                    "request_id": request_id,
+                                    "model": model,
+                                    "provider": route.provider,
+                                    "status": "failed",
+                                    "kind": "embeddings",
+                                    "source": source or "unknown",
+                                    "tenant": tenant,
+                                    "actor": actor,
+                                    "error_code": error.code,
+                                    "error_message": str(error)[:300],
+                                    "error": error.code,
+                                    "latency_ms": int((time.perf_counter() - started) * 1000),
+                                }
+                            )
+                        except Exception:
+                            pass
                     raise error from exc
                 except asyncio.CancelledError:
                     CANCELLED_REQUESTS.labels(kind="embedding").inc()
@@ -1053,22 +1085,27 @@ class Scheduler:
                     PROVIDER_REQUESTS.labels(
                         provider=route.provider, model=model, status="error"
                     ).inc()
-                    try:
-                        await arecord_run(
-                            {
-                                "run_id": request_id,
-                                "request_id": request_id,
-                                "model": model,
-                                "provider": route.provider,
-                                "status": "failed",
-                                "kind": "embeddings",
-                                "source": source or "unknown",
-                                "error": error.code,
-                                "latency_ms": int((time.perf_counter() - started) * 1000),
-                            }
-                        )
-                    except Exception:
-                        pass
+                    if record:
+                        try:
+                            await arecord_run(
+                                {
+                                    "run_id": request_id,
+                                    "request_id": request_id,
+                                    "model": model,
+                                    "provider": route.provider,
+                                    "status": "failed",
+                                    "kind": "embeddings",
+                                    "source": source or "unknown",
+                                    "tenant": tenant,
+                                    "actor": actor,
+                                    "error_code": error.code,
+                                    "error_message": str(error)[:300],
+                                    "error": error.code,
+                                    "latency_ms": int((time.perf_counter() - started) * 1000),
+                                }
+                            )
+                        except Exception:
+                            pass
                     raise error from exc
                 finally:
                     LATENCY.labels(model=model).observe(time.perf_counter() - started)
@@ -1099,6 +1136,8 @@ class Scheduler:
         actor: str | None = None,
         source: str | None = None,
         allow_fallback: bool = True,
+        kind: str = "chat",
+        record: bool = True,
     ) -> dict[str, Any]:
         model = str(payload.get("model") or settings.default_model)
         model_manager.validate_chat(model)
@@ -1117,7 +1156,14 @@ class Scheduler:
         while True:
             try:
                 return await self._chat_once(
-                    route, payload, request_id, tenant=tenant, actor=actor, source=source
+                    route,
+                    payload,
+                    request_id,
+                    tenant=tenant,
+                    actor=actor,
+                    source=source,
+                    kind=kind,
+                    record=record,
                 )
             except InferenceError as exc:
                 fallback = self._fallback_route(route, attempted, exc) if allow_fallback else None
@@ -1175,6 +1221,9 @@ class Scheduler:
         tenant: str | None = None,
         actor: str | None = None,
         source: str | None = None,
+        *,
+        kind: str = "chat",
+        record: bool = True,
     ) -> dict[str, Any]:
         model = route.model
         payload = self._apply_sampling_defaults(payload, route)
@@ -1248,6 +1297,8 @@ class Scheduler:
                         actor=actor,
                         wall_seconds=max(0.0, time.perf_counter() - started),
                         queue_seconds=max(0.0, time.perf_counter() - enqueued),
+                        kind=kind,
+                        record=record,
                     )
                     REQUESTS.labels(model=model, status="success").inc()
                     PROVIDER_REQUESTS.labels(
@@ -1403,6 +1454,7 @@ class Scheduler:
         request_id = request_id or self._new_request_id()
         self._enqueue()
         enqueued = time.perf_counter()
+        queue_deadline = asyncio.get_running_loop().time() + settings.queue_timeout_seconds
         acquired = False
         queued = True
         lease_created = False
@@ -1417,6 +1469,7 @@ class Scheduler:
                 tenant=tenant,
                 actor=actor,
                 source=source,
+                deadline=queue_deadline,
             )
             acquired = True
             self._dequeue()
@@ -1454,6 +1507,12 @@ class Scheduler:
                     )
                     payload = dict(payload)
                     payload.setdefault("max_tokens", settings.max_output_tokens)
+                    # Re-enter the queue for the fallback route and keep the
+                    # original deadline so failover cannot extend queueing
+                    # beyond queue_timeout_seconds. The queue token is
+                    # released by the finally block if acquisition fails.
+                    self._enqueue()
+                    queued = True
                     slot_key = await self._acquire_slot(
                         route.model,
                         enqueued,
@@ -1463,8 +1522,11 @@ class Scheduler:
                         tenant=tenant,
                         actor=actor,
                         source=source,
+                        deadline=queue_deadline,
                     )
                     acquired = True
+                    self._dequeue()
+                    queued = False
             try:
                 admit_request()
             except InferenceError:

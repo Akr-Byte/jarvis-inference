@@ -241,6 +241,18 @@ class Settings:
             or "http://host.docker.internal:8095"
         )
     )
+    # Always-available OCR sidecar fronted by this gateway.
+    ocr_server_url: str = field(
+        default_factory=lambda: (
+            os.getenv("OCR_SERVER_URL", "http://ocr-server:8080").strip().rstrip("/")
+            or "http://ocr-server:8080"
+        )
+    )
+    ocr_api_key: str = field(default_factory=lambda: os.getenv("OCR_API_KEY", "").strip())
+    ocr_timeout_seconds: float = field(
+        default_factory=lambda: _env_float("OCR_TIMEOUT_SECONDS", 120.0)
+    )
+    ocr_max_upload_mib: int = field(default_factory=lambda: _env_int("OCR_MAX_UPLOAD_MIB", 10))
     # Optional speech synthesis engine (TTS) fronted by this gateway.
     tts_server_url: str = field(
         default_factory=lambda: (
@@ -624,6 +636,7 @@ def _validate_limits() -> None:
         ("CHAT_TIMEOUT_SECONDS", settings.chat_timeout_seconds),
         ("STREAM_TIMEOUT_SECONDS", settings.stream_timeout_seconds),
         ("EMBEDDING_TIMEOUT_SECONDS", settings.embedding_timeout_seconds),
+        ("OCR_TIMEOUT_SECONDS", settings.ocr_timeout_seconds),
         ("SHUTDOWN_TIMEOUT_SECONDS", settings.shutdown_timeout_seconds),
     ):
         if value is None or value <= 0:

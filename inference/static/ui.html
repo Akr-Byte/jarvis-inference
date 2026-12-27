@@ -23,6 +23,7 @@ nav a{color:#9aa3b2;text-decoration:none;padding:6px 12px;border-radius:999px;bo
     <a href="#/images" data-page-link="images">Images</a>
     <a href="#/playground" data-page-link="playground">Playground</a>
     <a href="#/system" data-page-link="system">System</a>
+    <a href="#/tasks" data-page-link="tasks">Tasks</a>
   </nav>
   <div class="row">
     <label class="small"><input id="autoRefresh" type="checkbox" checked /> auto-refresh</label>
@@ -66,6 +67,16 @@ nav a{color:#9aa3b2;text-decoration:none;padding:6px 12px;border-radius:999px;bo
     <h2>Running tasks <span class="muted small">(live — ~tokens counts streamed chunks, ≈1 chunk per token, until the final usage arrives)</span></h2>
     <div id="activeError"></div>
     <div id="active"><p class="muted">Loading…</p></div>
+  </section>
+
+  <section class="card">
+    <h2>Capabilities</h2>
+    <div id="capabilities"><p class="muted">Loading…</p></div>
+  </section>
+
+  <section class="card">
+    <h2>Audio status</h2>
+    <div id="audioStatus"><p class="muted">Loading…</p></div>
   </section>
 
   </div>
@@ -149,12 +160,54 @@ nav a{color:#9aa3b2;text-decoration:none;padding:6px 12px;border-radius:999px;bo
     <div id="sysContext"><p class="muted">Loading…</p></div>
   </section>
   </div>
+  <div data-page="tasks" style="display:none">
+  <section class="card">
+    <h2>Unified tasks</h2>
+    <div class="row">
+      <label class="f">Kind
+        <select id="taskKind">
+          <option value="chat">chat</option>
+          <option value="embedding">embedding</option>
+          <option value="ocr">ocr</option>
+          <option value="vision">vision</option>
+          <option value="image_generation">image_generation</option>
+          <option value="audio_speech">audio_speech</option>
+          <option value="audio_transcription">audio_transcription</option>
+          <option value="reranking">reranking</option>
+          <option value="image_editing">image_editing</option>
+          <option value="video_generation">video_generation</option>
+          <option value="image_to_video">image_to_video</option>
+          <option value="text_to_video">text_to_video</option>
+          <option value="batch">batch</option>
+        </select>
+      </label>
+      <label class="f">Model (optional)<input id="taskModel" placeholder="model id (optional)"></label>
+      <label class="f">Input (JSON object)<textarea id="taskInput">{"prompt":"hello"}</textarea></label>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <button id="taskSubmitBtn" onclick="submitTask()">Submit task</button>
+      <span id="taskSubmitMeta" class="muted small"></span>
+    </div>
+  </section>
+  <section class="card">
+    <h2>Task jobs</h2>
+    <div id="taskJobs"><p class="muted">Loading…</p></div>
+  </section>
+  <section class="card">
+    <h2>Benchmarks</h2>
+    <div id="benchmarks"><p class="muted">Loading…</p></div>
+  </section>
+  <section class="card">
+    <h2>Usage budget</h2>
+    <div id="usageBudget"><p class="muted">Loading…</p></div>
+  </section>
+  </div>
   <div data-page="playground" style="display:none">
   <section class="card">
     <details open>
       <summary>Playground — run a one-off inference (streaming)</summary>
       <div class="row" style="margin-top:10px">
-        <label class="f">Model (explicit)<input id="model" placeholder="model (optional when role/workload set)" value="qwen3.5-9b" list="modelList" /></label>
+        <label class="f">Model (explicit)<input id="model" placeholder="model (optional when role/workload set)" value="gemma3-4b" list="modelList" /></label>
         <datalist id="modelList"></datalist>
         <label class="f">Model role<select id="modelRole"><option value="">(none)</option><option value="smaller">Smaller (local)</option><option value="coding">Coding (local)</option><option value="remote">Remote (hosted, opt-in)</option></select></label>
         <label class="f">Workload<select id="workload"><option value="">(none)</option><option value="scheduled_automation">scheduled_automation</option><option value="background_jobs">background_jobs</option><option value="classification">classification</option><option value="summarization">summarization</option><option value="normal_coding">normal_coding</option><option value="complex_coding">complex_coding</option><option value="advanced_reasoning">advanced_reasoning</option><option value="sensitive_private">sensitive_private</option></select></label>
@@ -385,34 +438,211 @@ function renderModelList(modelsBody) {
   setHtmlIfChanged('modelList', $('modelList'), html);
 }
 
-let _pollInFlight = false;
+let _taskJobs = [];
+
+// ---- capabilities / audio status / benchmarks / usage budget / tasks ----
+
+function renderCapabilities(cap) {
+  if (!cap) { setHtmlIfChanged('capabilities', $('capabilities'), '<p class="muted">Capabilities unavailable.</p>'); return; }
+  const lines = [];
+  if (cap.protocol) lines.push('protocol ' + esc(cap.protocol.kind || '-') + ' v' + esc(cap.protocol.current ?? '-'));
+  if (Array.isArray(cap.features) && cap.features.length) lines.push('features: ' + esc(cap.features.join(', ')));
+  if (cap.aliases && Object.keys(cap.aliases).length) {
+    lines.push('aliases: ' + esc(Object.entries(cap.aliases).map(([k, v]) => k + '→' + v).join(', ')));
+  }
+  if (cap.model_roles && Object.keys(cap.model_roles).length) {
+    lines.push('model roles: ' + esc(Object.entries(cap.model_roles).map(([k, v]) => k + '=' + v).join(', ')));
+  }
+  if (cap.workloads && Object.keys(cap.workloads).length) {
+    lines.push('workloads: ' + esc(Object.entries(cap.workloads).map(([k, v]) => k + '=' + v).join(', ')));
+  }
+  const lim = cap.limits || {};
+  const lkeys = ['max_concurrent_requests','max_queue_size','queue_timeout_seconds','chat_timeout_seconds','stream_timeout_seconds','embedding_timeout_seconds','ocr_timeout_seconds','ocr_max_upload_mib','sd_timeout_seconds','tts_timeout_seconds','whisper_timeout_seconds'];
+  const lvals = lkeys.filter(k => lim[k] !== undefined).map(k => k + '=' + esc(String(lim[k])));
+  if (lvals.length) lines.push('limits: ' + esc(lvals.join(', ')));
+  setHtmlIfChanged('capabilities', $('capabilities'), '<div>' + lines.join('') + '</div>');
+}
+
+function renderAudioStatus(audio) {
+  const el = $('audioStatus');
+  if (!audio) { setHtmlIfChanged('audioStatus', el, '<p class="muted">Audio status unavailable.</p>'); return; }
+  let html = '';
+  for (const up of [audio.speech, audio.transcription]) {
+    if (!up) { continue; }
+    if (up.available) {
+      html += '<p class="small">' + esc(up.name || 'upstream') + ': available' + (up.status ? ' (' + esc(up.status) + ')' : '') + '</p>';
+    } else {
+      html += '<p class="small">' + esc(up.name || 'upstream') + ': unreachable' + (up.error ? ' (' + esc(up.error) + ')' : '') + '</p>';
+    }
+  }
+  if (!html) { html = '<p class="muted">No audio upstreams reported.</p>'; }
+  setHtmlIfChanged('audioStatus', el, '<div>' + html + '</div>');
+}
+
+function renderBenchmarks(benchmarks) {
+  if (!benchmarks) { setHtmlIfChanged('benchmarks', $('benchmarks'), '<p class="muted">Benchmarks unavailable.</p>'); return; }
+  const data = (benchmarks && benchmarks.data) || [];
+  if (!data.length) { setHtmlIfChanged('benchmarks', $('benchmarks'), '<p class="muted">No benchmarks recorded.</p>'); return; }
+  const head = ['Model','Status','Samples','Median latency','Median tok/s'];
+  const body = data.map(m => '<tr>' +
+    '<td>' + esc(m.model || '-') + '</td>' +
+    '<td>' + esc(m.status || (m.success_rate != null ? (m.success_rate > 0 ? 'ok' : 'failed') : '-')) + '</td>' +
+    '<td class="num">' + esc(fmtInt(m.samples)) + '</td>' +
+    '<td class="num">' + esc(m.median_latency_ms != null ? Math.round(m.median_latency_ms) + ' ms' : '-') + '</td>' +
+    '<td class="num">' + esc(m.median_tokens_per_second != null ? fmt1(m.median_tokens_per_second) : '-') + '</td>' +
+    '</tr>').join('');
+  setHtmlIfChanged('benchmarks', $('benchmarks'), table(head, body));
+}
+
+function renderUsageBudget(usage) {
+  if (!usage) { setHtmlIfChanged('usageBudget', $('usageBudget'), '<p class="muted">Usage budget unavailable.</p>'); return; }
+  setHtmlIfChanged('usageBudget', $('usageBudget'), '<pre>' + esc(JSON.stringify(usage, null, 2)) + '</pre>');
+}
+
+function renderTaskJobs() {
+  if (!_taskJobs.length) { setHtmlIfChanged('taskJobs', $('taskJobs'), '<p class="muted">No tasks submitted.</p>'); return; }
+  const head = ['ID','Kind','Status','Progress','Model','Provider','Result','Cancel','Error'];
+  const body = _taskJobs.map(j => {
+    const badge = j.status==='succeeded' ? 'ok' : (j.status==='failed'||j.status==='cancelled') ? 'err' : 'warn';
+    const err = j.error
+      ? (typeof j.error === 'string' ? j.error : (j.error.message || j.error.code || JSON.stringify(j.error)))
+      : '-';
+    const canCancel = j.status==='queued' || j.status==='routing' || j.status==='running';
+    const resultText = j.result == null ? '-' : (typeof j.result === 'string' ? j.result : JSON.stringify(j.result));
+    return '<tr>' +
+      '<td class="mono small" title="' + esc(j.id || '') + '">' + esc(shortId(j.id)) + '</td>' +
+      '<td>' + esc(j.kind || '-') + '</td>' +
+      '<td><span class="badge ' + badge + '">' + esc(j.status || '-') + '</span></td>' +
+      '<td class="num">' + Math.round((j.progress || 0) * 100) + '%</td>' +
+      '<td>' + esc(j.model || '-') + '</td>' +
+      '<td>' + esc(j.provider || '-') + '</td>' +
+      '<td class="small mono" style="max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="' + esc(resultText) + '">' + esc(resultText) + '</td>' +
+      '<td>' + (canCancel ? '<button class="secondary" onclick="cancelTask(\'' + j.id + '\')">Cancel</button>' : '-') + '</td>' +
+      '<td class="small">' + esc(err || '-') + '</td>' +
+      '</tr>';
+  }).join('');
+  setHtmlIfChanged('taskJobs', $('taskJobs'), table(head, body));
+}
+
+async function submitTask() {
+  const kind = $('taskKind').value;
+  let input = {};
+  try { input = JSON.parse($('taskInput').value || '{}'); } catch(e) { $('taskSubmitMeta').textContent = 'input must be a JSON object'; return; }
+  if (!input || typeof input !== 'object' || Array.isArray(input)) { $('taskSubmitMeta').textContent = 'input must be a JSON object'; return; }
+  const body = {kind: kind, input: input};
+  const model = $('taskModel').value.trim();
+  if (model) body.model = model;
+  try {
+    const res = await fetch('/v1/tasks', {method:'POST', headers:headers(), body: JSON.stringify(body)});
+    if (!res.ok) {
+      const text = await res.text();
+      let detail = text;
+      try { const j = JSON.parse(text); detail = (j.detail) || (j.error && j.error.message) || text; } catch(e){}
+      throw new Error(detail || res.statusText);
+    }
+    const job = await res.json();
+    if (job && job.id) {
+      _taskJobs.push(job);
+      renderTaskJobs();
+      $('taskSubmitMeta').textContent = 'submitted ' + shortId(job.id);
+    }
+  } catch(e) {
+    $('taskSubmitMeta').textContent = 'error: ' + (e.message || e);
+  }
+}
+
+async function cancelTask(id) {
+  try {
+    const res = await fetch('/v1/tasks/' + encodeURIComponent(id), {method:'DELETE', headers:headers()});
+    if (!res.ok) return;
+    const job = await res.json();
+    const existing = _taskJobs.find(j => j.id === id);
+    if (existing) { existing.status = job.status; existing.error = job.error; }
+    renderTaskJobs();
+  } catch(e) {}
+}
+
 async function refresh() {
   if (_pollInFlight) return;
   _pollInFlight = true;
   try {
-    const [statusR, statsR, runsR, sdR, imgR, provR, modelsR, sysR] = await Promise.allSettled([
-      api('/v1/inference/status'),
-      api('/stats'),
-      api(`/runs?limit=${_runsLimit}&offset=${_runsOffset}`),
-      api('/v1/inference/sd-status'),
-      api('/runs?limit=5&kind=images'),
-      api('/v1/providers'),
-      api('/v1/models'),
-      api('/v1/inference/system-stats'),
-    ]);
-    const pick = (r) => r.status === 'fulfilled' ? r.value : null;
-    const unauthorized = [statusR, statsR, runsR, sdR, imgR, provR, modelsR, sysR]
-      .some(r => r.status === 'rejected' && r.reason && r.reason.status === 401);
-    const errMsg = (r) => (r.status === 'rejected' && r.reason) ? (r.reason.message || String(r.reason)) : null;
-    showPanelError('activeError', errMsg(statusR));
-    showPanelError('modelsError', errMsg(statsR));
-    showPanelError('runsError', errMsg(runsR));
-    showPanelError('sdError', errMsg(sdR));
-    showPanelError('providerError', errMsg(provR));
-    showPanelError('sysError', errMsg(sysR));
+    const runsPath = '/runs?limit=' + _runsLimit + '&offset=' + _runsOffset;
+    const paths = [
+      '/v1/inference/status',
+      '/stats',
+      '/v1/inference/sd-status',
+      '/runs?limit=5&kind=images',
+      '/v1/providers',
+      '/v1/models',
+      '/v1/inference/system-stats',
+      '/v1/capabilities',
+      '/v1/inference/audio-status',
+      '/v1/benchmarks'
+    ];
+    // The full runs list is only fetched when the Runs page is active;
+    // other pages avoid the extra request on every poll.
+    if (currentPage() === 'runs') {
+      paths.push(runsPath);
+    }
+    if ($('tenant').value.trim()) {
+      paths.push('/v1/usage/budget');
+    }
+    for (const j of _taskJobs) {
+      if (!j || !j.id) continue;
+      if (j.status === 'succeeded' || j.status === 'failed' || j.status === 'cancelled') continue;
+      paths.push('/v1/tasks/' + encodeURIComponent(j.id));
+    }
+    const results = await Promise.allSettled(paths.map(p => api(p)));
+    const vals = {};
+    const rejected = [];
+    for (let i = 0; i < paths.length; i++) {
+      if (results[i].status === 'fulfilled') {
+        vals[paths[i]] = results[i].value;
+      } else {
+        rejected.push({ path: paths[i], reason: results[i].reason });
+      }
+    }
+    // Task job statuses (submitted via the Tasks page).
+    for (const j of _taskJobs) {
+      if (!j || !j.id) continue;
+      const job = vals['/v1/tasks/' + encodeURIComponent(j.id)];
+      if (job && job.id) {
+        j.status = job.status;
+        j.kind = job.kind;
+        j.progress = job.progress;
+        j.model = job.model;
+        j.provider = job.provider;
+        j.error = job.error;
+      }
+    }
+    const byPath = (p) => vals[p] || null;
+    const status = byPath('/v1/inference/status');
+    const stats = byPath('/stats');
+    const runs = byPath(runsPath);
+    const sd = byPath('/v1/inference/sd-status');
+    const imgRuns = byPath('/runs?limit=5&kind=images');
+    const providers = byPath('/v1/providers');
+    const models = byPath('/v1/models');
+    const sys = byPath('/v1/inference/system-stats');
+    const caps = byPath('/v1/capabilities');
+    const audio = byPath('/v1/inference/audio-status');
+    const benchmarks = byPath('/v1/benchmarks');
+    const usage = byPath('/v1/usage/budget');
+
+    const panelFor = {
+      '/v1/inference/status': 'activeError',
+      '/stats': 'modelsError',
+      '/v1/inference/sd-status': 'sdError',
+      '/v1/providers': 'providerError',
+      '/v1/inference/system-stats': 'sysError',
+      runsPath: 'runsError'
+    };
+    for (const r of rejected) {
+      const id = panelFor[r.path];
+      if (id) showPanelError(id, r.reason ? (r.reason.message || String(r.reason)) : null);
+    }
+    const unauthorized = rejected.some(r => r.reason && r.reason.status === 401);
     $('authBanner').style.display = unauthorized ? 'block' : 'none';
-    const status = pick(statusR); const stats = pick(statsR); const runs = pick(runsR);
-    const sd = pick(sdR); const imgRuns = pick(imgR); const providers = pick(provR); const models = pick(modelsR); const sys = pick(sysR);
     const badge = $('liveBadge');
     if (unauthorized) { badge.className='badge err'; badge.textContent='API key needed'; }
     else if (status || stats) { badge.className='badge live'; badge.textContent='live'; }
@@ -425,6 +655,11 @@ async function refresh() {
     if (sd || imgRuns) renderSd(sd, imgRuns ? imgRuns.items || [] : []);
     if (models) { renderModelList(models); renderModelCatalog(models); }
     if (sys) renderSystem(sys);
+    if (caps) renderCapabilities(caps);
+    if (audio) renderAudioStatus(audio);
+    if (benchmarks) renderBenchmarks(benchmarks);
+    if (usage) renderUsageBudget(usage);
+    renderTaskJobs();
     $('updatedAt').textContent = 'updated ' + new Date().toLocaleTimeString();
   } finally { _pollInFlight = false; }
 }
@@ -475,7 +710,7 @@ async function runInference() {
     if (role) body.model_role = role;
     if (workload) body.workload = workload;
     if (policy) body.routing_policy = policy;
-    if (!body.model && !role && !workload) body.model = 'qwen3.5-9b';
+    if (!body.model && !role && !workload) body.model = 'gemma3-4b';
     const res = await fetch('/v1/chat/completions', {method:'POST', headers: headers(), body: JSON.stringify(body), signal: _playgroundAbort.signal});
     if (!res.ok) {
       const text = await res.text();
@@ -628,7 +863,7 @@ async function runImageGeneration() {
 
 
 // ---- multi-page routing ----
-const PAGES = ['dashboard', 'runs', 'models', 'images', 'playground', 'system'];
+const PAGES = ['dashboard', 'runs', 'models', 'images', 'playground', 'system', 'tasks'];
 function currentPage() {
   const p = (location.hash || '#/dashboard').replace('#/', '').split('?')[0];
   return PAGES.includes(p) ? p : 'dashboard';
@@ -737,15 +972,31 @@ function renderSystem(sys) {
     }
   }
 }
+async function modelAction(id, action) {
+  try {
+    const res = await fetch('/v1/models/' + encodeURIComponent(id) + '/' + action, {method:'POST', headers:headers()});
+    const text = await res.text();
+    let detail = text;
+    try { const j = JSON.parse(text); detail = j.detail || (j.error && j.error.message) || JSON.stringify(j); } catch(e){}
+    if (!res.ok) throw new Error(detail || res.statusText);
+    $('modelActionMsg').textContent = action + ' ' + id + ': ' + detail;
+    refresh();
+  } catch(e) {
+    $('modelActionMsg').textContent = 'error: ' + (e.message || e);
+  }
+}
+
 function renderModelCatalog(modelsBody) {
   const items = (modelsBody && modelsBody.data) || [];
   if (!items.length) { setHtmlIfChanged('modelCatalog', $('modelCatalog'), '<p class="muted">No models reported.</p>'); return; }
-  const head = ['Model', 'Provider', 'Capabilities', 'Sampling'];
+  const head = ['Model', 'Provider', 'Capabilities', 'Sampling', 'Actions'];
   const body = items.map(m => '<tr>' +
     `<td class="mono">${esc(m.id)}</td><td>${esc(m.provider || '-')}</td>` +
     `<td class="small">${esc((m.capabilities || []).join(', '))}</td>` +
-    `<td class="small mono">${esc(JSON.stringify(m.sampling || {}))}</td></tr>`).join('');
-  setHtmlIfChanged('modelCatalog', $('modelCatalog'), table(head, body));
+    `<td class="small mono">${esc(JSON.stringify(m.sampling || {}))}</td>` +
+    `<td class="small"><button class="secondary" onclick="modelAction('${esc(m.id)}','load')">Load</button> ` +
+    `<button class="secondary" onclick="modelAction('${esc(m.id)}','unload')">Unload</button></td></tr>`).join('');
+  setHtmlIfChanged('modelCatalog', $('modelCatalog'), table(head, body) + '<p id="modelActionMsg" class="muted small"></p>');
 }
 
 route();

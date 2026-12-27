@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import time
+
 from fastapi import Header, Request
 from fastapi.responses import JSONResponse
 
 # Protocol v1 is required by the pinned Core release; these aliases keep the
 from inference.api._common import (
     _accepts_kwarg,
+    _attribution,
     _attribution_headers,
     _await_until_disconnect,
     _ClientDisconnected,
@@ -14,12 +17,14 @@ from inference.api._common import (
     _error_response,
     _request_id,
     _request_source,
+    _safe_attribution,
     _trace_headers,
     router,
 )
 from inference.api.auth import _auth, _bearer
 from inference.config import settings
 from inference.errors import InferenceError
+from inference.runs import arecord_run
 from inference.scheduler import scheduler
 from inference.schemas import EmbeddingRequest
 
@@ -35,21 +40,48 @@ async def embeddings(
     correlation_id = _correlation_id(request)
     model = payload.model or settings.default_embedding_model
     inputs = [payload.input] if isinstance(payload.input, str) else payload.input
+    started = time.perf_counter()
+    tenant, actor = _attribution(request)
+    source = _request_source(request)
     try:
+        _emb_kwargs: dict[str, object] = {}
+        if _accepts_kwarg(scheduler.embeddings, "source"):
+            _emb_kwargs["source"] = source
+        if _accepts_kwarg(scheduler.embeddings, "tenant"):
+            _emb_kwargs["tenant"] = (
+                _safe_attribution(getattr(request.state, "tenant", None)) or tenant
+            )
+        if _accepts_kwarg(scheduler.embeddings, "actor"):
+            _emb_kwargs["actor"] = actor
         vectors = await _await_until_disconnect(
             request,
             scheduler.embeddings(
                 model,
                 inputs,
                 request_id=request_id,
-                **(
-                    {"source": _request_source(request)}
-                    if _accepts_kwarg(scheduler.embeddings, "source")
-                    else {}
-                ),
+                **_emb_kwargs,  # type: ignore[arg-type]
             ),
         )
     except _ClientDisconnected:
+        try:
+            await arecord_run(
+                {
+                    "run_id": request_id,
+                    "request_id": request_id,
+                    "model": model,
+                    "provider": "",
+                    "status": "cancelled",
+                    "kind": "embeddings",
+                    "stream": False,
+                    "latency_ms": int((time.perf_counter() - started) * 1000),
+                    "source": source,
+                    "tenant": tenant,
+                    "actor": actor,
+                    "error_code": "CLIENT_DISCONNECTED",
+                }
+            )
+        except Exception:
+            pass
         return JSONResponse(
             status_code=499,
             content={
@@ -60,6 +92,7 @@ async def embeddings(
                     "request_id": request_id,
                 }
             },
+            headers=_trace_headers(request_id, correlation_id, request),
         )
     except InferenceError as exc:
         return _error_response(exc, request_id, correlation_id, request)

@@ -4,7 +4,8 @@
 
 Send chat, embeddings, image generation and OCR through the gateway to share
 its bounded queue and global concurrency slots. OCR accepts multipart
-`POST /v1/ocr?lang=eng` with a `file` field and the gateway bearer token.
+`POST /v1/ocr` with a `file` field and a `lang` form field (default `eng`)
+and the gateway bearer token.
 The gateway forwards to the OCR sidecar using OCR_API_KEY if configured.
 The sidecar remains independently available; direct calls bypass gateway
 admission. Direct calls to any engine also bypass gateway limits.

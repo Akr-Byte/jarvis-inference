@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 from collections.abc import AsyncIterator
@@ -294,28 +295,39 @@ async def chat(
                 )
                 error_code = exc.code
                 raise
+            except asyncio.CancelledError:
+                status = "cancelled"
+                raise
             except Exception:
                 status = "error"
                 raise
             finally:
-                try:
-                    await arecord_run(
-                        {
-                            "request_id": request_id,
-                            "model": str(body.get("model") or "unknown"),
-                            "provider": getattr(lease, "provider", "") or "",
-                            "status": status,
-                            "kind": "chat",
-                            "stream": True,
-                            "latency_ms": int((time.perf_counter() - started) * 1000),
-                            "source": source,
-                            "tenant": tenant,
-                            "actor": actor,
-                            "error_code": error_code,
-                        }
-                    )
-                except Exception:
-                    pass
+                # Successful streams are recorded once by the scheduler (with
+                # token/timing detail). Only failure/cancel paths are recorded
+                # here so one request never produces duplicate run rows.
+                if status == "succeeded" and lease.terminal_status:
+                    status = lease.terminal_status
+                    error_code = lease.error_code
+                if status != "succeeded":
+                    try:
+                        await arecord_run(
+                            {
+                                "run_id": request_id,
+                                "request_id": request_id,
+                                "model": str(body.get("model") or "unknown"),
+                                "provider": getattr(lease, "provider", "") or "",
+                                "status": status,
+                                "kind": "chat",
+                                "stream": True,
+                                "latency_ms": int((time.perf_counter() - started) * 1000),
+                                "source": source,
+                                "tenant": tenant,
+                                "actor": actor,
+                                "error_code": error_code,
+                            }
+                        )
+                    except Exception:
+                        pass
 
         return StreamingResponse(
             _recorded_stream(),
@@ -403,30 +415,8 @@ async def chat(
     result.setdefault("object", "chat.completion")
     result.setdefault("choices", [])
     result.setdefault("usage", {})
-    usage = result.get("usage") if isinstance(result.get("usage"), dict) else {}
-    await arecord_run(
-        {
-            "request_id": request_id,
-            "model": str(result.get("model") or body.get("model") or "unknown"),
-            "provider": "",
-            "status": "succeeded",
-            "kind": "chat",
-            "stream": False,
-            "prompt_tokens": int(usage.get("prompt_tokens") or 0),
-            "completion_tokens": int(usage.get("completion_tokens") or 0),
-            "total_tokens": int(usage.get("total_tokens") or 0),
-            "cached_tokens": int(
-                (usage.get("prompt_tokens_details") or {}).get("cached_tokens") or 0
-            ),
-            "reasoning_tokens": int(
-                (usage.get("completion_tokens_details") or {}).get("reasoning_tokens") or 0
-            ),
-            "latency_ms": int((time.perf_counter() - started) * 1000),
-            "source": source,
-            "tenant": tenant,
-            "actor": actor,
-        }
-    )
+    # Successful chat completions are recorded by the scheduler (provider,
+    # token/timing detail); this handler records only error/cancel outcomes.
     return JSONResponse(content=result, headers=trace_headers)
 
 
@@ -456,7 +446,6 @@ async def _stream_structured_buffered(
     tool_calls: list[object] = []
     finish_reason: str | None = None
     usage: dict[str, object] | None = None
-    stream = None
     stream = None
     try:
         stream = await scheduler.stream(body, request_id=request_id, lease=lease)
@@ -523,6 +512,10 @@ async def _stream_structured_buffered(
                     if isinstance(eu, dict) and eu:
                         usage = eu
     except InferenceError as exc:
+        lease.terminal_status = (
+            "timeout" if exc.code in {"TIMEOUT", "QUEUE_TIMEOUT", "STREAM_TIMEOUT"} else "error"
+        )
+        lease.error_code = exc.code
         error_event = {
             "error": {
                 "code": exc.code,
@@ -883,6 +876,10 @@ async def _stream(
     except InferenceError as exc:
         # Once SSE headers are committed, communicate backend failures as an
         # OpenAI-compatible error event rather than abruptly truncating the stream.
+        lease.terminal_status = (
+            "timeout" if exc.code in {"TIMEOUT", "QUEUE_TIMEOUT", "STREAM_TIMEOUT"} else "error"
+        )
+        lease.error_code = exc.code
         error_event = {
             "error": {
                 "code": exc.code,

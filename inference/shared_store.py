@@ -224,19 +224,13 @@ class SharedStore:
         self._conn.execute("DELETE FROM hits WHERE ts < ?", (ts - window_seconds,))
 
     def hit(self, key: str, ts: float, window_seconds: float, limit: int) -> bool:
-        """Record a hit; return True if `key` is within `limit` inside `window`."""
-        with _lock:
-            assert self._conn
-            self._conn.execute(
-                "DELETE FROM hits WHERE key=? AND ts < ?", (key, ts - window_seconds)
-            )
-            self._maybe_prune_hits(ts, window_seconds)
-            self._conn.execute("INSERT INTO hits(key,ts) VALUES(?,?)", (key, ts))
-            count = self._conn.execute("SELECT COUNT(*) FROM hits WHERE key=?", (key,)).fetchone()[
-                0
-            ]
-            self._conn.commit()
-        return count <= limit
+        """Record an allowed hit; return True if `key` is within `limit` inside `window`.
+
+        Delegates to `check_and_hit` so rejected attempts are not inserted
+        (inserting first inflated the window and pushed out the retry point).
+        """
+        allowed, _retry_after, _count = self.check_and_hit(key, ts, window_seconds, limit)
+        return allowed
 
     def check_and_hit(
         self, key: str, ts: float, window_seconds: float, limit: int

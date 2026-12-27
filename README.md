@@ -61,16 +61,16 @@ inference engine:
   probed llama.cpp options.
 - `GET /v1/model-registry` and `GET /v1/models/{id}` — authenticated discovered, registered,
   available and loaded model metadata.
-- `POST /v1/models/{id}/load` and `/unload` — authenticated idle-only managed model lifecycle.
+- `POST /v1/models/{id}/load` and `/v1/models/{id}/unload` — authenticated idle-only managed model lifecycle.
 - `GET /health` and `GET /ready` — liveness and readiness probes.
 - `GET /metrics` — Prometheus metrics.
-- `GET /` (also `/ui`) — live dashboard: running tasks with age, source client, ~tokens and ~tok/s, queue/slot usage, recorded token totals and recent runs (paste the API key once; it stays in the browser).
+- `GET /` (also `/ui`) — live dashboard: running requests with age, source attribution, ~tokens and ~tok/s, queue/slot usage, recorded token totals and recent runs (paste the API key once; it stays in the browser). The dashboard also shows provider health/circuit/concurrency, model/runtime/system stats, capability advertisement, audio (TTS/whisper) status, benchmark summaries, usage budget, and a Tasks page to submit/cancel unified tasks (plus model load/unload actions on the Models page).
 - Run records carry a `source` attribution classified from the client User-Agent product token (`newsroom`, `ai-stack`, `forge`, `jarvis-cli`, `opencode`, …); `/stats` reports weighted decode/prefill tok/s plus `by_source`/`by_kind` breakdowns (embeddings excluded from generation rates).
 - Optional MoE quality route (`nemotron-30b-a3b`, compose profile `moe`, off by default) and per-route `sampling` defaults in `config/providers.yaml` (applied only when the client omits a key). `scripts/golden_bench.py` runs the golden case set (chat/JSON/tool/needle/Bengali) with TTFT + tok/s per case for A/B decisions.
 
 Design goals for the current CPU-only single-user deployment:
 
-1. **Bounded concurrency** — one active generation at a time; a bounded waiting queue prevents
+1. **Bounded concurrency** — gateway concurrency slots bound active requests (default `MAX_CONCURRENT_REQUESTS=4`); a bounded waiting queue prevents
    unbounded work accumulation.
 2. **Fail-closed admission** — oversized bodies, oversized prompts and explicit queue rejections are
    rejected before a backend generation starts.
@@ -168,16 +168,16 @@ read-only at `/models`. Highlights:
 | `TTS_SERVER_API_KEY` | *(empty)* | Shared secret for the optional tts-server speech engine. |
 | `WHISPER_SERVER_API_KEY` | *(empty)* | Shared secret for the optional whisper-server transcription engine. |
 | `INFERENCE_ALLOW_INSECURE_NO_AUTH` | `false` | Fail-closed development escape hatch; production startup requires the key. |
-| `MAX_CONCURRENT_REQUESTS` | `1` | Active inference slots. |
-| `MAX_QUEUE_SIZE` | `8` | Waiting requests; the active generation is tracked separately. |
+| `MAX_CONCURRENT_REQUESTS` | `4` | Active inference slots (code default; Compose sets 4 for full, 1 for lightweight). |
+| `MAX_QUEUE_SIZE` | `64` | Waiting requests; the active generation is tracked separately. |
 | `MAX_LOADED_MODELS` | `1` | Backend-side loaded models. |
-| `MEMORY_BUDGET_GB` / `MEMORY_HEADROOM_GB` | `10` / `1.0` | Runtime/admission RAM budget and safety headroom. |
+| `MEMORY_BUDGET_GB` / `MEMORY_HEADROOM_GB` | `56` / `4` | Runtime/admission RAM budget and safety headroom. |
 | `MODEL_MEMORY_ESTIMATE_GB` | `0` | Optional operator supplied minimum model/runtime memory estimate; `0` uses GGUF weights plus calculated KV. |
-| `BACKEND_HTTP_TIMEOUT_SECONDS` | `600` | Backend (Ollama/llama.cpp) request timeout. |
-| `QUEUE_TIMEOUT_SECONDS` | `90` | Waiting time before an unslotted request is rejected. |
+| `BACKEND_HTTP_TIMEOUT_SECONDS` | `1800` | Backend (Ollama/llama.cpp) request timeout. |
+| `QUEUE_TIMEOUT_SECONDS` | `300` | Waiting time before an unslotted request is rejected. |
 | `EMBEDDING_TIMEOUT_SECONDS` | `30` | Embedding request timeout. |
 | `CHAT_TIMEOUT_SECONDS` | `1800` | Non-streaming chat timeout (env-honored; code default 1800). |
-| `STREAM_TIMEOUT_SECONDS` | `300` | Maximum wait for the next upstream streaming chunk (idle timeout); total generation may run longer while chunks continue arriving. |
+| `STREAM_TIMEOUT_SECONDS` | `600` | Maximum wait for the next upstream streaming chunk (idle timeout); total generation may run longer while chunks continue arriving. |
 | `SHUTDOWN_TIMEOUT_SECONDS` | `30` | Graceful-shutdown bound for the scheduler. |
 | `MODEL_REFRESH_SECONDS` | `15` | Model-state refresh cadence. |
 | `CIRCUIT_FAILURE_THRESHOLD` / `CIRCUIT_RECOVERY_SECONDS` | `3` / `15` | Circuit breaker thresholds. |
@@ -189,21 +189,21 @@ read-only at `/models`. Highlights:
 | `LLAMACPP_MODEL_MAP` | *(empty)* | Optional `id=/path/model.gguf;id2=/path/other.gguf` profiles for managed model switching. |
 | `MODEL_DIRECTORY` † | `~/models` | Host directory mounted at `/models` in the engine container; also the recursive scan root for native managed mode. `~` is expanded to the OS home. |
 | `LLAMACPP_THREADS` † / `LLAMACPP_BATCH_THREADS` † | physical cores | Generation and prompt-processing CPU threads; defaults avoid SMT oversubscription. |
-| `LLAMACPP_BATCH_SIZE` † / `LLAMACPP_UBATCH_SIZE` † | `512` / `128` | llama.cpp logical batch and micro-batch; larger values trade memory for prefill throughput. |
-| `LLAMACPP_PARALLEL` † | `1` | llama-server slots; keep `MAX_CONCURRENT_REQUESTS <= LLAMACPP_PARALLEL`. |
+| `LLAMACPP_BATCH_SIZE` † / `LLAMACPP_UBATCH_SIZE` † | `1024` / `1024` | llama.cpp logical batch and micro-batch; larger values trade memory for prefill throughput. |
+| `LLAMACPP_PARALLEL` † | `4` | llama-server slots; keep `MAX_CONCURRENT_REQUESTS <= LLAMACPP_PARALLEL`. |
 | `LLAMACPP_GPU_LAYERS` † | `0` | Layers offloaded to a GPU build; `99` offloads everything on a discrete GPU. |
 | `LLAMACPP_DRAFT_MODEL` † | *(empty)* | Optional speculative-decoding draft GGUF path; enables `--draft-model` when the build supports it. |
-| `LLAMACPP_DRAFT_MAX_LEN` † / `LLAMACPP_DRAFT_MIN_LEN` † | `5` / `5` | Speculative-decoding draft sampling bounds; emitted only when a draft model is configured. |
+| `LLAMACPP_DRAFT_MAX_LEN` † / `LLAMACPP_DRAFT_MIN_LEN` † | `6` / `2` | Speculative-decoding draft sampling bounds; emitted only when a draft model is configured. |
 | `LLAMACPP_DRAFT_CTX_SIZE` † | `0` | Optional speculative-decoding draft context size; emits `--draft-ctx-size` only when set. |
 | `LLAMACPP_JINJA` † | `true` | Use the model's own chat template (tool calls, roles, reasoning extraction). |
 | `LLAMACPP_METRICS` † | `true` | Expose llama-server's Prometheus endpoint (slot/cache/token telemetry). |
 | `LLAMACPP_MLOCK` † | `false` | Lock model weights in RAM on CPU workstations; avoid on memory-constrained hosts. |
 | `LLAMACPP_REASONING_FORMAT` † | *(empty)* | `auto`, `none` or `deepseek`; separates reasoning from content in streamed deltas. |
 | `LLAMACPP_ROPE_SCALING` / `LLAMACPP_ROPE_SCALE` | *(empty)* / `0` | Optional native managed-mode RoPE extension (`linear` or `yarn` with a factor). The default Gemma-3-4B profile needs none (native 128K window). |
-| `LLAMACPP_POOLING` / `EMBEDDING_MODEL` † | `mean` via `LLAMA_EXTRA_ARGS` / `nomic-embed-text` (providers mode) | Embedding pooling mode and public embedding model ID. In providers mode embeddings use the dedicated nomic engine; legacy single-engine mode serves them from the small engine. |
+| `LLAMACPP_POOLING` / `EMBEDDING_MODEL` † | *(empty)* / `nomic-embed-text` | Optional llama.cpp pooling mode override and the public embedding model ID. In providers mode embeddings use the dedicated nomic engine; legacy single-engine mode serves them from the small engine. |
 | `LLAMACPP_CACHE_PROMPT` † / `LLAMACPP_CACHE_RAM_MIB` † | `true` / `0` | Prompt-cache switch and optional RAM bound. |
-| `LLAMACPP_CACHE_REUSE` † | `0` | Minimum chunk size (tokens) for prefix reuse between related prompts. |
-| `LLAMACPP_CACHE_TYPE_K` † / `LLAMACPP_CACHE_TYPE_V` † | *(empty)* | Optional quantized KV cache types; llama.cpp requires flash attention for quantized caches. |
+| `LLAMACPP_CACHE_REUSE` † | `256` | Minimum chunk size (tokens) for prefix reuse between related prompts. |
+| `LLAMACPP_CACHE_TYPE_K` † / `LLAMACPP_CACHE_TYPE_V` † | `q8_0` / `q8_0` | Quantized KV cache types; llama.cpp requires flash attention for quantized caches. |
 | `LLAMACPP_STARTUP_TIMEOUT_SECONDS` † | `300` | Health-gate deadline for loading a large GGUF. |
 | `LLAMACPP_EMBEDDINGS` † | `false` | Enable llama.cpp embedding mode only when the configured model/profile supports it. Ollama embeddings stay enabled by default. |
 | `LLAMACPP_RESTART_ENABLED` † / `LLAMACPP_MAX_RESTARTS` † | `true` / `5` | Bounded recovery after unexpected child exits. |
@@ -211,8 +211,8 @@ read-only at `/models`. Highlights:
 | `MAX_CONTEXT_LENGTH` | `262144` | Hard context cap applied before queue admission. |
 | `MAX_OUTPUT_TOKENS` | `32768` | Default and maximum configured output budget; prompt plus output must fit context. Client requests above the cap are clamped to it rather than rejected. |
 | `MAX_EMBEDDING_BATCH_SIZE` | `64` | Inputs per embedding batch. |
-| `INFERENCE_CPUS` / `INFERENCE_MEMORY_LIMIT` | `0.4` / `1g` | Gateway container CPU/memory caps (constrained-host profile). |
-| `OLLAMA_CPUS` / `OLLAMA_MEMORY_LIMIT` | `1.5` / `8g` | Backend container CPU/memory caps (constrained-host profile). |
+| Gateway container CPU/memory caps | `0.4` CPU / `1g` | Hardcoded in docker-compose.yml. |
+| Optional ollama service CPU/memory limits | `4` CPU / `8g` | Hardcoded in docker-compose.yml. |
 | `MIN_FREE_DISK_GIB` † / `MIN_AVAILABLE_RAM_GIB` † | `10` / `1` | Watchdog thresholds. |
 
 ### Multi-provider configuration
@@ -317,18 +317,18 @@ unexpected exit up to `LLAMACPP_MAX_RESTARTS`, and terminates that child during 
 the executable's `--help` output before using optional flags. Startup reads GGUF context and KV
 metadata and rejects contexts beyond the declared (or explicitly RoPE-scaled) model context or
 estimated memory beyond the configured budget and headroom. Incomplete KV metadata is rejected
-rather than treated as a safe estimate. The default Qwen3.5-9B profile's native 262144-token
+rather than treated as a safe estimate. The default Gemma-3-4B profile's native 131072-token
 window needs no `LLAMACPP_ROPE_SCALING`; set `yarn` with a factor only for models whose trained
 window is shorter than `MAX_CONTEXT_LENGTH`. It never discovers, adopts or signals an independently started `llama-server`.
 Leave `LLAMACPP_MANAGED` off and set `LLAMACPP_URL` (env-honored) to use an externally supervised server. The
-default Ollama deployment remains unchanged.
+default backend remains llama.cpp (external `LLAMACPP_URL` mode is unchanged).
 
 For multiple manually registered GGUFs, configure `LLAMACPP_MODEL_MAP` with semicolon-separated
 `public-id=/path/to/model.gguf` pairs; runtime switching is serialized and rejected while requests are
 active or queued. Runtime
 switching is serialized and rejected while requests are active or queued. Authenticated operators
 can inspect `/v1/model-registry`, `/v1/runtime/status`, `/v1/runtime/capabilities`, and
-`/v1/models/{id}`; load and unload use `POST /v1/models/{id}/load` and `/unload`. Discovery reports
+`/v1/models/{id}`; load and unload use `POST /v1/models/{id}/load` and `/v1/models/{id}/unload`. Discovery reports
 on-disk models separately from registered, available and loaded models. Optional flags and cache
 telemetry are reported honestly; cache hit counts are not inferred.
 
@@ -425,7 +425,7 @@ aggregate throughput. Compare runs with the same model, prompt size, output limi
 thermal conditions. The script exits non-zero if any sample fails.
 
 The constrained Ollama example is [.env.constrained-homelab.example](.env.constrained-homelab.example).
-It keeps 8K context, one active generation and the standalone Ollama backend. The installer creates
+It keeps 8K context, one active generation (`MAX_CONCURRENT_REQUESTS=1`) and the standalone Ollama backend. The installer creates
 `.env` only when absent, so upgrades do not overwrite user configuration; keep a backup of `.env`
 before editing it. For rollback, restore the previous revision and `.env`, then run
 `./deploy-full.sh`; mounted GGUF files are preserved.
@@ -435,34 +435,31 @@ before editing it. For rollback, restore the previous revision and `.env`, then 
 Recommended CPU-only VM for comfortable headroom:
 
 - 8 vCPU
-- 56 GiB RAM for the engine
-- llama-server: up to 8 CPU / 56 GiB RAM
+- 16 GiB RAM for the engine
+- llama-small-server: up to 8 CPU / 16 GiB RAM
 - Gateway: up to 0.40 CPU / 1 GiB RAM
 
 Constrained 2-vCPU / 10-GiB hosts (such as a small homelab VM) should retain the lower defaults in
-`.env.example`: Ollama 1.5 CPU / 8 GiB and gateway 0.4 CPU / 1 GiB. Do not copy the larger production
+`.env.constrained-homelab.example` (standalone Ollama backend, `MAX_CONCURRENT_REQUESTS=1`, 8K context). Do not copy the larger production
 CPU limits onto a 2-vCPU VM without benchmarking and host-headroom checks.
 
 The default `MAX_LOADED_MODELS=1` is intentionally conservative. The default profile loads only
 `gemma3-4b` on the small engine (embeddings via the dedicated nomic engine in providers mode;
 `--embedding --pooling mean` retained on the small engine for legacy single-backend mode). Benchmark any second
-model on the actual VM before raising this limit, because weights and 256K KV memory compete for
+model on the actual VM before raising this limit, because weights and the model's native 128K window compete for
 the engine budget. Nomic embeddings run as a dedicated service in both canonical deployments.
 
 For CPU-only deployments, `MAX_CONTEXT_LENGTH` defaults to 262144 and request-level `num_ctx` overrides
 above that cap are rejected before queue admission. llama.cpp caps a model at its native
-training window; the default Qwen3.5-9B profile is natively trained to 262144 tokens, so no
+training window; the default Gemma-3-4B profile has a native 131072-token training window, so no
 RoPE/YaRN scaling is applied. `MAX_EMBEDDING_BATCH_SIZE` defaults to 64 inputs per
 request to bound memory and latency; split larger ingestion jobs into smaller batches. Raise either
 limit only after measuring peak RAM and throughput on the target VM.
 
 Both profiles preserve:
 
-- One active generation
 - One loaded model
-- Queue size 8 waiting requests (active generation is separate)
-- Context length 262144
-- Ollama keep-alive 30 minutes
+- Bounded gateway defaults: full profile conc 4 / queue 64 / context 262144; lightweight conc 1 / queue 16 / context 32768
 
 Configured models:
 
@@ -546,9 +543,9 @@ composition in the consuming media service, not in this gateway.
 
 ## Queueing and CPU-only operation
 
-The gateway intentionally runs one generation at a time on small CPU-only hosts. A bounded waiting
-queue prevents unbounded work accumulation; `QUEUE_TIMEOUT_SECONDS` controls how long a request
-waits for a slot (default: 90 seconds), while `MAX_QUEUE_SIZE` bounds waiting requests separately from
+The gateway bounds active requests (small CPU-only hosts typically run one generation at a time via
+their Compose limits). A bounded waiting queue prevents unbounded work accumulation; `QUEUE_TIMEOUT_SECONDS` controls how long a request
+waits for a slot (default: 300 seconds), while `MAX_QUEUE_SIZE` bounds waiting requests separately from
 the active inference slot. Queue-depth telemetry counts waiting requests, not the active
 generation. Queue timeout and queue-full responses are explicit pre-generation rejections and include
 `Retry-After` guidance. Clients must not retry ambiguous generation/read timeouts because the backend
@@ -672,10 +669,10 @@ View gateway logs:
 docker compose logs --tail=200 jarvis-inference
 ```
 
-View llama-server logs:
+View the engine container logs:
 
 ```bash
-docker compose logs --tail=200 llama-server
+docker compose logs --tail=200 llama-small-server
 ```
 
 Follow logs:
@@ -693,19 +690,19 @@ docker compose restart jarvis-inference
 Restart the engine:
 
 ```bash
-docker compose restart llama-server
+docker compose restart llama-small-server
 ```
 
 Restart both services:
 
 ```bash
-docker compose restart llama-server jarvis-inference
+docker compose restart llama-small-server jarvis-inference
 ```
 
 #### Changing the mounted model while the stack is running
 
-`llama-server` loads exactly one GGUF when its process starts. The gateway's
-`/v1/models/{id}/load` and `/unload` endpoints require native managed mode
+`llama-server` (the engine binary) loads exactly one GGUF when its process starts. The gateway's
+`/v1/models/{id}/load` and `/v1/models/{id}/unload` endpoints require native managed mode
 (`LLAMACPP_MANAGED` enabled in `inference/config.py`), which the default Compose stack does not use because
 the engine runs in its own container. Therefore there is **no hot swap**: restart the engine
 container after changing the model. The gateway itself normally does not need a restart.
@@ -728,19 +725,19 @@ container after changing the model. The gateway itself normally does not need a 
 3. Recreate the engine container:
 
    ```bash
-   docker compose up -d --force-recreate llama-server
+   docker compose up -d --force-recreate llama-small-server
    ```
 
    If the environment and mounted files did not change, a plain restart is enough:
 
    ```bash
-   docker compose restart llama-server
+   docker compose restart llama-small-server
    ```
 
 4. Verify:
 
    ```bash
-   curl -s http://127.0.0.1:8081/health
+   curl -s http://127.0.0.1:8085/health
    curl -s http://127.0.0.1:8080/ready
    ```
 
@@ -753,7 +750,7 @@ LLAMACPP_ALIAS=new-model
 ```
 
 ```bash
-docker compose up -d --force-recreate llama-server jarvis-inference
+docker compose up -d --force-recreate llama-small-server jarvis-inference
 ```
 
 ### 5. Shut down the inference stack

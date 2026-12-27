@@ -10,9 +10,14 @@ def _reset_rates_state():
     from inference.api import system_stats as ss
 
     saved = ss._PREV
+    saved_cache = dict(ss._STATS_CACHE)
     ss._PREV = None
+    ss._STATS_CACHE.clear()
+    ss._STATS_CACHE.update({"at": 0.0, "value": None})
     yield
     ss._PREV = saved
+    ss._STATS_CACHE.clear()
+    ss._STATS_CACHE.update(saved_cache)
 
 
 def test_parse_gpu_csv():
@@ -67,6 +72,8 @@ def test_collect_system_stats_shape_and_rates(monkeypatch):
 
     counters["disk"].read_bytes += 100_000
     counters["net"].bytes_recv += 50_000
+    ss._STATS_CACHE.clear()
+    ss._STATS_CACHE.update({"at": 0.0, "value": None})
     second = ss.collect_system_stats()
     assert second["disk"]["disk_read_bps"] is not None
     assert second["disk"]["disk_read_bps"] > 0

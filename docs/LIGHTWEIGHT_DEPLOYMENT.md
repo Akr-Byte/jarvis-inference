@@ -41,11 +41,11 @@ serialize image jobs and defer them while the service is busy.
 | Service | CPU quota | Memory limit | Policy |
 |---|---:|---:|---|
 | Small chat model | 1.25 CPU | 5.5 GiB | One active generation; 32K context |
-| Nomic embeddings | 0.25 CPU | 768 MiB | Modest batches |
-| Jarvis gateway | 0.5 CPU | 512 MiB | Bounded queue and admission control |
+| Nomic embeddings | 0.20 CPU | 768 MiB | Separate small service |
+| Jarvis gateway | 0.4 CPU | 512 MiB | Bounded queue and admission control |
 | SDXL Turbo | 2 CPU | 6 GiB | Separate on-demand mode; stop text services first |
 
-The normal text/embedding CPU quotas total 2 vCPU. Container memory limits are
+The normal text/embedding/gateway/OCR CPU quotas total about 2 vCPU. Container memory limits are
 ceilings, not reservations. The SD service has separate limits and must not
 run concurrently with the text stack on this reference host.
 
@@ -168,7 +168,7 @@ The scheduler calls the gateway instead of launching model processes directly:
 
 - Text/planning jobs use `/v1/chat/completions`.
 - Embedding jobs use `/v1/embeddings`.
-- Keep the gateway queue bounded and allow one active generation.
+- Keep the gateway queue bounded and allow one active generation slot for the small chat engine.
 - Serialize image-generation jobs and switch to the exclusive image profile.
 - Set task deadlines and idempotency keys in the scheduler; retry transient
   failures with backoff.
@@ -177,6 +177,12 @@ The scheduler calls the gateway instead of launching model processes directly:
 The inference server provides bounded inference APIs; it is not itself a cron
 scheduler. An external scheduler or agent is responsible for task timing,
 retries and idempotency.
+
+## Load testing
+
+See [Load Testing and Resource Sizing](LOAD_TESTING.md) for benchmark commands,
+observed baselines, and the newsroom-payload sizing note (large prompts on the
+2 vCPU/8 GiB reference host can exceed practical latency budgets).
 
 ## Monitoring and security
 
