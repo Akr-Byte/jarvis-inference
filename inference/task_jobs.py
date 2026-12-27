@@ -460,6 +460,7 @@ class TaskManager:
         self._running: dict[str, asyncio.Task] = {}
         self._closed = True
         self._execution_limit = asyncio.Semaphore(max(1, min(4, settings.max_concurrent_requests)))
+        self._retention_task: asyncio.Task[None] | None = None
 
     def start(self) -> None:
         if self._workers and all(not worker.done() for worker in self._workers):
@@ -547,9 +548,43 @@ class TaskManager:
             asyncio.create_task(self._work(), name=f"inference-task-worker-{index}")
             for index in range(max(1, min(4, settings.max_concurrent_requests)))
         ]
+        if store is not None and (
+            self._retention_task is None or self._retention_task.done()
+        ):
+            self._retention_task = asyncio.create_task(
+                self._retention_loop(), name="inference-task-retention"
+            )
+
+    async def _retention_loop(self) -> None:
+        """Enforce persistent age/count bounds even during quiet periods."""
+        import time
+
+        interval = min(3600.0, max(1.0, settings.task_retention_seconds / 4.0))
+        while True:
+            await asyncio.sleep(interval)
+            _prune_memory()
+            store = _store()
+            if store is None:
+                continue
+            try:
+                result = await asyncio.to_thread(
+                    store.prune_task_records,
+                    now=time.time(),
+                    retention_seconds=settings.task_retention_seconds,
+                    idempotency_retention_seconds=settings.idempotency_retention_seconds,
+                    max_terminal_records=settings.task_max_terminal_records,
+                )
+                if any(result.values()):
+                    logger.info("periodic task retention cleanup: %s", result)
+            except Exception:
+                logger.warning("periodic task retention cleanup failed", exc_info=True)
 
     async def close(self) -> None:
         self._closed = True
+        if self._retention_task is not None:
+            self._retention_task.cancel()
+            await asyncio.gather(self._retention_task, return_exceptions=True)
+            self._retention_task = None
         for task in tuple(self._running.values()):
             task.cancel()
         for worker in self._workers:
