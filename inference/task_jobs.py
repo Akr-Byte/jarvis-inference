@@ -469,6 +469,8 @@ class TaskManager:
     def start(self) -> None:
         if self._workers and all(not worker.done() for worker in self._workers):
             return
+        previous_worker_id = self._worker_id
+        self._worker_id = uuid.uuid4().hex
         self._closed = False
         self._queue = asyncio.Queue(maxsize=max(1, settings.max_queue_size))
         self._execution_limit = asyncio.Semaphore(max(1, min(4, settings.max_concurrent_requests)))
@@ -543,7 +545,10 @@ class TaskManager:
                         except (TypeError, ValueError):
                             heartbeat_age = float("inf")
                         stale_after = max(60.0, settings.queue_timeout_seconds + 30.0)
-                        if heartbeat_age <= stale_after:
+                        if (
+                            job.metadata.get("worker_id") != previous_worker_id
+                            and heartbeat_age <= stale_after
+                        ):
                             continue
                         try:
                             store.settle_budget(job.id, 0)
