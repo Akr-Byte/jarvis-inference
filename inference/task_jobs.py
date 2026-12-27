@@ -692,6 +692,7 @@ class TaskManager:
                 "tenant": tenant or "",
                 "source": source,
                 "idempotency_key": request.idempotency_key or "",
+                "callback_url": request.callback_url or "",
             },
         )
         input_value = request.model_dump(mode="json")
@@ -1100,8 +1101,71 @@ class TaskManager:
                     "worker_id": self._worker_id,
                 }
                 _save(job)
-            async with self._shared_admission(job_id):
-                await self._execute_claimed(job_id, job, store)
+
+            request_task = asyncio.current_task()
+
+            async def admission_heartbeat() -> None:
+                while True:
+                    await asyncio.sleep(5)
+                    latest = _load(job_id)
+                    if latest is None:
+                        if request_task is not None and not request_task.done():
+                            request_task.cancel()
+                        return
+                    if latest.status in {"cancelled", "failed"}:
+                        if latest.metadata.get("worker_id") != self._worker_id:
+                            if request_task is not None and not request_task.done():
+                                request_task.cancel()
+                        return
+                    if latest.status == "succeeded":
+                        return
+                    self._touch_heartbeat(job_id)
+
+            heartbeat_task = asyncio.create_task(
+                admission_heartbeat(), name=f"task-admission-heartbeat-{job_id}"
+            )
+            try:
+                async with self._shared_admission(job_id):
+                    heartbeat_task.cancel()
+                    await asyncio.gather(heartbeat_task, return_exceptions=True)
+                    latest = _load(job_id)
+                    if latest is None:
+                        return
+                    if latest.status in _TERMINAL:
+                        await self._finalize_terminal_before_execution(job_id, latest)
+                        return
+                    await self._execute_claimed(job_id, job, store)
+            except asyncio.CancelledError:
+                latest = _load(job_id)
+                if latest is not None and latest.status in _TERMINAL:
+                    await self._finalize_terminal_before_execution(job_id, latest)
+                    return
+                raise
+            finally:
+                heartbeat_task.cancel()
+                await asyncio.gather(heartbeat_task, return_exceptions=True)
+
+    async def _finalize_terminal_before_execution(self, job_id: str, job: TaskJob) -> None:
+        request_data = _INPUTS.get(job_id)
+        store = _store()
+        if request_data is None and store is not None:
+            request_data = store.kv_get(f"inference_task_input:{job_id}")
+        callback_url = job.metadata.get("callback_url")
+        if isinstance(request_data, dict):
+            try:
+                callback_url = (
+                    TaskRequest.model_validate(request_data).callback_url or callback_url
+                )
+            except Exception:
+                logger.warning("invalid callback payload for terminal task %s", job_id)
+        if store is not None:
+            try:
+                store.settle_budget(job_id, 0)
+            except Exception:
+                logger.warning("budget settle failed for terminal task %s", job_id, exc_info=True)
+        _delete_input(job_id)
+        await self._record_run(job)
+        await _notify_callback(callback_url, job)
 
     async def _execute_claimed(self, job_id: str, job: TaskJob, store: Any | None) -> None:
         request_data = _INPUTS.get(job_id)
