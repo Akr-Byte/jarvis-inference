@@ -1050,9 +1050,7 @@ class TaskManager:
                                         request_task.cancel()
                                     return
                         except Exception:
-                            logger.exception(
-                                "failed to renew task admission lease: %s", job_id
-                            )
+                            logger.exception("failed to renew task admission lease: %s", job_id)
                             if request_task is not None and not request_task.done():
                                 request_task.cancel()
                             return
