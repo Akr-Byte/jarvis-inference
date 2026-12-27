@@ -1098,7 +1098,7 @@ class TaskManager:
                     **job.metadata,
                     "heartbeat_at": datetime.now(UTC).isoformat(),
                     "worker_pid": str(os.getpid()),
-            "worker_id": self._worker_id,
+                    "worker_id": self._worker_id,
                 }
                 _save(job)
             async with self._shared_admission(job_id):
@@ -1145,7 +1145,7 @@ class TaskManager:
                 **job.metadata,
                 "heartbeat_at": datetime.now(UTC).isoformat(),
                 "worker_pid": str(os.getpid()),
-            "worker_id": self._worker_id,
+                "worker_id": self._worker_id,
             }
             _save(job)
             if request.kind != "batch":
