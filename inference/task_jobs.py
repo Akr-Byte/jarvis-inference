@@ -575,7 +575,7 @@ class TaskManager:
         """Enforce persistent age/count bounds even during quiet periods."""
         import time
 
-        interval = min(3600.0, max(1.0, settings.task_retention_seconds / 4.0))
+        interval = min(300.0, max(1.0, settings.task_retention_seconds / 20.0))
         while True:
             await asyncio.sleep(interval)
             _prune_memory()
