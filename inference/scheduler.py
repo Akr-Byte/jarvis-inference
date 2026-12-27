@@ -470,7 +470,7 @@ class Scheduler:
             shared_lease_owner = f"{os.getpid()}:{uuid.uuid4().hex}"
             scope_limits = [("inference-global", settings.max_concurrent_requests)]
             if provider_limit is not None and route is not None:
-                    scope_limits.insert(0, (f"inference-provider:{route.provider}", provider_limit))
+                scope_limits.insert(0, (f"inference-provider:{route.provider}", provider_limit))
             acquired_scopes: list[str] = []
             try:
                 while True:
