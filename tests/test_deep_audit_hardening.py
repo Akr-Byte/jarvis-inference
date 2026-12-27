@@ -310,6 +310,44 @@ async def test_weighted_admission_coordinates_different_modalities() -> None:
     assert admission.used == 0
 
 
+@pytest.mark.asyncio
+async def test_task_media_uses_local_provider_and_weighted_admission(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from inference.task_jobs import TaskManager
+
+    provider_semaphore = asyncio.Semaphore(1)
+    route = SimpleNamespace(provider="local", semaphore=provider_semaphore)
+
+    class FakeRegistry:
+        def route(self, _model):
+            return route
+
+        def provider(self, _provider):
+            return SimpleNamespace(config=SimpleNamespace(max_concurrency=1))
+
+    controller = WeightedAdmission(settings.max_concurrent_requests)
+    monkeypatch.setattr("inference.task_jobs.get_shared_store", lambda: None)
+    monkeypatch.setattr("inference.task_jobs.shared_store_path", lambda: None)
+    monkeypatch.setattr(
+        "inference.task_jobs.get_local_admission_controller", lambda _capacity: controller
+    )
+    monkeypatch.setattr("inference.task_jobs.scheduler._registry", FakeRegistry())
+    manager = TaskManager()
+    request = TaskRequest(
+        kind="image_generation",
+        model="local-image",
+        input={"prompt": "test"},
+    )
+
+    async with manager._shared_admission("task-image", request=request):
+        assert controller.used == 2
+        assert provider_semaphore._value == 0
+
+    assert controller.used == 0
+    assert provider_semaphore._value == 1
+
+
 def test_task_submission_idempotency_is_atomic_across_store_connections(tmp_path) -> None:
     path = str(tmp_path / "atomic-submit.sqlite")
     first = SharedStore(path)
