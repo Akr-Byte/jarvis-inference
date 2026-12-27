@@ -634,7 +634,6 @@ def _validate_limits() -> None:
         raise RuntimeError(f"MAX_REQUEST_BODY_MIB ({settings.max_request_body_mib}) must be > 0")
     for name, value in (
         ("MEMORY_BUDGET_GB", settings.memory_budget_gb),
-        ("MEMORY_HEADROOM_GB", settings.memory_headroom_gb),
         ("BACKEND_HTTP_TIMEOUT_SECONDS", settings.backend_http_timeout_seconds),
         ("CHAT_TIMEOUT_SECONDS", settings.chat_timeout_seconds),
         ("STREAM_TIMEOUT_SECONDS", settings.stream_timeout_seconds),
@@ -644,6 +643,10 @@ def _validate_limits() -> None:
     ):
         if value is None or not math.isfinite(value) or value <= 0:
             raise RuntimeError(f"{name} must be a finite number > 0 (got {value})")
+    if not math.isfinite(settings.memory_headroom_gb) or settings.memory_headroom_gb < 0:
+        raise RuntimeError(
+            f"MEMORY_HEADROOM_GB must be a finite number >= 0 (got {settings.memory_headroom_gb})"
+        )
     for name, value in (
         ("TASK_RETENTION_SECONDS", settings.task_retention_seconds),
         ("IDEMPOTENCY_RETENTION_SECONDS", settings.idempotency_retention_seconds),

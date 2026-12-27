@@ -499,11 +499,20 @@ class TaskManager:
                     if isinstance(input_value, dict) and not self._queue.full():
                         _INPUTS[job.id] = input_value
                         self._queue.put_nowait(job.id)
-                    elif isinstance(input_value, dict):
+                    else:
+                        missing_input = not isinstance(input_value, dict)
                         job.status = "failed"
                         job.error = {
-                            "code": "TASK_RECOVERY_QUEUE_FULL",
-                            "message": "Recovered task exceeded the bounded startup queue",
+                            "code": (
+                                "TASK_RECOVERY_INPUT_MISSING"
+                                if missing_input
+                                else "TASK_RECOVERY_QUEUE_FULL"
+                            ),
+                            "message": (
+                                "Recovered task input payload is missing"
+                                if missing_input
+                                else "Recovered task exceeded the bounded startup queue"
+                            ),
                             "retryable": True,
                         }
                         job.completed_at = datetime.now(UTC)
