@@ -307,9 +307,9 @@ class SharedStore:
                         self._conn.execute("DELETE FROM kv WHERE key=?", (idempotency_key,))
                         continue
                     if isinstance(idempotency_value, dict) and idempotency_value.get("id"):
-                        idempotency_by_task.setdefault(
-                            str(idempotency_value["id"]), []
-                        ).append(str(idempotency_key))
+                        idempotency_by_task.setdefault(str(idempotency_value["id"]), []).append(
+                            str(idempotency_key)
+                        )
                 terminal: list[tuple[str, float]] = []
                 for key, raw, updated_at in rows:
                     task_id = str(key)[len(prefix) :]
