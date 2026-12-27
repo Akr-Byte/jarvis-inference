@@ -11,6 +11,7 @@ an environment variable or a mounted secret file at provider construction time.
 
 from __future__ import annotations
 
+import math
 import re
 import threading
 from collections.abc import Mapping
