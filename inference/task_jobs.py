@@ -902,6 +902,8 @@ class TaskManager:
                 from_local_queue = False
                 store = _store()
                 if store is None:
+                    if shared_store_path():
+                        continue
                     job_id = next(
                         (
                             str(value.get("id") or key)
@@ -909,63 +911,72 @@ class TaskManager:
                             if isinstance(value, dict)
                             and value.get("object") == "inference.task"
                             and value.get("status") == "queued"
+                            and str(value.get("id") or key) not in self._running
                         ),
                         None,
                     )
                     if job_id is None:
                         continue
-                now = asyncio.get_running_loop().time()
-                if now - self._last_stale_recovery >= 15.0:
-                    self._last_stale_recovery = now
-                    try:
-                        stale_after = max(60.0, settings.queue_timeout_seconds + 30.0)
-                        recovered = await asyncio.to_thread(store.recover_stale_tasks, stale_after)
-                        for recovered_id in recovered:
-                            running = self._running.get(recovered_id)
-                            if running is not None:
-                                running.cancel()
-                                await asyncio.gather(running, return_exceptions=True)
-                            else:
-                                recovered_job = self.get(recovered_id, None)
-                                if recovered_job is not None:
-                                    await self._finalize_terminal_before_execution(
-                                        recovered_id, recovered_job
-                                    )
-                    except Exception:
-                        logger.warning("stale task recovery scan failed", exc_info=True)
-                if now - self._last_shared_poll < 1.0:
-                    continue
-                self._last_shared_poll = now
-                try:
-                    pending_finalization = await asyncio.to_thread(
-                        store.next_terminal_task_to_finalize
-                    )
-                except Exception:
-                    logger.warning("terminal task finalization poll failed", exc_info=True)
-                    continue
-                if pending_finalization is not None:
-                    try:
-                        pending_job = TaskJob.model_validate(pending_finalization)
-                    except Exception:
-                        logger.warning(
-                            "malformed terminal task during finalization poll", exc_info=True
-                        )
-                        malformed_id = pending_finalization.get("id")
-                        if isinstance(malformed_id, str) and malformed_id:
-                            await asyncio.to_thread(store.delete_task_record, malformed_id)
-                            _MEMORY.pop(malformed_id, None)
-                            _INPUTS.pop(malformed_id, None)
+                else:
+                    now = asyncio.get_running_loop().time()
+                    if now - self._last_stale_recovery >= 15.0:
+                        self._last_stale_recovery = now
+                        try:
+                            stale_after = max(60.0, settings.queue_timeout_seconds + 30.0)
+                            recovered = await asyncio.to_thread(
+                                store.recover_stale_tasks, stale_after
+                            )
+                            for recovered_id in recovered:
+                                running = self._running.get(recovered_id)
+                                if running is not None:
+                                    running.cancel()
+                                    await asyncio.gather(running, return_exceptions=True)
+                                else:
+                                    recovered_job = self.get(recovered_id, None)
+                                    if recovered_job is not None:
+                                        await self._finalize_terminal_before_execution(
+                                            recovered_id, recovered_job
+                                        )
+                        except Exception:
+                            logger.warning("stale task recovery scan failed", exc_info=True)
+                    if now - self._last_shared_poll < 1.0:
                         continue
-                    _MEMORY[pending_job.id] = pending_finalization
-                    await self._finalize_terminal_before_execution(pending_job.id, pending_job)
-                    continue
-                try:
-                    job_id = await asyncio.to_thread(store.next_queued_task_id)
-                except Exception:
-                    logger.warning("durable task queue poll failed", exc_info=True)
-                    continue
-                if job_id is None:
-                    continue
+                    self._last_shared_poll = now
+                    try:
+                        pending_finalization = await asyncio.to_thread(
+                            store.next_terminal_task_to_finalize
+                        )
+                    except Exception:
+                        logger.warning("terminal task finalization poll failed", exc_info=True)
+                        continue
+                    if pending_finalization is not None:
+                        try:
+                            pending_job = TaskJob.model_validate(pending_finalization)
+                        except Exception:
+                            logger.warning(
+                                "malformed terminal task during finalization poll",
+                                exc_info=True,
+                            )
+                            malformed_id = pending_finalization.get("id")
+                            if isinstance(malformed_id, str) and malformed_id:
+                                await asyncio.to_thread(
+                                    store.delete_task_record, malformed_id
+                                )
+                                _MEMORY.pop(malformed_id, None)
+                                _INPUTS.pop(malformed_id, None)
+                            continue
+                        _MEMORY[pending_job.id] = pending_finalization
+                        await self._finalize_terminal_before_execution(
+                            pending_job.id, pending_job
+                        )
+                        continue
+                    try:
+                        job_id = await asyncio.to_thread(store.next_queued_task_id)
+                    except Exception:
+                        logger.warning("durable task queue poll failed", exc_info=True)
+                        continue
+                    if job_id is None:
+                        continue
             try:
                 task = asyncio.create_task(self._execute(job_id), name=f"task-{job_id}")
                 self._running[job_id] = task
