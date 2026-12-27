@@ -470,10 +470,6 @@ async def test_callback_connects_to_validated_ip_with_original_tls_hostname(monk
         async def wait_closed(self):
             return None
 
-    async def open_connection(**kwargs):
-        calls["connection"] = kwargs
-        return asyncio.StreamReader(), FakeWriter()
-
     reader = asyncio.StreamReader()
     reader.feed_data(b"HTTP/1.1 204 No Content\\r\\n")
     reader.feed_eof()
