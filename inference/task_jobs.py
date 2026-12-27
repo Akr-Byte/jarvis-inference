@@ -852,6 +852,13 @@ class TaskManager:
                             running = self._running.get(recovered_id)
                             if running is not None:
                                 running.cancel()
+                                await asyncio.gather(running, return_exceptions=True)
+                            else:
+                                recovered_job = self.get(recovered_id, None)
+                                if recovered_job is not None:
+                                    await self._finalize_terminal_before_execution(
+                                        recovered_id, recovered_job
+                                    )
                     except Exception:
                         logger.warning("stale task recovery scan failed", exc_info=True)
                 if now - self._last_shared_poll < 1.0:
