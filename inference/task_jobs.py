@@ -1103,9 +1103,7 @@ class TaskManager:
             async with self._shared_admission(job_id):
                 await self._execute_claimed(job_id, job, store)
 
-    async def _execute_claimed(
-        self, job_id: str, job: TaskJob, store: Any | None
-    ) -> None:
+    async def _execute_claimed(self, job_id: str, job: TaskJob, store: Any | None) -> None:
         request_data = _INPUTS.get(job_id)
         if request_data is None and store is not None:
             request_data = store.kv_get(f"inference_task_input:{job_id}")
