@@ -12,7 +12,7 @@ from inference.config import _validate_limits, settings
 from inference.errors import InferenceError
 from inference.provider_config import ProviderConfigError, parse_provider_document
 from inference.shared_store import SharedStore
-from inference.task_contracts import TaskRequest
+from inference.task_contracts import TaskJob, TaskRequest
 from inference.task_jobs import TaskManager, _adaptive_batch_parallelism
 
 
@@ -140,6 +140,36 @@ def test_expired_jobs_do_not_consume_the_recent_record_cap(tmp_path) -> None:
         assert store.kv_get("inference_task:recent-0") is not None
         assert store.kv_get("inference_task:recent-1") is not None
     finally:
+        store.close()
+
+
+@pytest.mark.asyncio
+async def test_startup_keeps_durable_tasks_beyond_local_queue_capacity(tmp_path, monkeypatch) -> None:
+    store = SharedStore(str(tmp_path / "startup-overflow.sqlite"))
+    manager = TaskManager()
+    monkeypatch.setattr("inference.task_jobs._store", lambda: store)
+    monkeypatch.setattr(settings, "max_queue_size", 1)
+    monkeypatch.setattr(settings, "max_concurrent_requests", 1)
+    jobs = [
+        TaskJob(id=f"overflow-{index}", kind="chat").model_dump(mode="json")
+        for index in range(2)
+    ]
+    for job in jobs:
+        store.kv_set(f"inference_task:{job['id']}", job)
+        store.kv_set(
+            f"inference_task_input:{job['id']}",
+            {"kind": "chat", "input": {"messages": []}},
+        )
+    try:
+        manager.start()
+        assert manager._queue.qsize() == 1
+        assert all(
+            store.kv_get(f"inference_task:{job['id']}")["status"] == "queued"
+            for job in jobs
+        )
+        assert store.kv_get("inference_task_input:overflow-1") is not None
+    finally:
+        await manager.close()
         store.close()
 
 
