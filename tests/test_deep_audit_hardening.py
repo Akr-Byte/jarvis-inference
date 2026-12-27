@@ -286,9 +286,12 @@ def test_terminal_task_finalization_has_one_durable_owner(tmp_path) -> None:
     try:
         store.kv_set(
             "inference_task:terminal",
-            {"id": "terminal", "status": "succeeded", "metadata": {}},
+            TaskJob(id="terminal", kind="chat", status="succeeded").model_dump(mode="json"),
         )
         assert store.claim_task_finalization("terminal", "worker-a", lease_seconds=60)
+        claimed_job = store.kv_get("inference_task:terminal")
+        assert isinstance(claimed_job["metadata"]["finalizer_expires_at"], str)
+        TaskJob.model_validate(claimed_job)
         assert not store.claim_task_finalization("terminal", "worker-b", lease_seconds=60)
         assert store.complete_task_finalization("terminal", "worker-a")
         assert not store.claim_task_finalization("terminal", "worker-c", lease_seconds=60)
