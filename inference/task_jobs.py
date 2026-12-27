@@ -851,13 +851,9 @@ class TaskManager:
                         recovered = await asyncio.to_thread(store.recover_stale_tasks, stale_after)
                         for recovered_id in recovered:
                             await asyncio.to_thread(store.settle_budget, recovered_id, 0)
-                            self._delete_recovered_task_input(recovered_id)
                             running = self._running.get(recovered_id)
                             if running is not None:
                                 running.cancel()
-                            recovered_job = self.get(recovered_id, None)
-                            if recovered_job is not None:
-                                await self._record_run(recovered_job)
                     except Exception:
                         logger.warning("stale task recovery scan failed", exc_info=True)
                 if now - self._last_shared_poll < 1.0:
@@ -911,10 +907,6 @@ class TaskManager:
             finally:
                 if from_local_queue:
                     self._queue.task_done()
-
-    @staticmethod
-    def _delete_recovered_task_input(job_id: str) -> None:
-        _delete_input(job_id)
 
     @asynccontextmanager
     async def _shared_admission(self, job_id: str, request: TaskRequest | None = None):
