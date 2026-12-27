@@ -455,9 +455,7 @@ async def _notify_callback(url: str | None, job: TaskJob) -> None:
             host_header = tls_hostname
         else:
             tls_hostname = host_ip.compressed
-            host_header = (
-                f"[{host_ip.compressed}]" if host_ip.version == 6 else host_ip.compressed
-            )
+            host_header = f"[{host_ip.compressed}]" if host_ip.version == 6 else host_ip.compressed
         addresses = await asyncio.to_thread(
             socket.getaddrinfo,
             tls_hostname,
