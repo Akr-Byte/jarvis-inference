@@ -270,7 +270,7 @@ async def audio_transcriptions(
     authorization: str | None = Header(default=None),
 ) -> object:
     tenant = await _auth(_bearer(authorization), request)
-    data = await file.read()
+    data = await file.read(MAX_AUDIO_UPLOAD_BYTES + 1)
     if not data:
         return JSONResponse(status_code=400, content={"detail": "file is required"})
     if len(data) > MAX_AUDIO_UPLOAD_BYTES:

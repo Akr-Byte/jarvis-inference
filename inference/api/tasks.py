@@ -60,31 +60,6 @@ async def cancel_task(
     return job
 
 
-@router.get("/v1/capabilities")
-async def list_capabilities(request: Request, authorization: str | None = Header(default=None)):
-    await _auth(_bearer(authorization), request)
-    registry = getattr(scheduler, "_registry", None)
-    if registry is None:
-        return {
-            "providers": {},
-            "models": [{"id": settings.default_model, "capabilities": ["chat"]}],
-        }
-    return {
-        "providers": scheduler.providers_status(),
-        "aliases": dict(registry.aliases),
-        "models": [
-            {
-                "id": route.id,
-                "provider": route.provider,
-                "upstream_model": route.upstream_model,
-                "capabilities": list(route.capabilities),
-                "fallback": list(route.fallback),
-            }
-            for route in registry.routes.values()
-        ],
-    }
-
-
 @router.get("/v1/benchmarks")
 async def list_benchmarks(request: Request, authorization: str | None = Header(default=None)):
     tenant = await _auth(_bearer(authorization), request)

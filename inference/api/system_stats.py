@@ -10,6 +10,7 @@ degrades to nulls/[] rather than failing the whole payload.
 
 from __future__ import annotations
 
+import asyncio
 import shutil
 import subprocess
 import threading
@@ -33,7 +34,7 @@ except Exception:
 
 _PREV: dict | None = None
 _PREV_LOCK = threading.Lock()
-_SLOTS_CACHE: dict = {"at": 0.0, "value": None}
+_SLOTS_CACHE: dict[str, dict] = {}
 _SLOTS_TTL_SECONDS = 3.0
 
 
@@ -323,4 +324,6 @@ def collect_system_stats() -> dict:
 @router.get("/v1/inference/system-stats")
 async def system_stats(request: Request, authorization: str | None = Header(default=None)) -> dict:
     await _auth(_bearer(authorization), request)
-    return collect_system_stats()
+    # psutil sampling, nvidia-smi probes and sync HTTP slot reads must never
+    # stall the gateway's event loop (chat/stream traffic shares it).
+    return await asyncio.to_thread(collect_system_stats)

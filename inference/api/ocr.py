@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-import os
+import time
+import uuid
 from typing import Annotated
 
 import httpx
@@ -16,12 +17,67 @@ from inference.api._common import (
     _correlation_id,
     _error_response,
     _request_id,
+    _source_from_user_agent,
     _trace_headers,
     router,
 )
 from inference.api.auth import _auth, _bearer
+from inference.config import settings
 from inference.errors import InferenceError
+from inference.runs import arecord_run
 from inference.scheduler import scheduler
+
+_CLIENT: httpx.AsyncClient | None = None
+
+
+def _client() -> httpx.AsyncClient:
+    global _CLIENT
+    if _CLIENT is None or _CLIENT.is_closed:
+        _CLIENT = httpx.AsyncClient(
+            timeout=None,
+            limits=httpx.Limits(max_connections=4, max_keepalive_connections=2),
+            trust_env=False,
+        )
+    return _CLIENT
+
+
+async def close_ocr_clients() -> None:
+    global _CLIENT
+    if _CLIENT is not None:
+        await _CLIENT.aclose()
+        _CLIENT = None
+
+
+async def _record(
+    *,
+    request_id: str,
+    status: str,
+    tenant: str | None,
+    source: str,
+    started: float,
+    lang: str,
+    size_bytes: int,
+    error: str | None = None,
+) -> None:
+    try:
+        await arecord_run(
+            {
+                "run_id": request_id,
+                "request_id": request_id,
+                "model": "ocr",
+                "provider": "ocr-server",
+                "status": status,
+                "stream": False,
+                "kind": "ocr",
+                "tenant": tenant,
+                "source": source,
+                "latency_ms": int((time.perf_counter() - started) * 1000),
+                "timing": {"bytes": size_bytes, "lang": lang},
+                "error": error,
+            }
+        )
+    except Exception:  # noqa: BLE001 - accounting must not break the response
+        pass
 
 
 @router.post("/v1/ocr")
@@ -31,14 +87,16 @@ async def gateway_ocr(
     authorization: str | None = Header(default=None),
     lang: str = "eng",
 ) -> JSONResponse:
-    await _auth(_bearer(authorization), request)
+    tenant = await _auth(_bearer(authorization), request)
     request_id = _request_id(request)
     correlation_id = _correlation_id(request)
+    source = _source_from_user_agent(request.headers.get("user-agent")) or "unknown"
+    started = time.perf_counter()
     headers_out = {
         **_trace_headers(request_id, correlation_id, request),
         **_attribution_headers(request),
     }
-    limit = max(1, int(os.getenv("OCR_MAX_UPLOAD_MIB", "10"))) * 1024 * 1024
+    limit = max(1, int(settings.ocr_max_upload_mib)) * 1024 * 1024
     raw = await file.read(limit + 1)
     if len(raw) > limit:
         return _error_response(
@@ -52,28 +110,43 @@ async def gateway_ocr(
             correlation_id,
             request,
         )
-    url = os.getenv("OCR_SERVER_URL", "http://ocr-server:8080").rstrip("/")
-    key = os.getenv("OCR_API_KEY", "").strip()
+    url = settings.ocr_server_url.rstrip("/")
+    key = settings.ocr_api_key
     headers = {"Authorization": f"Bearer {key}"} if key else {}
+    run_id = request_id or f"ocr-{uuid.uuid4().hex[:12]}"
 
     async def forward() -> httpx.Response:
-        async with httpx.AsyncClient(timeout=120.0, trust_env=False) as client:
-            return await client.post(
-                f"{url}/ocr",
-                params={"lang": lang},
-                headers=headers,
-                files={"file": ("upload", raw, file.content_type or "application/octet-stream")},
-            )
+        return await _client().post(
+            f"{url}/ocr",
+            params={"lang": lang},
+            headers=headers,
+            files={"file": ("upload", raw, file.content_type or "application/octet-stream")},
+            timeout=settings.ocr_timeout_seconds,
+        )
+
+    async def record(status: str, error: str | None = None) -> None:
+        await _record(
+            request_id=run_id,
+            status=status,
+            tenant=tenant,
+            source=source,
+            started=started,
+            lang=lang,
+            size_bytes=len(raw),
+            error=error,
+        )
 
     try:
         async with scheduler.admit_service_task(
             model="ocr",
-            request_id=request_id,
+            request_id=run_id,
             kind="ocr",
-            tenant=getattr(request.state, "tenant", None),
+            tenant=tenant,
+            source=source,
         ):
             response = await _await_until_disconnect(request, forward())
     except _ClientDisconnected:
+        await record("failed", "client disconnected")
         return JSONResponse(
             status_code=499,
             content={
@@ -87,8 +160,10 @@ async def gateway_ocr(
             headers=headers_out,
         )
     except InferenceError as exc:
+        await record("failed", exc.code)
         return _error_response(exc, request_id, correlation_id, request)
     except httpx.TimeoutException:
+        await record("failed", "OCR_TIMEOUT")
         return _error_response(
             InferenceError("OCR_TIMEOUT", "OCR timed out", True, 504),
             request_id,
@@ -96,6 +171,7 @@ async def gateway_ocr(
             request,
         )
     except httpx.HTTPError:
+        await record("failed", "OCR_UNAVAILABLE")
         return _error_response(
             InferenceError("OCR_UNAVAILABLE", "OCR unavailable", True, 502),
             request_id,
@@ -105,6 +181,7 @@ async def gateway_ocr(
     try:
         body = response.json()
     except ValueError:
+        await record("failed", "OCR_BAD_RESPONSE")
         return _error_response(
             InferenceError("OCR_BAD_RESPONSE", "Invalid OCR response", True, 502),
             request_id,
@@ -116,6 +193,7 @@ async def gateway_ocr(
         detail = ""
         if isinstance(body, dict):
             detail = str(body.get("detail") or body.get("error") or "").strip()
+        await record("failed", f"HTTP {response.status_code}")
         return _error_response(
             InferenceError(
                 "OCR_ERROR",
@@ -127,4 +205,5 @@ async def gateway_ocr(
             correlation_id,
             request,
         )
+    await record("succeeded")
     return JSONResponse(status_code=response.status_code, content=body, headers=headers_out)

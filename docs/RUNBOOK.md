@@ -24,29 +24,29 @@ Restart only the gateway when the application is unhealthy:
 docker compose restart jarvis-inference
 ```
 
-Restart the engine when llama-server is unhealthy:
+Restart the engine when llama-small-server is unhealthy:
 
 ```bash
-docker compose restart llama-server
+docker compose restart llama-small-server
 ```
 
 Restart both services:
 
 ```bash
-docker compose restart llama-server jarvis-inference
+docker compose restart llama-small-server jarvis-inference
 ```
 
 ## llama.cpp engine and model switching
 
-The default Compose profile runs llama-server in its own container. The binary is installed in the
+The default Compose profile runs the llama-small-server container in its own container. The binary is installed in the
 image; only the host `MODEL_DIRECTORY` (default `./models`, `~/models` in the shipped `.env`) is
 mounted into the container as `/models:ro`. Check the engine and gateway:
 
 ```bash
 docker compose ps
-curl -sS http://127.0.0.1:8081/health
+curl -sS http://127.0.0.1:8085/health
 curl -sS http://127.0.0.1:8080/ready
-docker compose logs --tail=100 llama-server
+docker compose logs --tail=100 llama-small-server
 ```
 
 `llama-server` loads exactly one GGUF when its process starts. The gateway lifecycle endpoints
@@ -57,29 +57,29 @@ gateway normally does not need a restart as long as the public alias stays the s
 1. Put the new GGUF in the host `MODEL_DIRECTORY`:
 
    ```bash
-   cp /path/to/new-model.gguf ~/models/qwen3.5-9b/
+   cp /path/to/new-model.gguf ~/models/gemma3-4b/
    ```
 
 2. Pin the file when several GGUFs are mounted. Compose forwards `LLAMA_MODEL`; otherwise the
    entrypoint selects the first path in sorted order and warns:
 
    ```bash
-   export LLAMA_MODEL=/models/qwen3.5-9b/new-model.gguf
+   export LLAMA_MODEL=/models/gemma3-4b/new-model.gguf
    ```
 
 3. Recreate the engine, then verify:
 
    ```bash
-   docker compose up -d --force-recreate llama-server
-   curl -sS http://127.0.0.1:8081/health
+   docker compose up -d --force-recreate llama-small-server
+   curl -sS http://127.0.0.1:8085/health
    curl -sS http://127.0.0.1:8080/ready
    ```
 
 If the alias also changes, update `LLAMACPP_ALIAS` in `.env`
-and recreate both services. The shipped default is `qwen3.5-9b`.
+and recreate both services. The shipped default is `gemma3-4b`.
 
 ```bash
-docker compose up -d --force-recreate llama-server jarvis-inference
+docker compose up -d --force-recreate llama-small-server jarvis-inference
 ```
 
 Native managed mode is still available for workstation deployments that enable

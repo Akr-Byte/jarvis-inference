@@ -1,0 +1,59 @@
+"""Static contract for the UI visibility additions (tasks page, capabilities,
+audio status, benchmarks, usage budget, and conditional runs polling)."""
+
+from pathlib import Path
+
+UI = Path(__file__).resolve().parents[1] / "inference" / "static" / "ui.html"
+
+
+def _html() -> str:
+    return UI.read_text(encoding="utf-8")
+
+
+def test_task_page_and_controls_present():
+    html = _html()
+    for element_id in (
+        "taskKind",
+        "taskModel",
+        "taskInput",
+        "taskSubmitBtn",
+        "taskSubmitMeta",
+        "taskJobs",
+        "benchmarks",
+        "usageBudget",
+    ):
+        assert f'id="{element_id}"' in html, element_id
+    assert 'data-page="tasks"' in html
+    assert 'href="#/tasks"' in html
+    assert "submitTask()" in html
+    assert "cancelTask(" in html
+    assert "async function submitTask" in html
+    assert "async function cancelTask" in html
+
+
+def test_dashboard_shows_capabilities_and_audio_status():
+    html = _html()
+    assert 'id="capabilities"' in html
+    assert 'id="audioStatus"' in html
+    assert "function renderCapabilities" in html
+    assert "function renderAudioStatus" in html
+
+
+def test_refresh_fetches_new_endpoints_and_conditional_runs():
+    html = _html()
+    for endpoint in (
+        "/v1/capabilities",
+        "/v1/inference/audio-status",
+        "/v1/benchmarks",
+        "/v1/usage/budget",
+        "/v1/tasks/",
+    ):
+        assert endpoint in html, endpoint
+    assert "if (currentPage() === 'runs')" in html
+    assert "paths.push(runsPath)" in html
+
+
+def test_setHtmlIfChanged_and_hidden_tab_pause_preserved():
+    html = _html()
+    assert "function setHtmlIfChanged" in html
+    assert "document.hidden" in html

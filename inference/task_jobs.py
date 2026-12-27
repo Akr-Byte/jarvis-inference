@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import inspect
 import ipaddress
 import json
 import logging
@@ -42,6 +43,38 @@ _CAPABILITY = {
     "reranking": "reranking",
 }
 _LOCAL_PROVIDER_TYPES = {"llamacpp", "ollama", "local", "sd", "tts", "whisper", "local_video"}
+_TASK_HTTP_CLIENT: httpx.AsyncClient | None = None
+
+
+def _client() -> httpx.AsyncClient:
+    global _TASK_HTTP_CLIENT
+    if _TASK_HTTP_CLIENT is None or _TASK_HTTP_CLIENT.is_closed:
+        _TASK_HTTP_CLIENT = httpx.AsyncClient(
+            timeout=None,
+            limits=httpx.Limits(max_connections=8, max_keepalive_connections=4),
+            trust_env=False,
+            follow_redirects=False,
+        )
+    return _TASK_HTTP_CLIENT
+
+
+async def close_task_clients() -> None:
+    global _TASK_HTTP_CLIENT
+    if _TASK_HTTP_CLIENT is not None:
+        await _TASK_HTTP_CLIENT.aclose()
+        _TASK_HTTP_CLIENT = None
+
+
+def _supported_kwargs(fn: Any, **kwargs: Any) -> dict[str, Any]:
+    """Pass optional kwargs only if a (possibly test-monkeypatched) callable accepts them."""
+    try:
+        params = inspect.signature(fn).parameters.values()
+    except (TypeError, ValueError):
+        return {}
+    if any(param.kind is inspect.Parameter.VAR_KEYWORD for param in params):
+        return kwargs
+    names = {param.name for param in params}
+    return {key: value for key, value in kwargs.items() if key in names}
 
 
 def register_task_adapter(kind: str, adapter: TaskAdapter) -> None:
@@ -100,6 +133,11 @@ def _validate_remote_media_url(value: str, *, field: str) -> str:
     return value
 
 
+async def _validate_remote_media_url_async(value: str, *, field: str) -> str:
+    """Async variant: DNS resolution runs off the event loop."""
+    return await asyncio.to_thread(_validate_remote_media_url, value, field=field)
+
+
 def _normalize_image_input(payload: dict[str, Any]) -> str | None:
     value = payload.get("start_image") or payload.get("image_url") or payload.get("image")
     if value is None:
@@ -114,6 +152,29 @@ def _normalize_image_input(payload: dict[str, Any]) -> str | None:
     if value.startswith("http://") or value.startswith("https://"):
         return _validate_remote_media_url(value, field="image_url")
     # raw base64 (no scheme) is allowed for local/base64 providers
+    try:
+        base64.b64decode(value, validate=True)
+    except Exception as exc:
+        raise InferenceError(
+            "INVALID_TASK_INPUT", "image input must be a data URL or base64 image", False, 400
+        ) from exc
+    return value
+
+
+async def _normalize_image_input_async(payload: dict[str, Any]) -> str | None:
+    """Async variant of `_normalize_image_input` (DNS off the loop)."""
+    value = payload.get("start_image") or payload.get("image_url") or payload.get("image")
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip():
+        raise InferenceError(
+            "INVALID_TASK_INPUT", "image input must be a non-empty string", False, 400
+        )
+    value = value.strip()
+    if value.startswith("data:"):
+        return value
+    if value.startswith("http://") or value.startswith("https://"):
+        return await _validate_remote_media_url_async(value, field="image_url")
     try:
         base64.b64decode(value, validate=True)
     except Exception as exc:
@@ -337,14 +398,9 @@ async def _notify_callback(url: str | None, job: TaskJob) -> None:
             "error": job.error,
             "usage": job.usage.model_dump(mode="json"),
         }
-        async with httpx.AsyncClient(
-            timeout=5.0, trust_env=False, follow_redirects=False
-        ) as client:
-            response = await client.post(url, json=payload)
-            if response.status_code >= 400:
-                logger.warning(
-                    "task callback returned HTTP %s for %s", response.status_code, job.id
-                )
+        response = await _client().post(url, json=payload, timeout=5.0)
+        if response.status_code >= 400:
+            logger.warning("task callback returned HTTP %s for %s", response.status_code, job.id)
     except Exception:
         logger.warning("task callback delivery failed for %s", job.id, exc_info=True)
 
@@ -814,6 +870,7 @@ async def _chat_adapter(request: TaskRequest, job_id: str, tenant: str | None) -
         source="unified-task",
         allow_fallback=request.constraints.allow_fallback
         and request.constraints.policy not in {"local_only", "hosted_only"},
+        **_supported_kwargs(scheduler.chat, record=False),
     )
 
 
@@ -828,7 +885,13 @@ async def _embedding_adapter(
             "INVALID_TASK_INPUT", "embedding input must be a string or list of strings", False, 400
         )
     model = request.model or settings.embedding_model
-    vectors = await scheduler.embeddings(model, texts, request_id=job_id, source="unified-task")
+    vectors = await scheduler.embeddings(
+        model,
+        texts,
+        request_id=job_id,
+        source="unified-task",
+        **_supported_kwargs(scheduler.embeddings, record=False),
+    )
     return {
         "object": "list",
         "data": [
@@ -866,12 +929,12 @@ async def _http_adapter(request: TaskRequest, job_id: str, tenant: str | None) -
     async with scheduler.admit_service_task(
         model=model, request_id=job_id, kind=kind, tenant=tenant, source="unified-task"
     ):
-        async with httpx.AsyncClient(timeout=timeout, trust_env=False) as client:
-            response = await client.post(
-                f"{base}{path}",
-                json=request.input,
-                headers={"Authorization": f"Bearer {api_key}"} if api_key else {},
-            )
+        response = await _client().post(
+            f"{base}{path}",
+            json=request.input,
+            headers={"Authorization": f"Bearer {api_key}"} if api_key else {},
+            timeout=timeout,
+        )
     if response.status_code >= 400:
         raise InferenceError(
             "UPSTREAM_ERROR", f"{kind} provider returned HTTP {response.status_code}", True, 502
@@ -904,17 +967,15 @@ async def _transcription_adapter(
         tenant=tenant,
         source="unified-task",
     ):
-        async with httpx.AsyncClient(
-            timeout=settings.whisper_timeout_seconds, trust_env=False
-        ) as client:
-            response = await client.post(
-                f"{settings.whisper_server_url}/v1/audio/transcriptions",
-                files={"file": ("audio.bin", audio, "application/octet-stream")},
-                data={"model": model},
-                headers={"Authorization": f"Bearer {settings.whisper_server_api_key}"}
-                if settings.whisper_server_api_key
-                else {},
-            )
+        response = await _client().post(
+            f"{settings.whisper_server_url}/v1/audio/transcriptions",
+            files={"file": ("audio.bin", audio, "application/octet-stream")},
+            data={"model": model},
+            headers={"Authorization": f"Bearer {settings.whisper_server_api_key}"}
+            if settings.whisper_server_api_key
+            else {},
+            timeout=settings.whisper_timeout_seconds,
+        )
     if response.status_code >= 400:
         raise InferenceError(
             "UPSTREAM_ERROR", "transcription provider returned an error", True, 502
@@ -949,10 +1010,10 @@ async def _kling_adapter(request: TaskRequest, job_id: str, tenant: str | None) 
             if isinstance(item, dict):
                 url = item.get("url")
                 if isinstance(url, str) and url.startswith(("http://", "https://")):
-                    _validate_remote_media_url(url, field="contents.url")
+                    await _validate_remote_media_url_async(url, field="contents.url")
 
     if kind == "image_to_video" and not payload.get("contents"):
-        image_url = _normalize_image_input(payload)
+        image_url = await _normalize_image_input_async(payload)
         if not image_url:
             raise InferenceError(
                 "INVALID_TASK_INPUT", "image_url, start_image, or contents is required", False, 400

@@ -226,10 +226,13 @@ async def capabilities(
             "frontier params (n/logprobs/logit_bias/presence/frequency) are implemented "
             "and forwarded; honoring depends on the backend build",
             "structured output validation + one self-repair retry is applied "
-            "for non-streaming response_format json_object/json_schema",
+            "for non-streaming and buffered-streaming response_format "
+            "json_object/json_schema; structured streaming responses are emitted "
+            "after validation unless include_usage disables repair",
         ],
         "models": models,
         "providers": sorted(scheduler.providers_status()),
+        "aliases": dict(settings.model_aliases),
         "model_roles": settings.model_roles,
         "workloads": settings.workload_defaults,
         "routing_policies": [
@@ -249,6 +252,11 @@ async def capabilities(
             "chat_timeout_seconds": settings.chat_timeout_seconds,
             "stream_timeout_seconds": settings.stream_timeout_seconds,
             "embedding_timeout_seconds": settings.embedding_timeout_seconds,
+            "ocr_timeout_seconds": settings.ocr_timeout_seconds,
+            "ocr_max_upload_mib": settings.ocr_max_upload_mib,
+            "sd_timeout_seconds": settings.sd_timeout_seconds,
+            "tts_timeout_seconds": settings.tts_timeout_seconds,
+            "whisper_timeout_seconds": settings.whisper_timeout_seconds,
         },
     }
     headers = {

@@ -7,6 +7,10 @@ import psutil
 from .config import settings
 from .errors import InferenceError
 
+# Prime the non-blocking CPU sample so the first status call reports a real
+# delta instead of psutil's initial 0.0.
+psutil.cpu_percent(interval=None)
+
 
 def _read_int(path: Path) -> int | None:
     try:
