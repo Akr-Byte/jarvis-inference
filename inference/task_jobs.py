@@ -97,7 +97,12 @@ def _prune_memory() -> None:
     if overflow <= 0:
         return
     # Jobs can finish in a different order from their insertion order.
-    terminal.sort(key=lambda jid: (str(_MEMORY[jid].get("completed_at") or _MEMORY[jid].get("created_at") or ""), jid))
+    terminal.sort(
+        key=lambda jid: (
+            str(_MEMORY[jid].get("completed_at") or _MEMORY[jid].get("created_at") or ""),
+            jid,
+        )
+    )
     for jid in terminal[:overflow]:
         _MEMORY.pop(jid, None)
         _INPUTS.pop(jid, None)
