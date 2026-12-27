@@ -434,10 +434,10 @@ class SharedStore:
         with _lock:
             assert self._conn
             rows = self._conn.execute(
-                "SELECT value FROM kv WHERE substr(key,1,?)=? ORDER BY updated_at ASC",
+                "SELECT key,value FROM kv WHERE substr(key,1,?)=? ORDER BY updated_at ASC",
                 (len(prefix), prefix),
             ).fetchall()
-        for (raw,) in rows:
+        for key, raw in rows:
             try:
                 job = json.loads(raw)
             except (TypeError, ValueError):
@@ -448,6 +448,7 @@ class SharedStore:
                 "cancelled",
             }:
                 continue
+            job.setdefault("id", str(key)[len(prefix) :])
             metadata = job.get("metadata")
             if not isinstance(metadata, dict) or metadata.get("finalized_at"):
                 continue
