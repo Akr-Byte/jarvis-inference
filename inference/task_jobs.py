@@ -1247,9 +1247,17 @@ class TaskManager:
     ) -> None:
         """Run terminal cleanup under one durable finalizer lease per task."""
         store = _store()
+        if store is None and shared_store_path():
+            logger.error(
+                "cannot finalize task %s because configured shared storage is unavailable",
+                job_id,
+            )
+            return
         owner = f"{self._worker_id}:{os.getpid()}:{uuid.uuid4().hex}"
         if store is not None:
-            if not store.claim_task_finalization(job_id, owner, lease_seconds=60.0):
+            if not await asyncio.to_thread(
+                store.claim_task_finalization, job_id, owner, lease_seconds=60.0
+            ):
                 return
         else:
             latest = _load(job_id)
@@ -1270,7 +1278,7 @@ class TaskManager:
             await self._record_run(job)
             await _notify_callback(callback_url, job)
             if store is not None:
-                if not store.complete_task_finalization(job_id, owner):
+                if not await asyncio.to_thread(store.complete_task_finalization, job_id, owner):
                     logger.warning("task finalization lease was lost for %s", job_id)
             else:
                 job.metadata["finalized_at"] = datetime.now(UTC).isoformat()
