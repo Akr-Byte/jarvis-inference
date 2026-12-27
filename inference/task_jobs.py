@@ -573,7 +573,7 @@ class TaskManager:
             for _key, value in persisted_jobs.items():
                 if not isinstance(value, dict):
                     if store is not None:
-                        store.kv_delete(_key)
+                        store.delete_task_record(str(_key).removeprefix("inference_task:"))
                     continue
                 try:
                     job = TaskJob.model_validate(value)
@@ -582,10 +582,13 @@ class TaskManager:
                         "discarding malformed persisted task record %s", _key, exc_info=True
                     )
                     if store is not None:
-                        store.kv_delete(_key)
                         malformed_id = value.get("id")
-                        if isinstance(malformed_id, str) and malformed_id:
-                            store.kv_delete(f"inference_task_input:{malformed_id}")
+                        task_id = (
+                            malformed_id
+                            if isinstance(malformed_id, str) and malformed_id
+                            else str(_key).removeprefix("inference_task:")
+                        )
+                        store.delete_task_record(task_id)
                     continue
                 _MEMORY[job.id] = value
                 if job.status == "queued":
@@ -936,6 +939,11 @@ class TaskManager:
                         logger.warning(
                             "malformed terminal task during finalization poll", exc_info=True
                         )
+                        malformed_id = pending_finalization.get("id")
+                        if isinstance(malformed_id, str) and malformed_id:
+                            await asyncio.to_thread(store.delete_task_record, malformed_id)
+                            _MEMORY.pop(malformed_id, None)
+                            _INPUTS.pop(malformed_id, None)
                         continue
                     _MEMORY[pending_job.id] = pending_finalization
                     await self._finalize_terminal_before_execution(pending_job.id, pending_job)
