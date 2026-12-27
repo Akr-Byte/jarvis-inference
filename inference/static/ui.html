@@ -647,6 +647,12 @@ async function refresh() {
     if (unauthorized) { badge.className='badge err'; badge.textContent='API key needed'; }
     else if (status || stats) { badge.className='badge live'; badge.textContent='live'; }
     else { badge.className='badge warn'; badge.textContent='unreachable'; }
+    if (unauthorized && !status && !stats) {
+      const msg = '<p class="muted">Enter the API key above to load dashboard data.</p>';
+      ['active','capabilities','audioStatus','providers','runs','recentRuns','models','sdStatus','modelCatalog','sysTiles','sysContext','benchmarks','usageBudget','taskJobs'].forEach(id => {
+        const el = $(id); if (el && el.innerHTML.includes('Loading')) setHtmlIfChanged('auth-'+id, el, msg);
+      });
+    }
     if (status || stats) renderCards(status ? status.runtime : null, stats);
     if (providers) renderProviders(providers.providers || providers, sys);
     if (status) renderActive(status.runtime);
