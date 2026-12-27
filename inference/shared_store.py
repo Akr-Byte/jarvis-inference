@@ -426,9 +426,7 @@ class SharedStore:
             assert self._conn
             self._conn.execute("BEGIN IMMEDIATE")
             try:
-                row = self._conn.execute(
-                    "SELECT value FROM kv WHERE key=?", (key,)
-                ).fetchone()
+                row = self._conn.execute("SELECT value FROM kv WHERE key=?", (key,)).fetchone()
                 if row is None:
                     self._conn.rollback()
                     return None
