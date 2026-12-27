@@ -178,3 +178,22 @@ def test_provider_timeout_rejects_unrepresentable_integer() -> None:
     document = _provider_document(10**10000)
     with pytest.raises(ProviderConfigError, match="finite positive"):
         parse_provider_document(document)
+
+
+
+@pytest.mark.parametrize(
+    ("attribute", "value", "message"),
+    [
+        ("queue_timeout_seconds", math.nan, "QUEUE_TIMEOUT_SECONDS"),
+        ("sd_timeout_seconds", math.inf, "SD_TIMEOUT_SECONDS"),
+        ("whisper_timeout_seconds", -math.inf, "WHISPER_TIMEOUT_SECONDS"),
+        ("ready_cache_seconds", math.nan, "READY_CACHE_SECONDS"),
+        ("rate_limit_requests", 0, "RATE_LIMIT_REQUESTS"),
+    ],
+)
+def test_runtime_limits_reject_invalid_service_settings(
+    monkeypatch, attribute: str, value: float, message: str
+) -> None:
+    monkeypatch.setattr(settings, attribute, value)
+    with pytest.raises(RuntimeError, match=message):
+        _validate_limits()
