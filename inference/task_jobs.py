@@ -772,15 +772,29 @@ class TaskManager:
             else 1
         )
         weight = min(weight, settings.max_concurrent_requests)
+        scope_limits = [("inference-global", settings.max_concurrent_requests, weight)]
+        registry = getattr(scheduler, "registry", None)
+        route = registry.route(queued_job.model) if registry is not None and queued_job and queued_job.model else None
+        runtime = registry.provider(route.provider) if route is not None else None
+        provider_limit = runtime.config.max_concurrency if runtime is not None else None
+        if provider_limit is not None:
+            scope_limits.insert(0, (f"inference-provider:{route.provider}", provider_limit, 1))
         deadline = asyncio.get_running_loop().time() + settings.queue_timeout_seconds
-        acquired = False
+        acquired_scopes: list[str] = []
         try:
-            while not acquired:
-                acquired = store.acquire_admission_lease(
-                    "inference-global", owner, settings.max_concurrent_requests, ttl, weight=weight
-                )
-                if acquired:
+            while True:
+                for scope, limit, lease_weight in scope_limits:
+                    if store.acquire_admission_lease(
+                        scope, owner, limit, ttl, weight=lease_weight
+                    ):
+                        acquired_scopes.append(scope)
+                    else:
+                        break
+                if len(acquired_scopes) == len(scope_limits):
                     break
+                for acquired_scope in acquired_scopes:
+                    store.release_admission_lease(acquired_scope, owner)
+                acquired_scopes.clear()
                 remaining = deadline - asyncio.get_running_loop().time()
                 if remaining <= 0:
                     raise InferenceError(
@@ -794,9 +808,10 @@ class TaskManager:
             async def renew() -> None:
                 while True:
                     await asyncio.sleep(max(5.0, ttl / 3.0))
-                    if not store.renew_admission_lease("inference-global", owner, ttl):
-                        logger.error("task admission lease expired before renewal: %s", owner)
-                        return
+                    for scope in acquired_scopes:
+                        if not store.renew_admission_lease(scope, owner, ttl):
+                            logger.error("task admission lease expired before renewal: %s", scope)
+                            return
 
             heartbeat = asyncio.create_task(renew(), name=f"task-admission-{job_id}")
             try:
@@ -808,8 +823,8 @@ class TaskManager:
                 except asyncio.CancelledError:
                     pass
         finally:
-            if acquired:
-                store.release_admission_lease("inference-global", owner)
+            for acquired_scope in acquired_scopes:
+                store.release_admission_lease(acquired_scope, owner)
 
     async def _execute(self, job_id: str) -> None:
         async with self._execution_limit, self._shared_admission(job_id):
