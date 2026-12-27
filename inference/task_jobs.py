@@ -1028,10 +1028,12 @@ class TaskManager:
             else:
                 yield
         finally:
-            if store is not None:
-                for acquired_scope in acquired_scopes:
-                    store.release_admission_lease(acquired_scope, owner)
-            controller.release(local_weight)
+            try:
+                if store is not None:
+                    for acquired_scope in acquired_scopes:
+                        store.release_admission_lease(acquired_scope, owner)
+            finally:
+                controller.release(local_weight)
 
     async def _execute(self, job_id: str) -> None:
         async with self._execution_limit:
