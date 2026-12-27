@@ -125,6 +125,10 @@ def _prune_memory() -> None:
     for jid in terminal[:overflow]:
         _MEMORY.pop(jid, None)
         _INPUTS.pop(jid, None)
+        for key, value in list(_MEMORY.items()):
+            if key.startswith("idempotency:") and isinstance(value, dict):
+                if value.get("id") == jid:
+                    _MEMORY.pop(key, None)
 
 
 def _save(job: TaskJob) -> None:
