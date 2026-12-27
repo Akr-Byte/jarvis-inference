@@ -317,6 +317,41 @@ def test_terminal_task_finalization_lease_can_be_recovered_after_expiry(tmp_path
         store.close()
 
 
+@pytest.mark.asyncio
+async def test_task_manager_finalizes_terminal_task_once_across_workers(
+    tmp_path, monkeypatch
+) -> None:
+    store = SharedStore(str(tmp_path / "task-finalization-workers.sqlite"))
+    job = TaskJob(id="terminal-shared", kind="chat", status="succeeded")
+    store.kv_set(f"inference_task:{job.id}", job.model_dump(mode="json"))
+    first = TaskManager()
+    second = TaskManager()
+    recorded = []
+    callbacks = []
+
+    async def record(_job):
+        recorded.append(_job.id)
+
+    async def callback(_url, _job):
+        callbacks.append(_job.id)
+
+    monkeypatch.setattr("inference.task_jobs._store", lambda: store)
+    monkeypatch.setattr("inference.task_jobs._delete_input", lambda _job_id: None)
+    monkeypatch.setattr("inference.task_jobs._notify_callback", callback)
+    monkeypatch.setattr(first, "_record_run", record)
+    monkeypatch.setattr(second, "_record_run", record)
+    try:
+        await asyncio.gather(
+            first._finalize_terminal_task(job.id, job, "https://callback.example"),
+            second._finalize_terminal_task(job.id, job, "https://callback.example"),
+        )
+        assert recorded == [job.id]
+        assert callbacks == [job.id]
+        assert store.kv_get(f"inference_task:{job.id}")["metadata"]["finalized_at"]
+    finally:
+        store.close()
+
+
 def test_shared_admission_leases_enforce_global_weighted_capacity(tmp_path) -> None:
     path = str(tmp_path / "admission.sqlite")
     first = SharedStore(path)
