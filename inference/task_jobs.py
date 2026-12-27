@@ -1581,6 +1581,24 @@ def _resolve_refs(value: Any, results: dict[str, Any]) -> Any:
     return value
 
 
+def _adaptive_batch_parallelism() -> int:
+    """Reduce batch fan-out under high CPU or low memory headroom."""
+    base = max(1, min(4, settings.max_concurrent_requests))
+    try:
+        from inference import resources
+
+        status = resources.status()
+        cpu_percent = float(status.get("cpu_percent", 0.0))
+        available_gb = float(status.get("admission_memory_available_gb", float("inf")))
+    except (TypeError, ValueError, OSError):
+        return base
+    if cpu_percent >= 85.0 or available_gb < settings.memory_headroom_gb * 1.5:
+        return 1
+    if cpu_percent >= 70.0 or available_gb < settings.memory_headroom_gb * 2.0:
+        return max(1, base // 2)
+    return base
+
+
 async def _batch_adapter(request: TaskRequest, job_id: str, tenant: str | None) -> dict[str, Any]:
     steps = request.input.get("steps")
     if not isinstance(steps, list) or not 1 <= len(steps) <= 32:
@@ -1691,7 +1709,7 @@ async def _batch_adapter(request: TaskRequest, job_id: str, tenant: str | None) 
                     },
                 )
 
-        step_limit = max(1, min(4, settings.max_concurrent_requests))
+        step_limit = _adaptive_batch_parallelism()
         step_semaphore = asyncio.Semaphore(step_limit)
 
         async def run_step(key: str):
