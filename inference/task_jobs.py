@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import os
-import uuid
 import base64
 import inspect
 import ipaddress
@@ -21,6 +19,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from inference.config import settings
+from inference.shared_store import get_shared_store
 from inference.errors import InferenceError
 from inference.scheduler import scheduler
 from inference.task_contracts import TaskJob, TaskRequest
