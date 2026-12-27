@@ -59,6 +59,25 @@ def test_prune_task_records_expires_terminal_jobs_and_idempotency_keys(tmp_path)
         store.close()
 
 
+def test_prune_task_records_ignores_valid_non_object_json_rows(tmp_path) -> None:
+    store = SharedStore(str(tmp_path / "retention-shape.sqlite"))
+    try:
+        store.kv_set("inference_task:unexpected-shape", ["not", "a", "job"])
+        result = store.prune_task_records(
+            now=1000.0,
+            retention_seconds=100,
+            idempotency_retention_seconds=100,
+            max_terminal_records=10,
+        )
+        assert result["tasks"] == 0
+    finally:
+        store.close()
+
+
+def test_default_runtime_limits_allow_documented_zero_sentinels() -> None:
+    _validate_limits()
+
+
 def test_prune_task_records_enforces_terminal_count_cap(tmp_path) -> None:
     store = SharedStore(str(tmp_path / "retention-cap.sqlite"))
     try:
