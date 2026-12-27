@@ -167,8 +167,7 @@ async def test_startup_keeps_durable_tasks_beyond_local_queue_capacity(
     monkeypatch.setattr(settings, "max_queue_size", 1)
     monkeypatch.setattr(settings, "max_concurrent_requests", 1)
     jobs = [
-        TaskJob(id=f"overflow-{index}", kind="chat").model_dump(mode="json")
-        for index in range(2)
+        TaskJob(id=f"overflow-{index}", kind="chat").model_dump(mode="json") for index in range(2)
     ]
     for job in jobs:
         store.kv_set(f"inference_task:{job['id']}", job)
