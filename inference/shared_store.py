@@ -58,9 +58,13 @@ class SharedStore:
             self._conn.execute("PRAGMA journal_mode=WAL;")
             self._conn.executescript(_SCHEMA)
             self._conn.commit()
-        columns = {row[1] for row in self._conn.execute('PRAGMA table_info(admission_leases)')}
-        if 'weight' not in columns:
-            self._conn.execute('ALTER TABLE admission_leases ADD COLUMN weight INTEGER NOT NULL DEFAULT 1')
+        columns = {
+            row[1] for row in self._conn.execute("PRAGMA table_info(admission_leases)")
+        }
+        if "weight" not in columns:
+            self._conn.execute(
+                "ALTER TABLE admission_leases ADD COLUMN weight INTEGER NOT NULL DEFAULT 1"
+            )
             self._conn.commit()
         self._appends_since_prune = 0
         self._hits_since_prune = 0
@@ -101,8 +105,13 @@ class SharedStore:
         import math
 
         if (
-            not scope or not owner or limit < 1 or weight < 1 or weight > limit
-            or not math.isfinite(ttl_seconds) or ttl_seconds <= 0
+            not scope
+            or not owner
+            or limit < 1
+            or weight < 1
+            or weight > limit
+            or not math.isfinite(ttl_seconds)
+            or ttl_seconds <= 0
         ):
             raise ValueError("scope/owner, positive limit and finite positive TTL are required")
         now = _now()
