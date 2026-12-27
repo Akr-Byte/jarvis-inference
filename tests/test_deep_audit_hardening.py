@@ -155,3 +155,26 @@ def test_shared_admission_provider_scopes_are_independent(tmp_path) -> None:
         assert store.acquire_admission_lease("inference-provider:hosted", "worker-b", 1, 60)
     finally:
         store.close()
+
+
+
+@pytest.mark.parametrize("value", [math.nan, math.inf, -math.inf])
+def test_provider_prices_reject_non_finite_values(value: float) -> None:
+    document = _provider_document(60.0)
+    document["models"]["local-chat"]["input_cost_per_million_tokens"] = value
+    with pytest.raises(ProviderConfigError, match="finite non-negative"):
+        parse_provider_document(document)
+
+
+@pytest.mark.parametrize("value", [math.nan, math.inf, -math.inf])
+def test_provider_sampling_rejects_non_finite_values(value: float) -> None:
+    document = _provider_document(60.0)
+    document["models"]["local-chat"]["sampling"] = {"temperature": value}
+    with pytest.raises(ProviderConfigError, match="finite"):
+        parse_provider_document(document)
+
+
+def test_provider_timeout_rejects_unrepresentable_integer() -> None:
+    document = _provider_document(10**10000)
+    with pytest.raises(ProviderConfigError, match="finite positive"):
+        parse_provider_document(document)
