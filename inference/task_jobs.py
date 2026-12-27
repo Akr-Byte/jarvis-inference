@@ -8,7 +8,6 @@ import inspect
 import ipaddress
 import json
 import logging
-import os
 import socket
 from contextlib import asynccontextmanager
 from collections.abc import Awaitable, Callable
