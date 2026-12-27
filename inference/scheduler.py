@@ -365,6 +365,10 @@ class Scheduler:
         # (head-of-line blocking). It also keeps "global slots in use" equal
         # to admitted requests instead of inflating it with provider waiters.
         provider_semaphore = route.semaphore if route is not None else None
+        provider_limit = None
+        if route is not None and self._registry is not None:
+            runtime = self._registry.provider(route.provider)
+            provider_limit = runtime.config.max_concurrency if runtime is not None else None
         if provider_semaphore is not None:
             try:
                 await asyncio.wait_for(
@@ -465,10 +469,7 @@ class Scheduler:
         if shared_store is not None:
             shared_lease_owner = f"{os.getpid()}:{uuid.uuid4().hex}"
             scope_limits = [("inference-global", settings.max_concurrent_requests)]
-            if route is not None and self._registry is not None:
-                runtime = self._registry.provider(route.provider)
-                provider_limit = runtime.config.max_concurrency if runtime is not None else None
-                if provider_limit is not None:
+            if provider_limit is not None and route is not None:
                     scope_limits.insert(0, (f"inference-provider:{route.provider}", provider_limit))
             acquired_scopes: list[str] = []
             try:
