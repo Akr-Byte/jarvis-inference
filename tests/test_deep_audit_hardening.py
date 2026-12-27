@@ -12,7 +12,7 @@ from inference.errors import InferenceError
 from inference.provider_config import ProviderConfigError, parse_provider_document
 from inference.shared_store import SharedStore
 from inference.task_contracts import TaskRequest
-from inference.task_jobs import TaskManager
+from inference.task_jobs import TaskManager, _adaptive_batch_parallelism
 
 
 def _provider_document(timeout: float) -> dict:
@@ -346,6 +346,26 @@ async def test_task_media_uses_local_provider_and_weighted_admission(monkeypatch
 
     assert controller.used == 0
     assert provider_semaphore._value == 1
+
+
+def test_batch_parallelism_adapts_to_runtime_pressure(monkeypatch) -> None:
+    monkeypatch.setattr(settings, "max_concurrent_requests", 4)
+    monkeypatch.setattr(settings, "memory_headroom_gb", 2.0)
+    monkeypatch.setattr(
+        "inference.resources.status",
+        lambda: {"cpu_percent": 92.0, "admission_memory_available_gb": 8.0},
+    )
+    assert _adaptive_batch_parallelism() == 1
+    monkeypatch.setattr(
+        "inference.resources.status",
+        lambda: {"cpu_percent": 75.0, "admission_memory_available_gb": 8.0},
+    )
+    assert _adaptive_batch_parallelism() == 2
+    monkeypatch.setattr(
+        "inference.resources.status",
+        lambda: {"cpu_percent": 20.0, "admission_memory_available_gb": 8.0},
+    )
+    assert _adaptive_batch_parallelism() == 4
 
 
 def test_task_submission_idempotency_is_atomic_across_store_connections(tmp_path) -> None:
