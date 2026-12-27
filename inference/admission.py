@@ -26,24 +26,31 @@ class WeightedAdmission:
         weight = min(max(1, weight), self.capacity)
         loop = asyncio.get_running_loop()
         deadline = loop.time() + timeout if timeout is not None else None
-        async with self._gate:
-            acquired = 0
-            try:
-                while acquired < weight:
-                    remaining = None if deadline is None else deadline - loop.time()
-                    if remaining is not None and remaining <= 0:
-                        raise TimeoutError
-                    if remaining is None:
-                        await self._semaphore.acquire()
-                    else:
-                        await asyncio.wait_for(self._semaphore.acquire(), timeout=remaining)
-                    acquired += 1
-                self._used += weight
-                return weight
-            except BaseException:
-                for _ in range(acquired):
-                    self._semaphore.release()
-                raise
+        if deadline is None:
+            await self._gate.acquire()
+        else:
+            await asyncio.wait_for(
+                self._gate.acquire(), timeout=max(0.0, deadline - loop.time())
+            )
+        acquired = 0
+        try:
+            while acquired < weight:
+                remaining = None if deadline is None else deadline - loop.time()
+                if remaining is not None and remaining <= 0:
+                    raise TimeoutError
+                if remaining is None:
+                    await self._semaphore.acquire()
+                else:
+                    await asyncio.wait_for(self._semaphore.acquire(), timeout=remaining)
+                acquired += 1
+            self._used += weight
+            return weight
+        except BaseException:
+            for _ in range(acquired):
+                self._semaphore.release()
+            raise
+        finally:
+            self._gate.release()
 
     def release(self, weight: int = 1) -> None:
         weight = min(max(1, weight), self.capacity)
