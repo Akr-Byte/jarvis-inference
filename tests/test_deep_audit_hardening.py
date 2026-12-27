@@ -400,6 +400,17 @@ def test_shared_admission_cap_is_enforced_across_processes(tmp_path) -> None:
     assert outcomes == [False, True]
 
 
+@pytest.mark.asyncio
+async def test_weighted_admission_timeout_includes_waiting_for_gate() -> None:
+    admission = WeightedAdmission(2)
+    await admission._gate.acquire()
+    try:
+        with pytest.raises(TimeoutError):
+            await admission.acquire(1, timeout=0.01)
+    finally:
+        admission._gate.release()
+
+
 def test_task_submission_idempotency_is_atomic_across_store_connections(tmp_path) -> None:
     path = str(tmp_path / "atomic-submit.sqlite")
     first = SharedStore(path)
