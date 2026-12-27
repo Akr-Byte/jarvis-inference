@@ -296,20 +296,6 @@ class SharedStore:
                     "SELECT key,value,updated_at FROM kv WHERE substr(key,1,?)=?",
                     (len(prefix), prefix),
                 ).fetchall()
-                terminal: list[tuple[str, float]] = []
-                for key, raw, updated_at in rows:
-                    try:
-                        job = json.loads(raw)
-                        updated = float(updated_at)
-                    except (TypeError, ValueError, OverflowError):
-                        continue
-                    if isinstance(job, dict) and job.get("status") in {
-                        "succeeded",
-                        "failed",
-                        "cancelled",
-                    }:
-                        terminal.append((str(key), updated))
-                terminal.sort(key=lambda item: item[1])
                 idempotency_rows = self._conn.execute(
                     "SELECT key,value FROM kv WHERE key LIKE 'idempotency:%'"
                 ).fetchall()
@@ -324,6 +310,37 @@ class SharedStore:
                         idempotency_by_task.setdefault(
                             str(idempotency_value["id"]), []
                         ).append(str(idempotency_key))
+                terminal: list[tuple[str, float]] = []
+                for key, raw, updated_at in rows:
+                    task_id = str(key)[len(prefix) :]
+                    try:
+                        job = json.loads(raw)
+                        updated = float(updated_at)
+                    except (TypeError, ValueError, OverflowError):
+                        self._conn.execute("DELETE FROM kv WHERE key=?", (key,))
+                        self._conn.execute(
+                            "DELETE FROM kv WHERE key=?",
+                            (f"inference_task_input:{task_id}",),
+                        )
+                        for idempotency_key in idempotency_by_task.get(task_id, []):
+                            self._conn.execute("DELETE FROM kv WHERE key=?", (idempotency_key,))
+                        continue
+                    if not isinstance(job, dict):
+                        self._conn.execute("DELETE FROM kv WHERE key=?", (key,))
+                        self._conn.execute(
+                            "DELETE FROM kv WHERE key=?",
+                            (f"inference_task_input:{task_id}",),
+                        )
+                        for idempotency_key in idempotency_by_task.get(task_id, []):
+                            self._conn.execute("DELETE FROM kv WHERE key=?", (idempotency_key,))
+                        continue
+                    if job.get("status") in {
+                        "succeeded",
+                        "failed",
+                        "cancelled",
+                    }:
+                        terminal.append((str(key), updated))
+                terminal.sort(key=lambda item: item[1])
                 cutoff = now - max(1, retention_seconds)
                 recent_count = sum(1 for _key, updated_at in terminal if updated_at >= cutoff)
                 excess = max(0, recent_count - max(1, max_terminal_records))
