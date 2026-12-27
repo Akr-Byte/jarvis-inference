@@ -301,8 +301,6 @@ async def test_retention_loop_prunes_during_quiet_periods(monkeypatch) -> None:
     assert len(store.calls) == 1
     assert store.calls[0]["retention_seconds"] == 4
 
-
-
 @pytest.mark.asyncio
 async def test_weighted_admission_coordinates_different_modalities() -> None:
     admission = WeightedAdmission(3)
