@@ -951,6 +951,8 @@ class TaskManager:
         )
         registry = getattr(scheduler, "registry", None)
         route = registry.route(model_id) if registry is not None and model_id else None
+        runtime = registry.provider(route.provider) if store is not None and route is not None else None
+        provider_limit = runtime.config.max_concurrency if runtime is not None else None
         provider_semaphore = route.semaphore if route is not None else None
         deadline = asyncio.get_running_loop().time() + settings.queue_timeout_seconds
         if provider_semaphore is not None:
@@ -966,7 +968,12 @@ class TaskManager:
                     True,
                     429,
                 ) from exc
-        controller = get_local_admission_controller(settings.max_concurrent_requests)
+        try:
+            controller = get_local_admission_controller(settings.max_concurrent_requests)
+        except BaseException:
+            if provider_semaphore is not None:
+                provider_semaphore.release()
+            raise
         try:
             local_weight = await controller.acquire(
                 weight,
@@ -1006,8 +1013,6 @@ class TaskManager:
                     min(weight, settings.max_concurrent_requests),
                 )
             )
-            runtime = registry.provider(route.provider) if route is not None else None
-            provider_limit = runtime.config.max_concurrency if runtime is not None else None
             if provider_limit is not None:
                 scope_limits.insert(0, (f"inference-provider:{route.provider}", provider_limit, 1))
 
