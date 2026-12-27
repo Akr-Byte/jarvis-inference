@@ -39,6 +39,8 @@ CREATE TABLE IF NOT EXISTS hits (
 );
 CREATE INDEX IF NOT EXISTS idx_hits_key_ts ON hits (key, ts);
 CREATE INDEX IF NOT EXISTS idx_hits_ts ON hits (ts);
+CREATE TABLE IF NOT EXISTS admission_leases (scope TEXT NOT NULL, owner TEXT NOT NULL, expires_at REAL NOT NULL, PRIMARY KEY(scope, owner));
+CREATE INDEX IF NOT EXISTS idx_admission_leases_expiry ON admission_leases (expires_at);
 """
 
 
@@ -89,6 +91,73 @@ class SharedStore:
             assert self._conn
             self._conn.execute("DELETE FROM kv WHERE key=?", (key,))
             self._conn.commit()
+
+    def acquire_admission_lease(self, scope: str, owner: str, limit: int, ttl_seconds: float) -> bool:
+        """Atomically reserve one shared admission slot until its lease expires."""
+        import math
+
+        if not scope or not owner or limit < 1 or not math.isfinite(ttl_seconds) or ttl_seconds <= 0:
+            raise ValueError("scope/owner, positive limit and finite positive TTL are required")
+        now = _now()
+        with _lock:
+            assert self._conn
+            self._conn.execute("BEGIN IMMEDIATE")
+            self._conn.execute("DELETE FROM admission_leases WHERE expires_at <= ?", (now,))
+            existing = self._conn.execute(
+                "SELECT 1 FROM admission_leases WHERE scope=? AND owner=?", (scope, owner)
+            ).fetchone()
+            if existing:
+                self._conn.execute(
+                    "UPDATE admission_leases SET expires_at=? WHERE scope=? AND owner=?",
+                    (now + ttl_seconds, scope, owner),
+                )
+                self._conn.commit()
+                return True
+            count = self._conn.execute(
+                "SELECT COUNT(*) FROM admission_leases WHERE scope=?", (scope,)
+            ).fetchone()[0]
+            if int(count) >= limit:
+                self._conn.rollback()
+                return False
+            self._conn.execute(
+                "INSERT INTO admission_leases(scope,owner,expires_at) VALUES(?,?,?)",
+                (scope, owner, now + ttl_seconds),
+            )
+            self._conn.commit()
+            return True
+
+    def renew_admission_lease(self, scope: str, owner: str, ttl_seconds: float) -> bool:
+        """Extend a live lease; expired leases cannot be resurrected."""
+        now = _now()
+        with _lock:
+            assert self._conn
+            cursor = self._conn.execute(
+                "UPDATE admission_leases SET expires_at=? WHERE scope=? AND owner=? AND expires_at>?",
+                (now + ttl_seconds, scope, owner, now),
+            )
+            self._conn.commit()
+            return cursor.rowcount == 1
+
+    def release_admission_lease(self, scope: str, owner: str) -> None:
+        """Release a lease idempotently."""
+        with _lock:
+            assert self._conn
+            self._conn.execute(
+                "DELETE FROM admission_leases WHERE scope=? AND owner=?", (scope, owner)
+            )
+            self._conn.commit()
+
+    def admission_lease_count(self, scope: str) -> int:
+        """Return the number of currently live leases for observability/tests."""
+        now = _now()
+        with _lock:
+            assert self._conn
+            self._conn.execute("DELETE FROM admission_leases WHERE expires_at <= ?", (now,))
+            row = self._conn.execute(
+                "SELECT COUNT(*) FROM admission_leases WHERE scope=?", (scope,)
+            ).fetchone()
+            self._conn.commit()
+            return int(row[0]) if row else 0
 
     def prune_task_records(
         self,
