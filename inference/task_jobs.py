@@ -1273,9 +1273,16 @@ class TaskManager:
             return
         owner = f"{self._worker_id}:{os.getpid()}:{uuid.uuid4().hex}"
         if store is not None:
-            if not await asyncio.to_thread(
-                store.claim_task_finalization, job_id, owner, lease_seconds=60.0
-            ):
+            try:
+                claimed = await asyncio.to_thread(
+                    store.claim_task_finalization, job_id, owner, lease_seconds=60.0
+                )
+            except Exception:
+                logger.warning(
+                    "unable to claim terminal task finalization for %s", job_id, exc_info=True
+                )
+                return
+            if not claimed:
                 return
         else:
             latest = _load(job_id)
@@ -1298,11 +1305,24 @@ class TaskManager:
             # attempted, so a crashed finalizer can be recovered after lease expiry.
             _delete_input(job_id)
             if store is not None:
-                if not await asyncio.to_thread(store.complete_task_finalization, job_id, owner):
+                try:
+                    completed = await asyncio.to_thread(
+                        store.complete_task_finalization, job_id, owner
+                    )
+                except Exception:
+                    logger.warning(
+                        "unable to complete terminal task finalization for %s",
+                        job_id,
+                        exc_info=True,
+                    )
+                    return
+                if not completed:
                     logger.warning("task finalization lease was lost for %s", job_id)
             else:
                 job.metadata["finalized_at"] = datetime.now(UTC).isoformat()
                 _save(job)
+        except Exception:
+            logger.warning("terminal task finalization failed for %s", job_id, exc_info=True)
         finally:
             _FINALIZING.discard(job_id)
 
