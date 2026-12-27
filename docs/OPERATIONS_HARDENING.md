@@ -27,14 +27,26 @@ Jobs beyond that capacity are marked failed with TASK_RECOVERY_QUEUE_FULL rather
 than remaining queued forever without a worker able to discover them. Clients
 can resubmit with a fresh idempotency key after reviewing the failure.
 
-## Multi-worker deployment boundary
+## Shared admission and modality weighting
 
-SQLite-backed task claiming and quota state are shared across workers, but
-hot-path chat scheduler semaphores, provider semaphores, circuit-breaker state,
-and active-request gauges remain process-local. Do not increase Uvicorn workers
-or run multiple gateway replicas expecting a global inference concurrency limit.
-Keep one gateway worker per constrained inference instance until distributed
-admission leases are implemented and load-tested.
+When `INFERENCE_SHARED_STORE` points to a local SQLite file shared by gateway
+workers on the same host, synchronous scheduler requests and standalone
+multimodal task workers acquire the same transactional global admission leases.
+Leases have expiries and are renewed while work is active, so a process crash
+does not permanently consume capacity. Keep this database on a local filesystem;
+SQLite WAL is not a safe coordination primitive for arbitrary network filesystems.
+
+The global capacity is `MAX_CONCURRENT_REQUESTS`. Chat/vision/embedding/OCR and
+reranking task adapters acquire through the scheduler exactly once. Image
+generation/editing tasks reserve two units; video generation reserves three;
+audio tasks reserve one. The reservation is clamped to the configured global
+capacity. This is weighted admission, not a prediction of exact RAM/VRAM use.
+
+Provider-specific semaphores and circuit-breaker state are still process-local.
+For multi-worker deployments, global capacity is enforced, but provider-specific
+per-provider caps and cross-worker circuit state are not yet globally coordinated.
+Use one gateway worker per provider/runtime until those controls are implemented
+or put a single shared gateway in front of each constrained runtime.
 
 ## Numeric configuration
 
