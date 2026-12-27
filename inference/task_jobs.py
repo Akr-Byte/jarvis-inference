@@ -884,9 +884,7 @@ class TaskManager:
                 except Exception:
                     logger.warning("invalid callback payload for cancelled task %s", job_id)
             asyncio.create_task(
-                self._finalize_terminal_task(
-                    job_id, job, callback_url, settle_budget=True
-                )
+                self._finalize_terminal_task(job_id, job, callback_url, settle_budget=True)
             )
         # A different worker owns active work. Leave its input intact so that
         # its heartbeat observes cancellation and performs final cleanup once.
