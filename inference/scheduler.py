@@ -2002,6 +2002,25 @@ class Scheduler:
         }
         if self._registry is not None:
             body["providers"] = self.providers_status()
+        shared_store = get_shared_store()
+        body["shared_admission"] = {
+            "configured": bool(shared_store_path()),
+            "available": shared_store is not None,
+            "global_units_in_use": (
+                shared_store.admission_lease_count("inference-global")
+                if shared_store is not None
+                else None
+            ),
+            "provider_units_in_use": (
+                {
+                    name: shared_store.admission_lease_count(f"inference-provider:{name}")
+                    for name, runtime in self._registry.providers.items()
+                    if runtime.config.max_concurrency is not None
+                }
+                if shared_store is not None and self._registry is not None
+                else {}
+            ),
+        }
         return body
 
     def begin_runtime_maintenance(self) -> bool:
