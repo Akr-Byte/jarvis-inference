@@ -180,8 +180,7 @@ async def test_startup_keeps_durable_tasks_beyond_local_queue_capacity(
         manager.start()
         assert manager._queue.qsize() == 1
         assert all(
-            store.kv_get(f"inference_task:{job['id']}")["status"] == "queued"
-            for job in jobs
+            store.kv_get(f"inference_task:{job['id']}")["status"] == "queued" for job in jobs
         )
         assert store.kv_get("inference_task_input:overflow-1") is not None
     finally:
