@@ -730,6 +730,16 @@ class TaskManager:
     @asynccontextmanager
     async def _shared_admission(self, job_id: str):
         """Share the gateway's global capacity with async task workers."""
+        queued_job = _load(job_id)
+        task_kind = queued_job.kind if queued_job is not None else "chat"
+        # Chat/vision/embedding/OCR/reranking adapters enter Scheduler themselves;
+        # taking a second lease here would double-count one physical request.
+        if task_kind not in {
+            "image_generation", "image_editing", "video_generation",
+            "text_to_video", "image_to_video", "audio_speech", "audio_transcription",
+        }:
+            yield
+            return
         store = get_shared_store()
         if store is None:
             yield
@@ -742,8 +752,6 @@ class TaskManager:
             settings.ocr_timeout_seconds,
         ) + 300.0
         owner = f"task:{job_id}:{os.getpid()}:{uuid.uuid4().hex}"
-        queued_job = _load(job_id)
-        task_kind = queued_job.kind if queued_job is not None else "chat"
         weight = (
             3 if task_kind in {"video_generation", "text_to_video", "image_to_video"}
             else 2 if task_kind in {"image_generation", "image_editing"}
