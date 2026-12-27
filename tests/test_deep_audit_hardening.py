@@ -190,7 +190,7 @@ def test_provider_timeout_rejects_unrepresentable_integer() -> None:
         ("sd_timeout_seconds", math.inf, "SD_TIMEOUT_SECONDS"),
         ("whisper_timeout_seconds", -math.inf, "WHISPER_TIMEOUT_SECONDS"),
         ("ready_cache_seconds", math.nan, "READY_CACHE_SECONDS"),
-        ("rate_limit_requests", 0, "RATE_LIMIT_REQUESTS"),
+        ("rate_limit_requests", -1, "RATE_LIMIT_REQUESTS"),
     ],
 )
 def test_runtime_limits_reject_invalid_service_settings(
