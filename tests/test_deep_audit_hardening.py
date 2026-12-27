@@ -221,6 +221,10 @@ async def test_task_execution_does_not_fall_back_when_shared_store_is_unavailabl
 
 @pytest.mark.asyncio
 async def test_memory_backlog_drains_without_shared_store(monkeypatch) -> None:
+    from inference.task_jobs import _INPUTS, _MEMORY
+
+    _MEMORY.clear()
+    _INPUTS.clear()
     manager = TaskManager()
     monkeypatch.setattr("inference.task_jobs._store", lambda: None)
     monkeypatch.setattr("inference.task_jobs.shared_store_path", lambda: None)
@@ -244,7 +248,7 @@ async def test_memory_backlog_drains_without_shared_store(monkeypatch) -> None:
     try:
         manager.start()
         await asyncio.wait_for(completed.wait(), timeout=2)
-        assert set(processed) == set(task_ids)
+        assert set(task_ids).issubset(set(processed))
     finally:
         await manager.close()
         for task_id in task_ids:

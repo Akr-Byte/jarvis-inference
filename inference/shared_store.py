@@ -13,6 +13,7 @@ API for multi-host deployments.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import sqlite3
 import threading
@@ -287,6 +288,7 @@ class SharedStore:
         import json
 
         removed_tasks = 0
+        removed_keys = 0
         with _lock:
             assert self._conn
             self._conn.execute("BEGIN IMMEDIATE")
@@ -354,7 +356,10 @@ class SharedStore:
                         (f"inference_task_input:{task_id}",),
                     )
                     for idempotency_key in idempotency_by_task.get(task_id, []):
-                        self._conn.execute("DELETE FROM kv WHERE key=?", (idempotency_key,))
+                        cursor = self._conn.execute(
+                            "DELETE FROM kv WHERE key=?", (idempotency_key,)
+                        )
+                        removed_keys += max(0, cursor.rowcount)
                     removed_tasks += 1
                     if updated_at >= cutoff:
                         excess -= 1
@@ -362,7 +367,7 @@ class SharedStore:
                     "DELETE FROM kv WHERE key LIKE 'idempotency:%' AND updated_at < ?",
                     (now - max(1, idempotency_retention_seconds),),
                 )
-                removed_keys = max(0, cursor.rowcount)
+                removed_keys += max(0, cursor.rowcount)
                 self._conn.commit()
             except Exception:
                 self._conn.rollback()
@@ -931,11 +936,13 @@ def _now() -> float:
 
 _store: SharedStore | None = None
 _store_lock = threading.Lock()
+_store_error: str | None = None
+logger = logging.getLogger(__name__)
 
 
 def get_shared_store() -> SharedStore | None:
     """Return a process-wide shared store if `INFERENCE_SHARED_STORE` is set."""
-    global _store
+    global _store, _store_error
     path = shared_store_path()
     if not path:
         return None
@@ -944,6 +951,24 @@ def get_shared_store() -> SharedStore | None:
             if _store is None:
                 try:
                     _store = SharedStore(path)
-                except sqlite3.Error:
+                    _store_error = None
+                except Exception as exc:
+                    _store_error = str(exc)
+                    logger.warning("shared store unavailable at %s: %s", path, exc)
                     return None
     return _store
+
+
+def require_shared_store() -> SharedStore | None:
+    """Return shared store when configured, or raise when configured but unavailable."""
+    store = get_shared_store()
+    if store is None and shared_store_path():
+        from inference.errors import InferenceError
+
+        raise InferenceError(
+            "SHARED_STORE_UNAVAILABLE",
+            "Shared task storage is configured but unavailable",
+            True,
+            503,
+        )
+    return store

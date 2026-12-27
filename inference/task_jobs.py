@@ -90,12 +90,9 @@ def register_task_adapter(kind: str, adapter: TaskAdapter) -> None:
 
 
 def _store():
-    try:
-        from inference.shared_store import get_shared_store
+    from inference.shared_store import require_shared_store
 
-        return get_shared_store()
-    except Exception:
-        return None
+    return require_shared_store()
 
 
 def _prune_memory() -> None:
