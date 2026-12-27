@@ -548,9 +548,7 @@ class TaskManager:
             asyncio.create_task(self._work(), name=f"inference-task-worker-{index}")
             for index in range(max(1, min(4, settings.max_concurrent_requests)))
         ]
-        if store is not None and (
-            self._retention_task is None or self._retention_task.done()
-        ):
+        if store is not None and (self._retention_task is None or self._retention_task.done()):
             self._retention_task = asyncio.create_task(
                 self._retention_loop(), name="inference-task-retention"
             )
