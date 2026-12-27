@@ -525,15 +525,31 @@ class TaskManager:
                         _save(job)
                         _delete_input(job.id)
                 elif job.status in {"routing", "running"}:
-                    # This process just started, so in-process workers cannot own
-                    # routing/running jobs. Do not trust PID alone (PID reuse across
-                    # container restarts is common). Mark orphaned jobs retryable.
+                    # A different gateway worker may still own this task. Its
+                    # heartbeat is persisted every 15 seconds; only recover jobs
+                    # whose heartbeat is older than the full admission wait plus
+                    # a safety margin.
                     if store is not None:
+                        heartbeat_at = job.metadata.get("heartbeat_at")
+                        try:
+                            heartbeat = datetime.fromisoformat(heartbeat_at)
+                            if heartbeat.tzinfo is None:
+                                heartbeat = heartbeat.replace(tzinfo=UTC)
+                            heartbeat_age = (
+                                datetime.now(UTC) - heartbeat
+                            ).total_seconds()
+                        except (TypeError, ValueError):
+                            heartbeat_age = float("inf")
+                        stale_after = max(60.0, settings.queue_timeout_seconds + 30.0)
+                        if heartbeat_age <= stale_after:
+                            continue
                         try:
                             store.settle_budget(job.id, 0)
                         except Exception:
                             logger.warning(
-                                "budget settle failed during recovery for %s", job.id, exc_info=True
+                                "budget settle failed during recovery for %s",
+                                job.id,
+                                exc_info=True,
                             )
                     _delete_input(job.id)
                     job.status = "failed"
