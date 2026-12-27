@@ -57,7 +57,6 @@ from inference.provider_config import ModelRoute
 from inference.provider_registry import ProviderRegistry, ProviderRuntime
 from inference.resources import admit_request
 from inference.runs import arecord_run
-from inference.shared_store import get_shared_store
 from inference.scheduler_context import (  # noqa: F401  (re-exported for callers/tests)
     TOKENIZER_ADMISSION_RATIO,
     _admit_context_window,
@@ -77,6 +76,7 @@ from inference.scheduler_routing import (  # noqa: F401  (re-exported for caller
     _has_image_content,
     _require_capability,
 )
+from inference.shared_store import get_shared_store
 
 logger = logging.getLogger(__name__)
 
