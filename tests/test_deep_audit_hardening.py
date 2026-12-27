@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 
 from inference.config import _validate_limits, settings
+from inference.errors import InferenceError
 from inference.provider_config import ProviderConfigError, parse_provider_document
 from inference.task_contracts import TaskRequest
 from inference.shared_store import SharedStore
@@ -273,5 +274,6 @@ def test_submit_fails_closed_when_shared_store_is_unavailable(monkeypatch) -> No
     monkeypatch.setattr("inference.task_jobs._store", lambda: None)
     monkeypatch.setattr("inference.task_jobs.shared_store_path", lambda: "/unavailable/store.db")
     request = TaskRequest(kind="chat", input={"messages": [{"role": "user", "content": "hi"}]})
-    with pytest.raises(Exception, match="SHARED_STORE_UNAVAILABLE"):
+    with pytest.raises(InferenceError) as exc:
         manager.submit(request, "tenant-a", "test")
+    assert exc.value.code == "SHARED_STORE_UNAVAILABLE"
