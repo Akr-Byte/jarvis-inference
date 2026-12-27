@@ -959,16 +959,12 @@ class TaskManager:
                             )
                             malformed_id = pending_finalization.get("id")
                             if isinstance(malformed_id, str) and malformed_id:
-                                await asyncio.to_thread(
-                                    store.delete_task_record, malformed_id
-                                )
+                                await asyncio.to_thread(store.delete_task_record, malformed_id)
                                 _MEMORY.pop(malformed_id, None)
                                 _INPUTS.pop(malformed_id, None)
                             continue
                         _MEMORY[pending_job.id] = pending_finalization
-                        await self._finalize_terminal_before_execution(
-                            pending_job.id, pending_job
-                        )
+                        await self._finalize_terminal_before_execution(pending_job.id, pending_job)
                         continue
                     try:
                         job_id = await asyncio.to_thread(store.next_queued_task_id)
