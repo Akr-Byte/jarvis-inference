@@ -435,8 +435,8 @@ before editing it. For rollback, restore the previous revision and `.env`, then 
 Recommended CPU-only VM for comfortable headroom:
 
 - 8 vCPU
-- 56 GiB RAM for the engine
-- llama-server: up to 8 CPU / 56 GiB RAM
+- 16 GiB RAM for the engine
+- llama-small-server: up to 8 CPU / 16 GiB RAM
 - Gateway: up to 0.40 CPU / 1 GiB RAM
 
 Constrained 2-vCPU / 10-GiB hosts (such as a small homelab VM) should retain the lower defaults in
@@ -446,7 +446,7 @@ CPU limits onto a 2-vCPU VM without benchmarking and host-headroom checks.
 The default `MAX_LOADED_MODELS=1` is intentionally conservative. The default profile loads only
 `gemma3-4b` on the small engine (embeddings via the dedicated nomic engine in providers mode;
 `--embedding --pooling mean` retained on the small engine for legacy single-backend mode). Benchmark any second
-model on the actual VM before raising this limit, because weights and 256K KV memory compete for
+model on the actual VM before raising this limit, because weights and the model's native 128K window compete for
 the engine budget. Nomic embeddings run as a dedicated service in both canonical deployments.
 
 For CPU-only deployments, `MAX_CONTEXT_LENGTH` defaults to 262144 and request-level `num_ctx` overrides
@@ -459,7 +459,6 @@ limit only after measuring peak RAM and throughput on the target VM.
 Both profiles preserve:
 
 - One loaded model
-- Ollama keep-alive 30 minutes
 - Bounded gateway defaults: full profile conc 4 / queue 64 / context 262144; lightweight conc 1 / queue 16 / context 32768
 
 Configured models:
@@ -670,10 +669,10 @@ View gateway logs:
 docker compose logs --tail=200 jarvis-inference
 ```
 
-View llama-server logs:
+View the engine container logs:
 
 ```bash
-docker compose logs --tail=200 llama-server
+docker compose logs --tail=200 llama-small-server
 ```
 
 Follow logs:
@@ -691,18 +690,18 @@ docker compose restart jarvis-inference
 Restart the engine:
 
 ```bash
-docker compose restart llama-server
+docker compose restart llama-small-server
 ```
 
 Restart both services:
 
 ```bash
-docker compose restart llama-server jarvis-inference
+docker compose restart llama-small-server jarvis-inference
 ```
 
 #### Changing the mounted model while the stack is running
 
-`llama-server` loads exactly one GGUF when its process starts. The gateway's
+`llama-server` (the engine binary) loads exactly one GGUF when its process starts. The gateway's
 `/v1/models/{id}/load` and `/unload` endpoints require native managed mode
 (`LLAMACPP_MANAGED` enabled in `inference/config.py`), which the default Compose stack does not use because
 the engine runs in its own container. Therefore there is **no hot swap**: restart the engine
@@ -726,19 +725,19 @@ container after changing the model. The gateway itself normally does not need a 
 3. Recreate the engine container:
 
    ```bash
-   docker compose up -d --force-recreate llama-server
+   docker compose up -d --force-recreate llama-small-server
    ```
 
    If the environment and mounted files did not change, a plain restart is enough:
 
    ```bash
-   docker compose restart llama-server
+   docker compose restart llama-small-server
    ```
 
 4. Verify:
 
    ```bash
-   curl -s http://127.0.0.1:8081/health
+   curl -s http://127.0.0.1:8085/health
    curl -s http://127.0.0.1:8080/ready
    ```
 
@@ -751,7 +750,7 @@ LLAMACPP_ALIAS=new-model
 ```
 
 ```bash
-docker compose up -d --force-recreate llama-server jarvis-inference
+docker compose up -d --force-recreate llama-small-server jarvis-inference
 ```
 
 ### 5. Shut down the inference stack
