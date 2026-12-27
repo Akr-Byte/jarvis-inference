@@ -486,6 +486,103 @@ class SharedStore:
                 self._conn.rollback()
                 raise
 
+    def claim_task_finalization(
+        self, task_id: str, owner: str, lease_seconds: float = 60.0
+    ) -> bool:
+        """Claim terminal-task cleanup so only one live worker sends its callback."""
+        import math
+
+        if not owner or not math.isfinite(lease_seconds) or lease_seconds <= 0:
+            raise ValueError("finalizer owner and finite positive lease are required")
+        key = f"inference_task:{task_id}"
+        now = _now()
+        with _lock:
+            assert self._conn
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                row = self._conn.execute(
+                    "SELECT value FROM kv WHERE key=?", (key,)
+                ).fetchone()
+                if row is None:
+                    self._conn.rollback()
+                    return False
+                try:
+                    job = json.loads(row[0])
+                except (TypeError, ValueError):
+                    self._conn.rollback()
+                    return False
+                if not isinstance(job, dict) or job.get("status") not in {
+                    "succeeded",
+                    "failed",
+                    "cancelled",
+                }:
+                    self._conn.rollback()
+                    return False
+                metadata = job.get("metadata")
+                if not isinstance(metadata, dict):
+                    metadata = {}
+                    job["metadata"] = metadata
+                if metadata.get("finalized_at"):
+                    self._conn.rollback()
+                    return False
+                current_owner = metadata.get("finalizer_owner")
+                try:
+                    lease_expires = float(metadata.get("finalizer_expires_at") or 0)
+                except (TypeError, ValueError, OverflowError):
+                    lease_expires = 0
+                if current_owner and current_owner != owner and lease_expires > now:
+                    self._conn.rollback()
+                    return False
+                metadata["finalizer_owner"] = owner
+                metadata["finalizer_expires_at"] = now + lease_seconds
+                self._conn.execute(
+                    "UPDATE kv SET value=?,updated_at=? WHERE key=?",
+                    (json.dumps(job), now, key),
+                )
+                self._conn.commit()
+                return True
+            except Exception:
+                self._conn.rollback()
+                raise
+
+    def complete_task_finalization(self, task_id: str, owner: str) -> bool:
+        """Mark terminal cleanup complete only for the worker holding its lease."""
+        key = f"inference_task:{task_id}"
+        with _lock:
+            assert self._conn
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                row = self._conn.execute(
+                    "SELECT value FROM kv WHERE key=?", (key,)
+                ).fetchone()
+                if row is None:
+                    self._conn.rollback()
+                    return False
+                try:
+                    job = json.loads(row[0])
+                except (TypeError, ValueError):
+                    self._conn.rollback()
+                    return False
+                if not isinstance(job, dict):
+                    self._conn.rollback()
+                    return False
+                metadata = job.get("metadata")
+                if not isinstance(metadata, dict) or metadata.get("finalizer_owner") != owner:
+                    self._conn.rollback()
+                    return False
+                metadata["finalized_at"] = _now_str()
+                metadata.pop("finalizer_owner", None)
+                metadata.pop("finalizer_expires_at", None)
+                self._conn.execute(
+                    "UPDATE kv SET value=?,updated_at=? WHERE key=?",
+                    (json.dumps(job), _now(), key),
+                )
+                self._conn.commit()
+                return True
+            except Exception:
+                self._conn.rollback()
+                raise
+
     def reserve_budget(self, tenant: str, task_id: str, amount: float, limit: float) -> bool:
         """Atomically reserve estimated spend against a tenant USD budget."""
         import json
