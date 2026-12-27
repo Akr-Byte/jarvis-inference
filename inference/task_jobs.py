@@ -29,6 +29,7 @@ _MEMORY: dict[str, dict[str, Any]] = {}
 _INPUTS: dict[str, dict[str, Any]] = {}
 _ADAPTERS: dict[str, TaskAdapter] = {}
 _MAX_MEMORY_TERMINAL_JOBS = 500
+_TERMINAL_SAVE_COUNT = 0
 _CAPABILITY = {
     "chat": "chat",
     "vision": "vision",
@@ -122,6 +123,7 @@ def _prune_memory() -> None:
 
 
 def _save(job: TaskJob) -> None:
+    global _TERMINAL_SAVE_COUNT
     value = job.model_dump(mode="json")
     _MEMORY[job.id] = value
     store = _store()
@@ -129,6 +131,15 @@ def _save(job: TaskJob) -> None:
         store.kv_set(f"inference_task:{job.id}", value)
     if job.status in _TERMINAL:
         _prune_memory()
+        _TERMINAL_SAVE_COUNT += 1
+        if store is not None and _TERMINAL_SAVE_COUNT % 100 == 0:
+            import time
+            store.prune_task_records(
+                now=time.time(),
+                retention_seconds=settings.task_retention_seconds,
+                idempotency_retention_seconds=settings.idempotency_retention_seconds,
+                max_terminal_records=settings.task_max_terminal_records,
+            )
 
 
 def _load(job_id: str) -> TaskJob | None:
@@ -453,6 +464,16 @@ class TaskManager:
         self._queue = asyncio.Queue(maxsize=max(1, settings.max_queue_size))
         self._execution_limit = asyncio.Semaphore(max(1, min(4, settings.max_concurrent_requests)))
         store = _store()
+        if store is not None:
+            import time
+            pruned = store.prune_task_records(
+                now=time.time(),
+                retention_seconds=settings.task_retention_seconds,
+                idempotency_retention_seconds=settings.idempotency_retention_seconds,
+                max_terminal_records=settings.task_max_terminal_records,
+            )
+            if any(pruned.values()):
+                logger.info("task retention cleanup: %s", pruned)
         persisted_jobs = (
             store.kv_list("inference_task:")
             if store is not None
@@ -472,9 +493,19 @@ class TaskManager:
                     input_value = _INPUTS.get(job.id)
                     if input_value is None and store is not None:
                         input_value = store.kv_get(f"inference_task_input:{job.id}")
-                    if isinstance(input_value, dict):
+                    if isinstance(input_value, dict) and not self._queue.full():
                         _INPUTS[job.id] = input_value
                         self._queue.put_nowait(job.id)
+                    elif isinstance(input_value, dict):
+                        job.status = "failed"
+                        job.error = {
+                            "code": "TASK_RECOVERY_QUEUE_FULL",
+                            "message": "Recovered task exceeded the bounded startup queue",
+                            "retryable": True,
+                        }
+                        job.completed_at = datetime.now(UTC)
+                        _save(job)
+                        _delete_input(job.id)
                 elif job.status in {"routing", "running"}:
                     # This process just started, so in-process workers cannot own
                     # routing/running jobs. Do not trust PID alone (PID reuse across
@@ -533,6 +564,16 @@ class TaskManager:
             key = f"idempotency:{tenant or 'shared'}:{request.idempotency_key}"
             store = _store()
             previous = _MEMORY.get(key) or (store.kv_get(key) if store is not None else None)
+            if isinstance(previous, dict) and previous.get("id") and previous.get("created_at"):
+                try:
+                    age = (datetime.now(UTC) - datetime.fromisoformat(previous["created_at"])).total_seconds()
+                except (TypeError, ValueError):
+                    age = 0
+                if age > settings.idempotency_retention_seconds:
+                    _MEMORY.pop(key, None)
+                    if store is not None:
+                        store.kv_delete(key)
+                    previous = None
             if isinstance(previous, dict) and previous.get("id"):
                 existing = self.get(previous["id"], tenant)
                 if existing is not None:
@@ -563,7 +604,7 @@ class TaskManager:
             store.kv_set(f"inference_task_input:{job.id}", _INPUTS[job.id])
         _save(job)
         if request.idempotency_key:
-            value = {"id": job.id, "fingerprint": fingerprint}
+            value = {"id": job.id, "fingerprint": fingerprint, "created_at": datetime.now(UTC).isoformat()}
             _MEMORY[f"idempotency:{tenant or 'shared'}:{request.idempotency_key}"] = value
             if store is not None:
                 store.kv_set(f"idempotency:{tenant or 'shared'}:{request.idempotency_key}", value)
