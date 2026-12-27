@@ -144,3 +144,16 @@ def test_shared_admission_lease_expiry_and_renewal(tmp_path) -> None:
         assert store.admission_lease_count("global") == 0
     finally:
         store.close()
+
+
+
+def test_shared_admission_provider_scopes_are_independent(tmp_path) -> None:
+    store = SharedStore(str(tmp_path / "provider-admission.sqlite"))
+    try:
+        assert store.acquire_admission_lease("inference-global", "worker-a", 4, 60)
+        assert store.acquire_admission_lease("inference-provider:local", "worker-a", 1, 60)
+        assert store.acquire_admission_lease("inference-global", "worker-b", 4, 60)
+        assert not store.acquire_admission_lease("inference-provider:local", "worker-b", 1, 60)
+        assert store.acquire_admission_lease("inference-provider:hosted", "worker-b", 1, 60)
+    finally:
+        store.close()
