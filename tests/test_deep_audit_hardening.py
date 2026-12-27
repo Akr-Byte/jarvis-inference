@@ -202,6 +202,26 @@ def test_expired_jobs_do_not_consume_the_recent_record_cap(tmp_path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_task_execution_does_not_fall_back_when_shared_store_is_unavailable(
+    monkeypatch,
+) -> None:
+    manager = TaskManager()
+    job = TaskJob(id="shared-store-unavailable", kind="chat")
+    _MEMORY[job.id] = job.model_dump(mode="json")
+    _INPUTS[job.id] = {"kind": "chat", "input": {"messages": []}}
+    monkeypatch.setattr("inference.task_jobs._store", lambda: None)
+    monkeypatch.setattr(
+        "inference.task_jobs.shared_store_path", lambda: "/tmp/inference.sqlite"
+    )
+    try:
+        await manager._execute(job.id)
+        assert _MEMORY[job.id]["status"] == "queued"
+    finally:
+        _MEMORY.pop(job.id, None)
+        _INPUTS.pop(job.id, None)
+
+
+@pytest.mark.asyncio
 async def test_memory_backlog_drains_without_shared_store(monkeypatch) -> None:
     manager = TaskManager()
     monkeypatch.setattr("inference.task_jobs._store", lambda: None)
