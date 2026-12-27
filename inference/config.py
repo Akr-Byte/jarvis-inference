@@ -653,6 +653,37 @@ def _validate_limits() -> None:
         raise RuntimeError(
             f"MEMORY_HEADROOM_GB must be a finite number >= 0 (got {settings.memory_headroom_gb})"
         )
+    if not math.isfinite(settings.tenant_quota_period_seconds) or settings.tenant_quota_period_seconds < 0:
+        raise RuntimeError("INFERENCE_TENANT_QUOTA_PERIOD_SECONDS must be finite and >= 0")
+    for name, value in (
+        ("RATE_LIMIT_WINDOW_SECONDS", settings.rate_limit_window_seconds),
+        ("SD_TIMEOUT_SECONDS", settings.sd_timeout_seconds),
+        ("TTS_TIMEOUT_SECONDS", settings.tts_timeout_seconds),
+        ("WHISPER_TIMEOUT_SECONDS", settings.whisper_timeout_seconds),
+        ("QUEUE_TIMEOUT_SECONDS", settings.queue_timeout_seconds),
+        ("MODEL_REFRESH_SECONDS", settings.model_refresh_seconds),
+        ("CIRCUIT_RECOVERY_SECONDS", settings.circuit_recovery_seconds),
+        ("CIRCUIT_TRIAL_TIMEOUT_SECONDS", settings.circuit_trial_timeout_seconds),
+        ("LLAMACPP_RESTART_DELAY_SECONDS", settings.llamacpp_restart_delay_seconds),
+        ("LLAMACPP_STARTUP_TIMEOUT_SECONDS", settings.llamacpp_startup_timeout_seconds),
+        ("LLAMACPP_ROPE_SCALE", settings.llamacpp_rope_scale),
+        ("MODEL_MEMORY_ESTIMATE_GB", settings.model_memory_estimate_gb),
+    ):
+        if not math.isfinite(value) or value <= 0:
+            raise RuntimeError(f"{name} must be a finite number > 0 (got {value})")
+    if not math.isfinite(settings.ready_cache_seconds) or settings.ready_cache_seconds < 0:
+        raise RuntimeError("READY_CACHE_SECONDS must be finite and >= 0")
+    for name, value in (
+        ("RATE_LIMIT_REQUESTS", settings.rate_limit_requests),
+        ("MAX_LOADED_MODELS", settings.max_loaded_models),
+        ("CIRCUIT_FAILURE_THRESHOLD", settings.circuit_failure_threshold),
+        ("OCR_MAX_UPLOAD_MIB", settings.ocr_max_upload_mib),
+        ("MAX_CONTEXT_LENGTH", settings.max_context_length),
+        ("MAX_OUTPUT_TOKENS", settings.max_output_tokens),
+        ("MAX_EMBEDDING_BATCH_SIZE", settings.max_embedding_batch_size),
+    ):
+        if value < 1:
+            raise RuntimeError(f"{name} must be >= 1 (got {value})")
     for name, value in (
         ("TASK_RETENTION_SECONDS", settings.task_retention_seconds),
         ("IDEMPOTENCY_RETENTION_SECONDS", settings.idempotency_retention_seconds),
