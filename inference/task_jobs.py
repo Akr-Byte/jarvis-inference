@@ -1006,9 +1006,7 @@ class TaskManager:
             runtime = registry.provider(route.provider) if route is not None else None
             provider_limit = runtime.config.max_concurrency if runtime is not None else None
             if provider_limit is not None:
-                scope_limits.insert(
-                    0, (f"inference-provider:{route.provider}", provider_limit, 1)
-                )
+                scope_limits.insert(0, (f"inference-provider:{route.provider}", provider_limit, 1))
 
         acquired_scopes: list[str] = []
         try:
