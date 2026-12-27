@@ -37,7 +37,6 @@ def _provider_document(timeout: float) -> dict:
         "models": {"local-chat": {"provider": "local"}},
     }
 
-
 @pytest.mark.parametrize("value", [math.nan, math.inf, -math.inf])
 def test_provider_timeout_rejects_non_finite_values(value: float) -> None:
     with pytest.raises(ProviderConfigError, match="positive number"):
@@ -232,15 +231,12 @@ def test_shared_admission_provider_scopes_are_independent(tmp_path) -> None:
     finally:
         store.close()
 
-
-
 @pytest.mark.parametrize("value", [math.nan, math.inf, -math.inf])
 def test_provider_prices_reject_non_finite_values(value: float) -> None:
     document = _provider_document(60.0)
     document["models"]["local-chat"]["input_cost_per_million_tokens"] = value
     with pytest.raises(ProviderConfigError, match="finite non-negative"):
         parse_provider_document(document)
-
 
 @pytest.mark.parametrize("value", [math.nan, math.inf, -math.inf])
 def test_provider_sampling_rejects_non_finite_values(value: float) -> None:
