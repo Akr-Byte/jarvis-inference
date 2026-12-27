@@ -460,6 +460,7 @@ class TaskManager:
         self._workers: list[asyncio.Task] = []
         self._running: dict[str, asyncio.Task] = {}
         self._closed = True
+        self._worker_id = uuid.uuid4().hex
         self._execution_limit = asyncio.Semaphore(max(1, min(4, settings.max_concurrent_requests)))
         self._retention_task: asyncio.Task[None] | None = None
         self._last_shared_poll = 0.0
@@ -752,6 +753,7 @@ class TaskManager:
             **job.metadata,
             "heartbeat_at": datetime.now(UTC).isoformat(),
             "worker_pid": str(os.getpid()),
+            "worker_id": self._worker_id,
         }
         _save(job)
 
@@ -768,6 +770,7 @@ class TaskManager:
             **job.metadata,
             "heartbeat_at": datetime.now(UTC).isoformat(),
             "worker_pid": str(os.getpid()),
+            "worker_id": self._worker_id,
         }
         provider_task_id = detail.get("provider_task_id") or detail.get("id")
         if provider_task_id and status.lower() in {"submitted", "processing", "queued", "running"}:
@@ -1080,7 +1083,7 @@ class TaskManager:
         async with self._execution_limit:
             store = _store()
             if store is not None:
-                claimed = store.claim_task(job_id, os.getpid())
+                claimed = store.claim_task(job_id, os.getpid(), self._worker_id)
                 if claimed is None:
                     return
                 job = TaskJob.model_validate(claimed)
@@ -1095,6 +1098,7 @@ class TaskManager:
                     **job.metadata,
                     "heartbeat_at": datetime.now(UTC).isoformat(),
                     "worker_pid": str(os.getpid()),
+            "worker_id": self._worker_id,
                 }
                 _save(job)
             async with self._shared_admission(job_id):
@@ -1110,9 +1114,24 @@ class TaskManager:
         callback_url = None
         from inference import billing
 
+        request_task = asyncio.current_task()
+
         async def _heartbeat_loop() -> None:
             while True:
-                await asyncio.sleep(15)
+                await asyncio.sleep(5)
+                latest = _load(job_id)
+                if latest is None:
+                    if request_task is not None and not request_task.done():
+                        request_task.cancel()
+                    return
+                if latest.status in {"cancelled", "failed"}:
+                    owner = latest.metadata.get("worker_id")
+                    if owner != self._worker_id:
+                        if request_task is not None and not request_task.done():
+                            request_task.cancel()
+                    return
+                if latest.status in {"succeeded"}:
+                    return
                 self._touch_heartbeat(job_id)
 
         heartbeat_task = asyncio.create_task(_heartbeat_loop(), name=f"heartbeat-{job_id}")
@@ -1126,6 +1145,7 @@ class TaskManager:
                 **job.metadata,
                 "heartbeat_at": datetime.now(UTC).isoformat(),
                 "worker_pid": str(os.getpid()),
+            "worker_id": self._worker_id,
             }
             _save(job)
             if request.kind != "batch":
