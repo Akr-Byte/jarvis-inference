@@ -742,16 +742,18 @@ class TaskManager:
                 self._queue.task_done()
 
     @asynccontextmanager
-    async def _shared_admission(
-        self, job_id: str, request: TaskRequest | None = None
-    ):
+    async def _shared_admission(self, job_id: str, request: TaskRequest | None = None):
         """Share global/provider capacity with standalone multimodal work."""
         queued_job = _load(job_id)
-        task_kind = request.kind if request is not None else (
-            queued_job.kind if queued_job is not None else "chat"
+        task_kind = (
+            request.kind
+            if request is not None
+            else (queued_job.kind if queued_job is not None else "chat")
         )
-        model_id = request.model if request is not None else (
-            queued_job.model if queued_job is not None else None
+        model_id = (
+            request.model
+            if request is not None
+            else (queued_job.model if queued_job is not None else None)
         )
         # Scheduler-backed text/understanding adapters acquire their own slot.
         if task_kind not in {
@@ -797,11 +799,7 @@ class TaskManager:
         weight = min(weight, settings.max_concurrent_requests)
         scope_limits = [("inference-global", settings.max_concurrent_requests, weight)]
         registry = getattr(scheduler, "registry", None)
-        route = (
-            registry.route(model_id)
-            if registry is not None and model_id
-            else None
-        )
+        route = registry.route(model_id) if registry is not None and model_id else None
         runtime = registry.provider(route.provider) if route is not None else None
         provider_limit = runtime.config.max_concurrency if runtime is not None else None
         if provider_limit is not None:
@@ -811,9 +809,7 @@ class TaskManager:
         try:
             while True:
                 for scope, limit, lease_weight in scope_limits:
-                    if store.acquire_admission_lease(
-                        scope, owner, limit, ttl, weight=lease_weight
-                    ):
+                    if store.acquire_admission_lease(scope, owner, limit, ttl, weight=lease_weight):
                         acquired_scopes.append(scope)
                     else:
                         break
@@ -1454,12 +1450,8 @@ async def _batch_adapter(request: TaskRequest, job_id: str, tenant: str | None) 
                     "audio_speech",
                     "audio_transcription",
                 }:
-                    async with task_manager._shared_admission(
-                        f"{job_id}_{key}", request=child
-                    ):
-                        result = await _ADAPTERS[step["kind"]](
-                            child, f"{job_id}_{key}", tenant
-                        )
+                    async with task_manager._shared_admission(f"{job_id}_{key}", request=child):
+                        result = await _ADAPTERS[step["kind"]](child, f"{job_id}_{key}", tenant)
                 else:
                     result = await _ADAPTERS[step["kind"]](child, f"{job_id}_{key}", tenant)
                 from inference.billing import estimate_cost
