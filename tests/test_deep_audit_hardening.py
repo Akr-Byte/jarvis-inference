@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
+from inference.admission import WeightedAdmission
 from inference.config import _validate_limits, settings
 from inference.errors import InferenceError
 from inference.provider_config import ProviderConfigError, parse_provider_document
@@ -295,6 +296,20 @@ async def test_retention_loop_prunes_during_quiet_periods(monkeypatch) -> None:
     assert len(store.calls) == 1
     assert store.calls[0]["retention_seconds"] == 4
 
+
+
+@pytest.mark.asyncio
+async def test_weighted_admission_coordinates_different_modalities() -> None:
+    admission = WeightedAdmission(3)
+    reserved = await admission.acquire(2, timeout=0.1)
+    assert admission.used == 2
+    with pytest.raises(TimeoutError):
+        await admission.acquire(2, timeout=0.01)
+    admission.release(reserved)
+    reserved = await admission.acquire(3, timeout=0.1)
+    assert admission.used == 3
+    admission.release(reserved)
+    assert admission.used == 0
 
 
 def test_task_submission_idempotency_is_atomic_across_store_connections(tmp_path) -> None:
