@@ -1342,9 +1342,7 @@ class TaskManager:
                 callback_url = TaskRequest.model_validate(request_data).callback_url
             except Exception:
                 logger.warning("invalid callback payload for terminal task %s", job_id)
-        await self._finalize_terminal_task(
-            job_id, job, callback_url, settle_budget=True
-        )
+        await self._finalize_terminal_task(job_id, job, callback_url, settle_budget=True)
 
     async def _execute_claimed(self, job_id: str, job: TaskJob, store: Any | None) -> None:
         request_data = _INPUTS.get(job_id)
