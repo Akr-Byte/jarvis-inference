@@ -358,7 +358,9 @@ class SharedStore:
                 return None
             job["status"] = "routing"
             job["started_at"] = _now_str()
-            job.setdefault("metadata", {})["worker_pid"] = str(worker_pid)
+            job.setdefault("metadata", {}).update(
+                {"worker_pid": str(worker_pid), "heartbeat_at": _now_str()}
+            )
             self._conn.execute(
                 "UPDATE kv SET value=?,updated_at=? WHERE key=?",
                 (json.dumps(job), _now(), key),
