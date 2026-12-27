@@ -402,6 +402,38 @@ class SharedStore:
                 return str(value.get("id") or str(key)[len(prefix) :])
         return None
 
+    def next_terminal_task_to_finalize(self) -> dict[str, Any] | None:
+        """Return one terminal task whose finalizer is absent or its lease expired."""
+        now = _now()
+        prefix = "inference_task:"
+        with _lock:
+            assert self._conn
+            rows = self._conn.execute(
+                "SELECT value FROM kv WHERE substr(key,1,?)=? ORDER BY updated_at ASC",
+                (len(prefix), prefix),
+            ).fetchall()
+        for (raw,) in rows:
+            try:
+                job = json.loads(raw)
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(job, dict) or job.get("status") not in {
+                "succeeded",
+                "failed",
+                "cancelled",
+            }:
+                continue
+            metadata = job.get("metadata")
+            if not isinstance(metadata, dict) or metadata.get("finalized_at"):
+                continue
+            try:
+                lease_expires = float(metadata.get("finalizer_expires_at") or 0)
+            except (TypeError, ValueError, OverflowError):
+                lease_expires = 0
+            if lease_expires <= now:
+                return job
+        return None
+
     def recover_stale_tasks(self, stale_after_seconds: float) -> list[str]:
         """Fail tasks whose owning worker stopped refreshing its heartbeat."""
         now = _now()
