@@ -488,9 +488,9 @@ async def _notify_callback(url: str | None, job: TaskJob) -> None:
             host_header = f"{host_header}:{port}"
         request_target = quote(parsed.path or "/", safe="/%:@!$&'()*+,;=-._~")
         if parsed.query:
-            request_target = (
-                f"{request_target}?{quote(parsed.query, safe='/?%:@!$&'()*+,;=-._~')}"
-            )
+            query_safe = "/?%:@!$&'()*+,;=-._~"
+            query = quote(parsed.query, safe=query_safe)
+            request_target = request_target + "?" + query
         request = (
             f"POST {request_target} HTTP/1.1\r\n"
             f"Host: {host_header}\r\n"
