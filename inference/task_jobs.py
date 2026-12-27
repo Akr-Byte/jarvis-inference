@@ -951,7 +951,9 @@ class TaskManager:
         )
         registry = getattr(scheduler, "registry", None)
         route = registry.route(model_id) if registry is not None and model_id else None
-        runtime = registry.provider(route.provider) if store is not None and route is not None else None
+        runtime = (
+            registry.provider(route.provider) if store is not None and route is not None else None
+        )
         provider_limit = runtime.config.max_concurrency if runtime is not None else None
         provider_semaphore = route.semaphore if route is not None else None
         deadline = asyncio.get_running_loop().time() + settings.queue_timeout_seconds
