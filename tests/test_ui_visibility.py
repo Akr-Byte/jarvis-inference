@@ -100,3 +100,9 @@ def test_model_catalog_has_load_unload_actions():
     html = _html()
     assert "modelAction(" in html
     assert "/v1/models/' + encodeURIComponent(id) + '/'" in html
+
+
+def test_refresh_defines_poll_inflight_guard():
+    html = _html()
+    assert "let _pollInFlight = false;" in html
+    assert "if (_pollInFlight) return;" in html
