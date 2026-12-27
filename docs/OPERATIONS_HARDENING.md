@@ -39,12 +39,18 @@ budget reservations are settled during recovery.
 
 ## Shared admission and modality weighting
 
+Synchronous scheduler requests and standalone multimodal task workers
+always share a process-local weighted admission controller. Chat/understanding
+requests reserve one unit, image generation/editing reserve two, and video
+generation reserves three (clamped to configured capacity). This protects
+single-worker deployments even when the shared store is disabled.
+
 When `INFERENCE_SHARED_STORE` is set to a local SQLite file shared by gateway
-workers on the same host, synchronous scheduler requests and standalone
-multimodal task workers acquire the same transactional global admission leases.
-Leases have expiries and are renewed while work is active, so a process crash
-does not permanently consume capacity. If the variable is configured but the
-store cannot be opened, admission fails closed instead of silently falling back. Keep this database on a local filesystem;
+workers on the same host, the same requests also acquire transactional
+cross-worker admission leases. Leases have expiries and are renewed while work
+is active, so a process crash does not permanently consume capacity. If the
+variable is configured but the store cannot be opened, admission fails closed
+instead of silently falling back. Keep this database on a local filesystem;
 SQLite WAL is not a safe coordination primitive for arbitrary network filesystems.
 
 The global capacity is `MAX_CONCURRENT_REQUESTS`. Chat/vision/embedding/OCR and
