@@ -501,13 +501,20 @@ class TaskManager:
         if persisted_jobs:
             for _key, value in persisted_jobs.items():
                 if not isinstance(value, dict):
+                    if store is not None:
+                        store.kv_delete(_key)
                     continue
                 try:
                     job = TaskJob.model_validate(value)
                 except Exception:
                     logger.warning(
-                        "skipping malformed persisted task record %s", _key, exc_info=True
+                        "discarding malformed persisted task record %s", _key, exc_info=True
                     )
+                    if store is not None:
+                        store.kv_delete(_key)
+                        malformed_id = value.get("id")
+                        if isinstance(malformed_id, str) and malformed_id:
+                            store.kv_delete(f"inference_task_input:{malformed_id}")
                     continue
                 _MEMORY[job.id] = value
                 if job.status == "queued":
