@@ -77,7 +77,8 @@ jobs:
           curl -fsS http://127.0.0.1:18097/health | grep -q '"engine":"onnx"'
           curl -fsS http://127.0.0.1:18097/v1/models | grep -q local-embedding
           test "$(curl -s -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' -d '{"model":"wrong","input":"test"}' http://127.0.0.1:18097/v1/embeddings)" = 400
-      - run: python -m pytest -q --cov=inference --cov-report=term-missing --cov-fail-under=70
+      - name: Run test suite with a bounded timeout and per-test diagnostics
+        run: timeout 3m python -m pytest -vv --cov=inference --cov-report=term-missing --cov-fail-under=70
       - name: Write commit-bound certification manifest
         if: always()
         run: python scripts/write_certification_manifest.py certification-evidence.json
