@@ -1171,9 +1171,7 @@ class TaskManager:
         callback_url = job.metadata.get("callback_url")
         if isinstance(request_data, dict):
             try:
-                callback_url = (
-                    TaskRequest.model_validate(request_data).callback_url or callback_url
-                )
+                callback_url = TaskRequest.model_validate(request_data).callback_url or callback_url
             except Exception:
                 logger.warning("invalid callback payload for terminal task %s", job_id)
         if store is not None:
