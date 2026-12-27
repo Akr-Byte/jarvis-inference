@@ -108,7 +108,6 @@ def test_expired_jobs_do_not_consume_the_recent_record_cap(tmp_path) -> None:
         store.close()
 
 
-
 def test_shared_admission_leases_enforce_global_weighted_capacity(tmp_path) -> None:
     path = str(tmp_path / "admission.sqlite")
     first = SharedStore(path)
@@ -144,7 +143,6 @@ def test_shared_admission_lease_expiry_and_renewal(tmp_path) -> None:
         assert store.admission_lease_count("global") == 0
     finally:
         store.close()
-
 
 
 def test_shared_admission_provider_scopes_are_independent(tmp_path) -> None:
