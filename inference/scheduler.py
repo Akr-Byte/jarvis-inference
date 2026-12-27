@@ -406,12 +406,15 @@ class Scheduler:
         shared_lease_owner: str | None = None
         shared_lease_task: asyncio.Task[None] | None = None
         shared_lease_scopes: tuple[str, ...] = ()
-        shared_lease_ttl = max(
-            settings.chat_timeout_seconds,
-            settings.stream_timeout_seconds,
-            settings.embedding_timeout_seconds,
-            settings.backend_http_timeout_seconds,
-        ) + 300.0
+        shared_lease_ttl = (
+            max(
+                settings.chat_timeout_seconds,
+                settings.stream_timeout_seconds,
+                settings.embedding_timeout_seconds,
+                settings.backend_http_timeout_seconds,
+            )
+            + 300.0
+        )
         if shared_store is not None:
             shared_lease_owner = f"{os.getpid()}:{uuid.uuid4().hex}"
             scope_limits = [("inference-global", settings.max_concurrent_requests)]
