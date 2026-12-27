@@ -258,7 +258,12 @@ def _positive_int(value: Any, label: str, source: str | None) -> int | None:
 def _positive_float(value: Any, label: str, source: str | None) -> float | None:
     if value is None:
         return None
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)) or value <= 0:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(float(value))
+        or value <= 0
+    ):
         raise _error(source, f"{label} must be a positive number")
     return float(value)
 

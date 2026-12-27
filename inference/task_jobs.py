@@ -578,7 +578,9 @@ class TaskManager:
             previous = _MEMORY.get(key) or (store.kv_get(key) if store is not None else None)
             if isinstance(previous, dict) and previous.get("id") and previous.get("created_at"):
                 try:
-                    age = (datetime.now(UTC) - datetime.fromisoformat(previous["created_at"])).total_seconds()
+                    age = (
+                        datetime.now(UTC) - datetime.fromisoformat(previous["created_at"])
+                    ).total_seconds()
                 except (TypeError, ValueError):
                     age = 0
                 if age > settings.idempotency_retention_seconds:
@@ -616,7 +618,11 @@ class TaskManager:
             store.kv_set(f"inference_task_input:{job.id}", _INPUTS[job.id])
         _save(job)
         if request.idempotency_key:
-            value = {"id": job.id, "fingerprint": fingerprint, "created_at": datetime.now(UTC).isoformat()}
+            value = {
+                "id": job.id,
+                "fingerprint": fingerprint,
+                "created_at": datetime.now(UTC).isoformat(),
+            }
             _MEMORY[f"idempotency:{tenant or 'shared'}:{request.idempotency_key}"] = value
             if store is not None:
                 store.kv_set(f"idempotency:{tenant or 'shared'}:{request.idempotency_key}", value)

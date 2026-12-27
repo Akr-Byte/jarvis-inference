@@ -299,9 +299,15 @@ class Settings:
         default_factory=lambda: _env_int("MAX_CONCURRENT_REQUESTS", MAX_CONCURRENT_REQUESTS)
     )
     max_queue_size: int = field(default_factory=lambda: _env_int("MAX_QUEUE_SIZE", MAX_QUEUE_SIZE))
-    task_retention_seconds: int = field(default_factory=lambda: _env_int("TASK_RETENTION_SECONDS", 604800))
-    idempotency_retention_seconds: int = field(default_factory=lambda: _env_int("IDEMPOTENCY_RETENTION_SECONDS", 86400))
-    task_max_terminal_records: int = field(default_factory=lambda: _env_int("TASK_MAX_TERMINAL_RECORDS", 5000))
+    task_retention_seconds: int = field(
+        default_factory=lambda: _env_int("TASK_RETENTION_SECONDS", 604800)
+    )
+    idempotency_retention_seconds: int = field(
+        default_factory=lambda: _env_int("IDEMPOTENCY_RETENTION_SECONDS", 86400)
+    )
+    task_max_terminal_records: int = field(
+        default_factory=lambda: _env_int("TASK_MAX_TERMINAL_RECORDS", 5000)
+    )
     max_request_body_mib: float = field(
         default_factory=lambda: _env_float("MAX_REQUEST_BODY_MIB", MAX_REQUEST_BODY_MIB)
     )
