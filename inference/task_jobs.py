@@ -749,8 +749,13 @@ class TaskManager:
         # Chat/vision/embedding/OCR/reranking adapters enter Scheduler themselves;
         # taking a second lease here would double-count one physical request.
         if task_kind not in {
-            "image_generation", "image_editing", "video_generation",
-            "text_to_video", "image_to_video", "audio_speech", "audio_transcription",
+            "image_generation",
+            "image_editing",
+            "video_generation",
+            "text_to_video",
+            "image_to_video",
+            "audio_speech",
+            "audio_transcription",
         }:
             yield
             return
@@ -765,23 +770,32 @@ class TaskManager:
                 )
             yield
             return
-        ttl = max(
-            settings.chat_timeout_seconds,
-            settings.stream_timeout_seconds,
-            settings.embedding_timeout_seconds,
-            settings.backend_http_timeout_seconds,
-            settings.ocr_timeout_seconds,
-        ) + 300.0
+        ttl = (
+            max(
+                settings.chat_timeout_seconds,
+                settings.stream_timeout_seconds,
+                settings.embedding_timeout_seconds,
+                settings.backend_http_timeout_seconds,
+                settings.ocr_timeout_seconds,
+            )
+            + 300.0
+        )
         owner = f"task:{job_id}:{os.getpid()}:{uuid.uuid4().hex}"
         weight = (
-            3 if task_kind in {"video_generation", "text_to_video", "image_to_video"}
-            else 2 if task_kind in {"image_generation", "image_editing"}
+            3
+            if task_kind in {"video_generation", "text_to_video", "image_to_video"}
+            else 2
+            if task_kind in {"image_generation", "image_editing"}
             else 1
         )
         weight = min(weight, settings.max_concurrent_requests)
         scope_limits = [("inference-global", settings.max_concurrent_requests, weight)]
         registry = getattr(scheduler, "registry", None)
-        route = registry.route(queued_job.model) if registry is not None and queued_job and queued_job.model else None
+        route = (
+            registry.route(queued_job.model)
+            if registry is not None and queued_job and queued_job.model
+            else None
+        )
         runtime = registry.provider(route.provider) if route is not None else None
         provider_limit = runtime.config.max_concurrency if runtime is not None else None
         if provider_limit is not None:
@@ -791,9 +805,7 @@ class TaskManager:
         try:
             while True:
                 for scope, limit, lease_weight in scope_limits:
-                    if store.acquire_admission_lease(
-                        scope, owner, limit, ttl, weight=lease_weight
-                    ):
+                    if store.acquire_admission_lease(scope, owner, limit, ttl, weight=lease_weight):
                         acquired_scopes.append(scope)
                     else:
                         break
