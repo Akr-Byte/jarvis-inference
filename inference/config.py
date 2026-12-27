@@ -669,15 +669,20 @@ def _validate_limits() -> None:
         ("CIRCUIT_TRIAL_TIMEOUT_SECONDS", settings.circuit_trial_timeout_seconds),
         ("LLAMACPP_RESTART_DELAY_SECONDS", settings.llamacpp_restart_delay_seconds),
         ("LLAMACPP_STARTUP_TIMEOUT_SECONDS", settings.llamacpp_startup_timeout_seconds),
-        ("LLAMACPP_ROPE_SCALE", settings.llamacpp_rope_scale),
-        ("MODEL_MEMORY_ESTIMATE_GB", settings.model_memory_estimate_gb),
     ):
         if not math.isfinite(value) or value <= 0:
             raise RuntimeError(f"{name} must be a finite number > 0 (got {value})")
+    for name, value in (
+        ("LLAMACPP_ROPE_SCALE", settings.llamacpp_rope_scale),
+        ("MODEL_MEMORY_ESTIMATE_GB", settings.model_memory_estimate_gb),
+    ):
+        if not math.isfinite(value) or value < 0:
+            raise RuntimeError(f"{name} must be a finite number >= 0 (got {value})")
     if not math.isfinite(settings.ready_cache_seconds) or settings.ready_cache_seconds < 0:
         raise RuntimeError("READY_CACHE_SECONDS must be finite and >= 0")
+    if settings.rate_limit_requests < 0:
+        raise RuntimeError("RATE_LIMIT_REQUESTS must be >= 0 (0 disables rate limiting)")
     for name, value in (
-        ("RATE_LIMIT_REQUESTS", settings.rate_limit_requests),
         ("MAX_LOADED_MODELS", settings.max_loaded_models),
         ("CIRCUIT_FAILURE_THRESHOLD", settings.circuit_failure_threshold),
         ("OCR_MAX_UPLOAD_MIB", settings.ocr_max_upload_mib),
