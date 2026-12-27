@@ -1212,6 +1212,10 @@ class TaskManager:
     async def _execute(self, job_id: str) -> None:
         async with self._execution_limit:
             store = _store()
+            if store is None and shared_store_path():
+                # Never downgrade a configured multi-worker deployment to
+                # process-local task state when its durable store is unavailable.
+                return
             if store is not None:
                 claimed = store.claim_task(job_id, os.getpid(), self._worker_id)
                 if claimed is None:
