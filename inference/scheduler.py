@@ -55,6 +55,7 @@ from inference.models import model_manager
 from inference.provider_config import ModelRoute
 from inference.provider_registry import ProviderRegistry, ProviderRuntime
 from inference.resources import admit_request
+from inference.shared_store import get_shared_store
 from inference.runs import arecord_run
 from inference.scheduler_context import (  # noqa: F401  (re-exported for callers/tests)
     TOKENIZER_ADMISSION_RATIO,
@@ -314,6 +315,19 @@ class Scheduler:
         self._queue.task_done()
         QUEUE.set(self._queue.qsize())
 
+    async def _renew_shared_admission_lease(self, store: Any, owner: str, ttl: float) -> None:
+        """Keep a cross-worker admission lease alive for the lifetime of a request."""
+        interval = max(5.0, ttl / 3.0)
+        while True:
+            await asyncio.sleep(interval)
+            try:
+                if not store.renew_admission_lease("inference-global", owner, ttl):
+                    logger.error("shared admission lease expired before renewal: %s", owner)
+                    return
+            except Exception:
+                logger.exception("failed to renew shared admission lease: %s", owner)
+                return
+
     async def _acquire_slot(
         self,
         model: str,
@@ -374,6 +388,61 @@ class Scheduler:
             if provider_semaphore is not None:
                 provider_semaphore.release()
             raise
+        shared_store = get_shared_store()
+        shared_lease_owner: str | None = None
+        shared_lease_task: asyncio.Task[None] | None = None
+        shared_lease_ttl = max(
+            settings.chat_timeout_seconds,
+            settings.stream_timeout_seconds,
+            settings.embedding_timeout_seconds,
+            settings.backend_http_timeout_seconds,
+        ) + 300.0
+        if shared_store is not None:
+            shared_lease_owner = f"{os.getpid()}:{uuid.uuid4().hex}"
+            try:
+                while not shared_store.acquire_admission_lease(
+                    "inference-global",
+                    shared_lease_owner,
+                    settings.max_concurrent_requests,
+                    shared_lease_ttl,
+                ):
+                    remaining = deadline - asyncio.get_running_loop().time()
+                    if remaining <= 0:
+                        raise TimeoutError
+                    await asyncio.sleep(min(0.1, remaining))
+                shared_lease_task = asyncio.create_task(
+                    self._renew_shared_admission_lease(
+                        shared_store, shared_lease_owner, shared_lease_ttl
+                    ),
+                    name=f"admission-lease-{shared_lease_owner}",
+                )
+            except TimeoutError as exc:
+                if provider_semaphore is not None:
+                    provider_semaphore.release()
+                self._semaphore.release()
+                QUEUE_WAIT.labels(model=model).observe(time.perf_counter() - enqueued)
+                QUEUE_TIMEOUTS.inc()
+                REQUESTS.labels(model=model, status="error").inc()
+                raise InferenceError(
+                    "QUEUE_TIMEOUT",
+                    f"Shared inference capacity wait exceeded {settings.queue_timeout_seconds:.1f}s",
+                    True,
+                    429,
+                ) from exc
+            except asyncio.CancelledError:
+                if shared_lease_owner is not None:
+                    shared_store.release_admission_lease("inference-global", shared_lease_owner)
+                if provider_semaphore is not None:
+                    provider_semaphore.release()
+                self._semaphore.release()
+                raise
+            except Exception:
+                if shared_lease_owner is not None:
+                    shared_store.release_admission_lease("inference-global", shared_lease_owner)
+                if provider_semaphore is not None:
+                    provider_semaphore.release()
+                self._semaphore.release()
+                raise
         provider = route.provider if route is not None else self.backend.name
         QUEUE_WAIT.labels(model=model).observe(time.perf_counter() - enqueued)
         # Unique internal slot key: a caller-supplied `request_id` may collide
@@ -391,6 +460,8 @@ class Scheduler:
             "backend": provider,
             "provider": provider,
             "provider_semaphore": provider_semaphore,
+            "shared_lease_owner": shared_lease_owner,
+            "shared_lease_task": shared_lease_task,
             "started_at": time.time(),
             "started_monotonic": time.perf_counter(),
             "last_progress_monotonic": time.perf_counter(),
@@ -486,6 +557,17 @@ class Scheduler:
             return
         self._semaphore.release()
         self._release_provider_entry(entry)
+        lease_task = entry.get("shared_lease_task")
+        if lease_task is not None:
+            lease_task.cancel()
+        lease_owner = entry.get("shared_lease_owner")
+        if lease_owner:
+            try:
+                store = get_shared_store()
+                if store is not None:
+                    store.release_admission_lease("inference-global", lease_owner)
+            except Exception:
+                logger.exception("failed to release shared admission lease: %s", lease_owner)
         ACTIVE_REQUESTS.dec()
         if self._active:
             oldest = min(item["started_monotonic"] for item in self._active.values())
