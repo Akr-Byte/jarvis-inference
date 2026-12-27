@@ -41,8 +41,10 @@ def test_prune_task_records_expires_terminal_jobs_and_idempotency_keys(tmp_path)
         )
         store._conn.commit()
         result = store.prune_task_records(
-            now=1000.0, retention_seconds=100,
-            idempotency_retention_seconds=100, max_terminal_records=10,
+            now=1000.0,
+            retention_seconds=100,
+            idempotency_retention_seconds=100,
+            max_terminal_records=10,
         )
         assert result == {"tasks": 1, "idempotency_keys": 1}
         assert store.kv_get("inference_task:old") is None
@@ -61,8 +63,10 @@ def test_prune_task_records_enforces_terminal_count_cap(tmp_path) -> None:
             store._conn.execute("UPDATE kv SET updated_at=? WHERE key=?", (float(index + 1), key))
         store._conn.commit()
         result = store.prune_task_records(
-            now=100.0, retention_seconds=1000,
-            idempotency_retention_seconds=1000, max_terminal_records=2,
+            now=100.0,
+            retention_seconds=1000,
+            idempotency_retention_seconds=1000,
+            max_terminal_records=2,
         )
         assert result["tasks"] == 1
         assert store.kv_get("inference_task:job-0") is None
@@ -77,6 +81,7 @@ def test_runtime_limits_reject_non_finite_memory_budget(monkeypatch) -> None:
     with pytest.raises(RuntimeError, match="MEMORY_BUDGET_GB.*finite"):
         _validate_limits()
 
+
 def test_expired_jobs_do_not_consume_the_recent_record_cap(tmp_path) -> None:
     store = SharedStore(str(tmp_path / "retention-mixed.sqlite"))
     try:
@@ -90,8 +95,10 @@ def test_expired_jobs_do_not_consume_the_recent_record_cap(tmp_path) -> None:
             store._conn.execute("UPDATE kv SET updated_at=? WHERE key=?", (900.0 + index, key))
         store._conn.commit()
         result = store.prune_task_records(
-            now=1000.0, retention_seconds=100,
-            idempotency_retention_seconds=1000, max_terminal_records=2,
+            now=1000.0,
+            retention_seconds=100,
+            idempotency_retention_seconds=1000,
+            max_terminal_records=2,
         )
         assert result["tasks"] == 1
         assert store.kv_get("inference_task:expired") is None

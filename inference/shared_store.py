@@ -114,10 +114,8 @@ class SharedStore:
                     terminal.append((str(key), float(updated_at)))
             terminal.sort(key=lambda item: item[1])
             cutoff = now - max(1, retention_seconds)
-            excess = max(
-                0, sum(1 for _key, updated_at in terminal if updated_at >= cutoff)
-                - max(1, max_terminal_records)
-            )
+            recent_count = sum(1 for _key, updated_at in terminal if updated_at >= cutoff)
+            excess = max(0, recent_count - max(1, max_terminal_records))
             for key, updated_at in terminal:
                 if updated_at >= cutoff and excess <= 0:
                     continue

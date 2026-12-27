@@ -134,6 +134,7 @@ def _save(job: TaskJob) -> None:
         _TERMINAL_SAVE_COUNT += 1
         if store is not None and _TERMINAL_SAVE_COUNT % 100 == 0:
             import time
+
             store.prune_task_records(
                 now=time.time(),
                 retention_seconds=settings.task_retention_seconds,
@@ -466,6 +467,7 @@ class TaskManager:
         store = _store()
         if store is not None:
             import time
+
             try:
                 pruned = store.prune_task_records(
                     now=time.time(),
