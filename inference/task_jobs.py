@@ -874,8 +874,21 @@ class TaskManager:
                         }
                         stranded.completed_at = datetime.now(UTC)
                         _save(stranded)
+                        request_data = _INPUTS.get(job_id)
+                        store = _store()
+                        if request_data is None and store is not None:
+                            request_data = store.kv_get(f"inference_task_input:{job_id}")
+                        callback_url = None
+                        if isinstance(request_data, dict):
+                            try:
+                                callback_url = TaskRequest.model_validate(request_data).callback_url
+                            except Exception:
+                                logger.warning(
+                                    "invalid callback payload for failed task %s", job_id
+                                )
                         _delete_input(job_id)
                         await self._record_run(stranded)
+                        await _notify_callback(callback_url, stranded)
                 finally:
                     self._running.pop(job_id, None)
             finally:
