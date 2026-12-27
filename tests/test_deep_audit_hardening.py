@@ -281,6 +281,26 @@ def test_stale_task_recovery_preserves_fresh_workers_and_removes_orphans(tmp_pat
         store.close()
 
 
+def test_durable_finalizer_poll_skips_active_and_leased_tasks(tmp_path) -> None:
+    store = SharedStore(str(tmp_path / "finalizer-poll.sqlite"))
+    try:
+        store.kv_set(
+            "inference_task:active",
+            {"id": "active", "status": "running", "metadata": {}},
+        )
+        store.kv_set(
+            "inference_task:terminal",
+            {"id": "terminal", "status": "failed", "metadata": {}},
+        )
+        assert store.next_terminal_task_to_finalize()["id"] == "terminal"
+        assert store.claim_task_finalization("terminal", "worker-a", lease_seconds=60)
+        assert store.next_terminal_task_to_finalize() is None
+        assert store.complete_task_finalization("terminal", "worker-a")
+        assert store.next_terminal_task_to_finalize() is None
+    finally:
+        store.close()
+
+
 def test_terminal_task_finalization_has_one_durable_owner(tmp_path) -> None:
     store = SharedStore(str(tmp_path / "task-finalization.sqlite"))
     try:
