@@ -63,9 +63,7 @@ def get_local_admission_controller(capacity: int) -> WeightedAdmission:
     loop = asyncio.get_running_loop()
     with _controllers_lock:
         controller = _controllers.get(loop)
-        if controller is None or (
-            controller.capacity != capacity and controller.used == 0
-        ):
+        if controller is None or (controller.capacity != capacity and controller.used == 0):
             controller = WeightedAdmission(capacity)
             _controllers[loop] = controller
         return controller
