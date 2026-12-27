@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import math
+import multiprocessing
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
@@ -13,6 +14,15 @@ from inference.provider_config import ProviderConfigError, parse_provider_docume
 from inference.shared_store import SharedStore
 from inference.task_contracts import TaskRequest
 from inference.task_jobs import TaskManager, _adaptive_batch_parallelism
+
+
+def _acquire_shared_lease_in_process(path, barrier, results, owner) -> None:
+    store = SharedStore(path)
+    try:
+        barrier.wait(timeout=10)
+        results.put(store.acquire_admission_lease("global", owner, 1, 60))
+    finally:
+        store.close()
 
 
 def _provider_document(timeout: float) -> dict:
@@ -366,6 +376,29 @@ def test_batch_parallelism_adapts_to_runtime_pressure(monkeypatch) -> None:
         lambda: {"cpu_percent": 20.0, "admission_memory_available_gb": 8.0},
     )
     assert _adaptive_batch_parallelism() == 4
+
+
+def test_shared_admission_cap_is_enforced_across_processes(tmp_path) -> None:
+    path = str(tmp_path / "multiprocess-admission.sqlite")
+    bootstrap = SharedStore(path)
+    bootstrap.close()
+    context = multiprocessing.get_context("spawn")
+    barrier = context.Barrier(2)
+    results = context.Queue()
+    processes = [
+        context.Process(
+            target=_acquire_shared_lease_in_process,
+            args=(path, barrier, results, f"worker-{index}"),
+        )
+        for index in range(2)
+    ]
+    for process in processes:
+        process.start()
+    for process in processes:
+        process.join(timeout=15)
+    assert all(process.exitcode == 0 for process in processes)
+    outcomes = sorted([results.get(timeout=2), results.get(timeout=2)])
+    assert outcomes == [False, True]
 
 
 def test_task_submission_idempotency_is_atomic_across_store_connections(tmp_path) -> None:
