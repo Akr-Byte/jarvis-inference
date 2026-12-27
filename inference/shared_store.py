@@ -58,9 +58,7 @@ class SharedStore:
             self._conn.execute("PRAGMA journal_mode=WAL;")
             self._conn.executescript(_SCHEMA)
             self._conn.commit()
-        columns = {
-            row[1] for row in self._conn.execute("PRAGMA table_info(admission_leases)")
-        }
+        columns = {row[1] for row in self._conn.execute("PRAGMA table_info(admission_leases)")}
         if "weight" not in columns:
             self._conn.execute(
                 "ALTER TABLE admission_leases ADD COLUMN weight INTEGER NOT NULL DEFAULT 1"
