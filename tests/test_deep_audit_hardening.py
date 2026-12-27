@@ -137,9 +137,7 @@ def test_durable_queue_poll_finds_queued_tasks_and_ignores_claimed_tasks(tmp_pat
     store = SharedStore(str(tmp_path / "durable-queue.sqlite"))
     try:
         store.kv_set("inference_task:queued", {"id": "queued", "status": "queued"})
-        store.kv_set(
-            "inference_task_input:queued", {"input": {"messages": []}}
-        )
+        store.kv_set("inference_task_input:queued", {"input": {"messages": []}})
         assert store.next_queued_task_id() == "queued"
         claimed = store.claim_task("queued", 1234)
         assert claimed is not None
