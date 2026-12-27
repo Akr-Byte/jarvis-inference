@@ -240,6 +240,7 @@ def test_provider_prices_reject_non_finite_values(value: float) -> None:
     with pytest.raises(ProviderConfigError, match="finite non-negative"):
         parse_provider_document(document)
 
+
 @pytest.mark.parametrize("value", [math.nan, math.inf, -math.inf])
 def test_provider_sampling_rejects_non_finite_values(value: float) -> None:
     document = _provider_document(60.0)
