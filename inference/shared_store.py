@@ -68,6 +68,78 @@ class SharedStore:
         self._hits_since_prune = 0
         self._ensure_run_indexes()
 
+    def get_idempotency_record(self, key: str, retention_seconds: int) -> dict[str, Any] | None:
+        """Read a live idempotency record using the durable KV timestamp."""
+        now = _now()
+        with _lock:
+            assert self._conn
+            row = self._conn.execute(
+                "SELECT value,updated_at FROM kv WHERE key=?", (key,)
+            ).fetchone()
+            if row is None:
+                return None
+            if float(row[1]) < now - max(1, retention_seconds):
+                self._conn.execute("DELETE FROM kv WHERE key=?", (key,))
+                self._conn.commit()
+                return None
+            try:
+                value = json.loads(row[0])
+            except (TypeError, ValueError):
+                value = None
+            return value if isinstance(value, dict) else None
+
+    def create_task_submission(
+        self,
+        task_id: str,
+        task_value: dict[str, Any],
+        input_value: dict[str, Any],
+        *,
+        idempotency_key: str | None = None,
+        idempotency_value: dict[str, Any] | None = None,
+        idempotency_retention_seconds: int = 86400,
+    ) -> dict[str, Any] | None:
+        """Atomically persist a task, its input, and its idempotency key.
+
+        Returns the existing live idempotency record when another worker already
+        submitted the same key; otherwise returns None after creating the task.
+        """
+        now = _now()
+        with _lock:
+            assert self._conn
+            self._conn.execute("BEGIN IMMEDIATE")
+            if idempotency_key:
+                row = self._conn.execute(
+                    "SELECT value,updated_at FROM kv WHERE key=?", (idempotency_key,)
+                ).fetchone()
+                if row is not None:
+                    if float(row[1]) >= now - max(1, idempotency_retention_seconds):
+                        try:
+                            existing = json.loads(row[0])
+                        except (TypeError, ValueError):
+                            existing = None
+                        if isinstance(existing, dict) and existing.get("id"):
+                            self._conn.commit()
+                            return existing
+                    self._conn.execute("DELETE FROM kv WHERE key=?", (idempotency_key,))
+            records = (
+                (f"inference_task:{task_id}", task_value),
+                (f"inference_task_input:{task_id}", input_value),
+            )
+            for key, value in records:
+                self._conn.execute(
+                    "INSERT INTO kv(key,value,updated_at) VALUES(?,?,?) "
+                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",
+                    (key, json.dumps(value), now),
+                )
+            if idempotency_key and idempotency_value is not None:
+                self._conn.execute(
+                    "INSERT INTO kv(key,value,updated_at) VALUES(?,?,?) "
+                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",
+                    (idempotency_key, json.dumps(idempotency_value), now),
+                )
+            self._conn.commit()
+        return None
+
     def kv_set(self, key: str, value: Any) -> None:
         with _lock:
             assert self._conn
