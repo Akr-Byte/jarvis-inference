@@ -144,6 +144,20 @@ def test_expired_jobs_do_not_consume_the_recent_record_cap(tmp_path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_startup_skips_malformed_durable_task_without_aborting(tmp_path, monkeypatch) -> None:
+    store = SharedStore(str(tmp_path / "malformed-startup.sqlite"))
+    manager = TaskManager()
+    monkeypatch.setattr("inference.task_jobs._store", lambda: store)
+    store.kv_set("inference_task:malformed", {"id": "malformed", "kind": "not-a-task-kind"})
+    try:
+        manager.start()
+        assert manager._workers
+    finally:
+        await manager.close()
+        store.close()
+
+
+@pytest.mark.asyncio
 async def test_startup_keeps_durable_tasks_beyond_local_queue_capacity(tmp_path, monkeypatch) -> None:
     store = SharedStore(str(tmp_path / "startup-overflow.sqlite"))
     manager = TaskManager()
