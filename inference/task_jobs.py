@@ -722,6 +722,19 @@ class TaskManager:
                     current = asyncio.current_task()
                     if current is not None and current.cancelling():
                         raise
+                except Exception as exc:
+                    logger.exception("task worker escaped execution guard: %s", job_id)
+                    stranded = _load(job_id)
+                    if stranded is not None and stranded.status not in _TERMINAL:
+                        stranded.status = "failed"
+                        stranded.error = {
+                            "code": getattr(exc, "code", "TASK_WORKER_FAILED"),
+                            "message": getattr(exc, "message", type(exc).__name__),
+                            "retryable": True,
+                        }
+                        stranded.completed_at = datetime.now(UTC)
+                        _save(stranded)
+                        await self._record_run(stranded)
                 finally:
                     self._running.pop(job_id, None)
             finally:
