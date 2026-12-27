@@ -255,7 +255,6 @@ def test_provider_timeout_rejects_unrepresentable_integer() -> None:
         parse_provider_document(document)
 
 
-
 @pytest.mark.parametrize(
     ("attribute", "value", "message"),
     [
