@@ -1301,9 +1301,8 @@ class TaskManager:
                     )
             await self._record_run(job)
             await _notify_callback(callback_url, job)
-            # Keep the input (including callback URL) until delivery has been
-            # attempted, so a crashed finalizer can be recovered after lease expiry.
-            _delete_input(job_id)
+            # Keep the input (including callback URL) until delivery and the
+            # durable completion marker both succeed, so recovery can retry safely.
             if store is not None:
                 try:
                     completed = await asyncio.to_thread(
@@ -1318,9 +1317,11 @@ class TaskManager:
                     return
                 if not completed:
                     logger.warning("task finalization lease was lost for %s", job_id)
+                    return
             else:
                 job.metadata["finalized_at"] = datetime.now(UTC).isoformat()
                 _save(job)
+            _delete_input(job_id)
         except Exception:
             logger.warning("terminal task finalization failed for %s", job_id, exc_info=True)
         finally:
