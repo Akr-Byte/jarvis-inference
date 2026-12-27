@@ -22,7 +22,7 @@ import httpx
 from inference.config import settings
 from inference.errors import InferenceError
 from inference.scheduler import scheduler
-from inference.shared_store import get_shared_store
+from inference.shared_store import get_shared_store, shared_store_path
 from inference.task_contracts import TaskJob, TaskRequest
 
 logger = logging.getLogger(__name__)
@@ -756,6 +756,13 @@ class TaskManager:
             return
         store = get_shared_store()
         if store is None:
+            if shared_store_path():
+                raise InferenceError(
+                    "SHARED_STORE_UNAVAILABLE",
+                    "Shared admission storage is configured but unavailable",
+                    True,
+                    503,
+                )
             yield
             return
         ttl = max(
