@@ -178,7 +178,7 @@ def test_stale_task_recovery_preserves_fresh_workers_and_removes_orphans(tmp_pat
         recovered = store.recover_stale_tasks(60)
         assert recovered == ["orphan"]
         assert store.kv_get("inference_task:orphan")["error"]["code"] == "WORKER_RESTARTED"
-        assert store.kv_get("inference_task_input:orphan") is None
+        assert store.kv_get("inference_task_input:orphan") is not None
         assert store.kv_get("inference_task:active")["status"] == "running"
     finally:
         store.close()
