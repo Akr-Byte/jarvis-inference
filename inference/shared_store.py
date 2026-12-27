@@ -450,7 +450,10 @@ class SharedStore:
                 continue
             job.setdefault("id", str(key)[len(prefix) :])
             metadata = job.get("metadata")
-            if not isinstance(metadata, dict) or metadata.get("finalized_at"):
+            if not isinstance(metadata, dict):
+                metadata = {}
+                job["metadata"] = metadata
+            if metadata.get("finalized_at"):
                 continue
             try:
                 lease_expires = float(metadata.get("finalizer_expires_at") or 0)
@@ -574,6 +577,7 @@ class SharedStore:
                 }:
                     self._conn.rollback()
                     return False
+                job.setdefault("id", task_id)
                 metadata = job.get("metadata")
                 if not isinstance(metadata, dict):
                     metadata = {}
