@@ -91,7 +91,11 @@ class SharedStore:
             self._conn.commit()
 
     def prune_task_records(
-        self, *, now: float, retention_seconds: int, idempotency_retention_seconds: int,
+        self,
+        *,
+        now: float,
+        retention_seconds: int,
+        idempotency_retention_seconds: int,
         max_terminal_records: int,
     ) -> dict[str, int]:
         """Bound durable task and idempotency state without deleting active jobs."""
