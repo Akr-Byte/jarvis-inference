@@ -106,3 +106,41 @@ def test_expired_jobs_do_not_consume_the_recent_record_cap(tmp_path) -> None:
         assert store.kv_get("inference_task:recent-1") is not None
     finally:
         store.close()
+
+
+
+def test_shared_admission_leases_enforce_global_weighted_capacity(tmp_path) -> None:
+    path = str(tmp_path / "admission.sqlite")
+    first = SharedStore(path)
+    second = SharedStore(path)
+    try:
+        assert first.acquire_admission_lease("global", "chat-1", 4, 60, weight=1)
+        assert second.acquire_admission_lease("global", "image-1", 4, 60, weight=2)
+        assert first.admission_lease_count("global") == 3
+        assert not second.acquire_admission_lease("global", "video-1", 4, 60, weight=2)
+        first.release_admission_lease("global", "chat-1")
+        assert second.acquire_admission_lease("global", "video-1", 4, 60, weight=2)
+        assert first.admission_lease_count("global") == 4
+    finally:
+        first.close()
+        second.close()
+
+
+def test_shared_admission_lease_expiry_and_renewal(tmp_path) -> None:
+    store = SharedStore(str(tmp_path / "admission-expiry.sqlite"))
+    try:
+        assert store.acquire_admission_lease("global", "worker-a", 1, 60)
+        assert not store.acquire_admission_lease("global", "worker-b", 1, 60)
+        assert store.renew_admission_lease("global", "worker-a", 60)
+        store._conn.execute(
+            "UPDATE admission_leases SET expires_at=0 WHERE scope=? AND owner=?",
+            ("global", "worker-a"),
+        )
+        store._conn.commit()
+        assert not store.renew_admission_lease("global", "worker-a", 60)
+        assert store.acquire_admission_lease("global", "worker-b", 1, 60)
+        store.release_admission_lease("global", "worker-b")
+        store.release_admission_lease("global", "worker-b")
+        assert store.admission_lease_count("global") == 0
+    finally:
+        store.close()
