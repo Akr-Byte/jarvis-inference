@@ -35,6 +35,7 @@ _INPUTS: dict[str, dict[str, Any]] = {}
 _ADAPTERS: dict[str, TaskAdapter] = {}
 _MAX_MEMORY_TERMINAL_JOBS = 500
 _TERMINAL_SAVE_COUNT = 0
+_FINALIZING: set[str] = set()
 _CAPABILITY = {
     "chat": "chat",
     "vision": "vision",
@@ -884,9 +885,11 @@ class TaskManager:
                     callback_url = TaskRequest.model_validate(request_data).callback_url
                 except Exception:
                     logger.warning("invalid callback payload for cancelled task %s", job_id)
-            _delete_input(job_id)
-            asyncio.create_task(self._record_run(job))
-            asyncio.create_task(_notify_callback(callback_url, job))
+            asyncio.create_task(
+                self._finalize_terminal_task(
+                    job_id, job, callback_url, settle_budget=True
+                )
+            )
         # A different worker owns active work. Leave its input intact so that
         # its heartbeat observes cancellation and performs final cleanup once.
         return _load(job_id)
@@ -908,7 +911,6 @@ class TaskManager:
                         stale_after = max(60.0, settings.queue_timeout_seconds + 30.0)
                         recovered = await asyncio.to_thread(store.recover_stale_tasks, stale_after)
                         for recovered_id in recovered:
-                            await asyncio.to_thread(store.settle_budget, recovered_id, 0)
                             running = self._running.get(recovered_id)
                             if running is not None:
                                 running.cancel()
@@ -1235,6 +1237,47 @@ class TaskManager:
                 heartbeat_task.cancel()
                 await asyncio.gather(heartbeat_task, return_exceptions=True)
 
+    async def _finalize_terminal_task(
+        self,
+        job_id: str,
+        job: TaskJob,
+        callback_url: str | None,
+        *,
+        settle_budget: bool = False,
+    ) -> None:
+        """Run terminal cleanup under one durable finalizer lease per task."""
+        store = _store()
+        owner = f"{self._worker_id}:{os.getpid()}:{uuid.uuid4().hex}"
+        if store is not None:
+            if not store.claim_task_finalization(job_id, owner, lease_seconds=60.0):
+                return
+        else:
+            latest = _load(job_id)
+            if job_id in _FINALIZING or (
+                latest is not None and latest.metadata.get("finalized_at")
+            ):
+                return
+            _FINALIZING.add(job_id)
+        try:
+            if settle_budget and store is not None:
+                try:
+                    store.settle_budget(job_id, 0)
+                except Exception:
+                    logger.warning(
+                        "budget settle failed for terminal task %s", job_id, exc_info=True
+                    )
+            _delete_input(job_id)
+            await self._record_run(job)
+            await _notify_callback(callback_url, job)
+            if store is not None:
+                if not store.complete_task_finalization(job_id, owner):
+                    logger.warning("task finalization lease was lost for %s", job_id)
+            else:
+                job.metadata["finalized_at"] = datetime.now(UTC).isoformat()
+                _save(job)
+        finally:
+            _FINALIZING.discard(job_id)
+
     async def _finalize_terminal_before_execution(self, job_id: str, job: TaskJob) -> None:
         request_data = _INPUTS.get(job_id)
         store = _store()
@@ -1243,17 +1286,12 @@ class TaskManager:
         callback_url = None
         if isinstance(request_data, dict):
             try:
-                callback_url = TaskRequest.model_validate(request_data).callback_url or callback_url
+                callback_url = TaskRequest.model_validate(request_data).callback_url
             except Exception:
                 logger.warning("invalid callback payload for terminal task %s", job_id)
-        if store is not None:
-            try:
-                store.settle_budget(job_id, 0)
-            except Exception:
-                logger.warning("budget settle failed for terminal task %s", job_id, exc_info=True)
-        _delete_input(job_id)
-        await self._record_run(job)
-        await _notify_callback(callback_url, job)
+        await self._finalize_terminal_task(
+            job_id, job, callback_url, settle_budget=True
+        )
 
     async def _execute_claimed(self, job_id: str, job: TaskJob, store: Any | None) -> None:
         request_data = _INPUTS.get(job_id)
@@ -1379,9 +1417,8 @@ class TaskManager:
                     current.completed_at = datetime.now(UTC)
                     _save(current)
                 # cancel() and cross-worker recovery may have persisted a terminal
-                # state before cancelling this coroutine. The owning worker still
-                # owns exactly-once run accounting and callback finalization.
-                await self._record_run(current)
+                # state before cancelling this coroutine; the finalizer in the
+                # finally block owns run accounting and callback delivery.
             raise
         except InferenceError as exc:
             billing.settle(tenant, job_id, 0)
@@ -1404,8 +1441,8 @@ class TaskManager:
                 await heartbeat_task
             except asyncio.CancelledError:
                 pass
-            _delete_input(job_id)
-            await _notify_callback(callback_url, _load(job_id) or job)
+            terminal_job = _load(job_id) or job
+            await self._finalize_terminal_task(job_id, terminal_job, callback_url)
 
     async def _record_run(self, job: TaskJob) -> None:
         try:
