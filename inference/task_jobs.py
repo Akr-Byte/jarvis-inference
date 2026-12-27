@@ -824,13 +824,23 @@ class TaskManager:
                     )
                 await asyncio.sleep(min(0.1, remaining))
 
+            request_task = asyncio.current_task()
+
             async def renew() -> None:
                 while True:
                     await asyncio.sleep(max(5.0, ttl / 3.0))
-                    for scope in acquired_scopes:
-                        if not store.renew_admission_lease(scope, owner, ttl):
-                            logger.error("task admission lease expired before renewal: %s", scope)
-                            return
+                    try:
+                        for scope in acquired_scopes:
+                            if not store.renew_admission_lease(scope, owner, ttl):
+                                logger.error("task admission lease expired before renewal: %s", scope)
+                                if request_task is not None and not request_task.done():
+                                    request_task.cancel()
+                                return
+                    except Exception:
+                        logger.exception("failed to renew task admission lease: %s", job_id)
+                        if request_task is not None and not request_task.done():
+                            request_task.cancel()
+                        return
 
             heartbeat = asyncio.create_task(renew(), name=f"task-admission-{job_id}")
             try:
