@@ -609,35 +609,56 @@ class TaskManager:
             raise InferenceError(
                 "TASK_SERVICE_UNAVAILABLE", "Task worker is not running", True, 503
             )
+        store = _store()
+        if shared_store_path() and store is None:
+            raise InferenceError(
+                "SHARED_STORE_UNAVAILABLE",
+                "Shared task storage is configured but unavailable",
+                True,
+                503,
+            )
         fingerprint = self._idempotency_fingerprint(request) if request.idempotency_key else None
-        if request.idempotency_key:
-            key = f"idempotency:{tenant or 'shared'}:{request.idempotency_key}"
-            store = _store()
-            previous = _MEMORY.get(key) or (store.kv_get(key) if store is not None else None)
-            if isinstance(previous, dict) and previous.get("id") and previous.get("created_at"):
+        idempotency_key = (
+            f"idempotency:{tenant or 'shared'}:{request.idempotency_key}"
+            if request.idempotency_key
+            else None
+        )
+        if idempotency_key:
+            previous = (
+                store.get_idempotency_record(
+                    idempotency_key, settings.idempotency_retention_seconds
+                )
+                if store is not None
+                else _MEMORY.get(idempotency_key)
+            )
+            if store is None and isinstance(previous, dict) and previous.get("created_at"):
                 try:
                     age = (
                         datetime.now(UTC) - datetime.fromisoformat(previous["created_at"])
                     ).total_seconds()
                 except (TypeError, ValueError):
-                    age = 0
+                    age = settings.idempotency_retention_seconds + 1
                 if age > settings.idempotency_retention_seconds:
-                    _MEMORY.pop(key, None)
-                    if store is not None:
-                        store.kv_delete(key)
+                    _MEMORY.pop(idempotency_key, None)
                     previous = None
             if isinstance(previous, dict) and previous.get("id"):
+                prior = previous.get("fingerprint")
+                if prior and fingerprint and prior != fingerprint:
+                    raise InferenceError(
+                        "IDEMPOTENCY_CONFLICT",
+                        "idempotency_key was already used with a different payload",
+                        False,
+                        409,
+                    )
                 existing = self.get(previous["id"], tenant)
                 if existing is not None:
-                    prior = previous.get("fingerprint")
-                    if prior and fingerprint and prior != fingerprint:
-                        raise InferenceError(
-                            "IDEMPOTENCY_CONFLICT",
-                            "idempotency_key was already used with a different payload",
-                            False,
-                            409,
-                        )
                     return existing
+                raise InferenceError(
+                    "IDEMPOTENCY_STATE_INCONSISTENT",
+                    "The idempotency record references a task that no longer exists",
+                    True,
+                    503,
+                )
         if self._queue.full():
             raise InferenceError("TASK_QUEUE_FULL", "Task queue is full", True, 429)
         job = TaskJob(
@@ -650,20 +671,52 @@ class TaskManager:
                 "idempotency_key": request.idempotency_key or "",
             },
         )
-        _INPUTS[job.id] = request.model_dump(mode="json")
-        store = _store()
-        if store is not None:
-            store.kv_set(f"inference_task_input:{job.id}", _INPUTS[job.id])
-        _save(job)
-        if request.idempotency_key:
-            value = {
+        input_value = request.model_dump(mode="json")
+        idempotency_value = (
+            {
                 "id": job.id,
                 "fingerprint": fingerprint,
                 "created_at": datetime.now(UTC).isoformat(),
             }
-            _MEMORY[f"idempotency:{tenant or 'shared'}:{request.idempotency_key}"] = value
-            if store is not None:
-                store.kv_set(f"idempotency:{tenant or 'shared'}:{request.idempotency_key}", value)
+            if idempotency_key
+            else None
+        )
+        if store is not None:
+            previous = store.create_task_submission(
+                job.id,
+                job.model_dump(mode="json"),
+                input_value,
+                idempotency_key=idempotency_key,
+                idempotency_value=idempotency_value,
+                idempotency_retention_seconds=settings.idempotency_retention_seconds,
+            )
+            if previous is not None:
+                prior = previous.get("fingerprint")
+                if prior and fingerprint and prior != fingerprint:
+                    raise InferenceError(
+                        "IDEMPOTENCY_CONFLICT",
+                        "idempotency_key was already used with a different payload",
+                        False,
+                        409,
+                    )
+                existing = self.get(previous["id"], tenant)
+                if existing is not None:
+                    return existing
+                raise InferenceError(
+                    "IDEMPOTENCY_STATE_INCONSISTENT",
+                    "The idempotency record references a task that no longer exists",
+                    True,
+                    503,
+                )
+            _MEMORY[job.id] = job.model_dump(mode="json")
+            _INPUTS[job.id] = input_value
+            if idempotency_key and idempotency_value is not None:
+                _MEMORY[idempotency_key] = idempotency_value
+        else:
+            _INPUTS[job.id] = input_value
+            _save(job)
+            if idempotency_key and idempotency_value is not None:
+                _MEMORY[idempotency_key] = idempotency_value
         self._queue.put_nowait(job.id)
         return job
 
