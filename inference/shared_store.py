@@ -39,7 +39,7 @@ CREATE TABLE IF NOT EXISTS hits (
 );
 CREATE INDEX IF NOT EXISTS idx_hits_key_ts ON hits (key, ts);
 CREATE INDEX IF NOT EXISTS idx_hits_ts ON hits (ts);
-CREATE TABLE IF NOT EXISTS admission_leases (scope TEXT NOT NULL, owner TEXT NOT NULL, expires_at REAL NOT NULL, PRIMARY KEY(scope, owner));
+CREATE TABLE IF NOT EXISTS admission_leases (scope TEXT NOT NULL, owner TEXT NOT NULL, expires_at REAL NOT NULL, weight INTEGER NOT NULL DEFAULT 1, PRIMARY KEY(scope, owner));
 CREATE INDEX IF NOT EXISTS idx_admission_leases_expiry ON admission_leases (expires_at);
 """
 
@@ -59,6 +59,10 @@ class SharedStore:
             self._conn = sqlite3.connect(path, check_same_thread=False, timeout=5.0)
             self._conn.execute("PRAGMA journal_mode=WAL;")
             self._conn.executescript(_SCHEMA)
+            self._conn.commit()
+        columns = {row[1] for row in self._conn.execute('PRAGMA table_info(admission_leases)')}
+        if 'weight' not in columns:
+            self._conn.execute('ALTER TABLE admission_leases ADD COLUMN weight INTEGER NOT NULL DEFAULT 1')
             self._conn.commit()
         self._appends_since_prune = 0
         self._hits_since_prune = 0
@@ -92,11 +96,16 @@ class SharedStore:
             self._conn.execute("DELETE FROM kv WHERE key=?", (key,))
             self._conn.commit()
 
-    def acquire_admission_lease(self, scope: str, owner: str, limit: int, ttl_seconds: float) -> bool:
+    def acquire_admission_lease(
+        self, scope: str, owner: str, limit: int, ttl_seconds: float, weight: int = 1
+    ) -> bool:
         """Atomically reserve one shared admission slot until its lease expires."""
         import math
 
-        if not scope or not owner or limit < 1 or not math.isfinite(ttl_seconds) or ttl_seconds <= 0:
+        if (
+            not scope or not owner or limit < 1 or weight < 1 or weight > limit
+            or not math.isfinite(ttl_seconds) or ttl_seconds <= 0
+        ):
             raise ValueError("scope/owner, positive limit and finite positive TTL are required")
         now = _now()
         with _lock:
@@ -108,20 +117,20 @@ class SharedStore:
             ).fetchone()
             if existing:
                 self._conn.execute(
-                    "UPDATE admission_leases SET expires_at=? WHERE scope=? AND owner=?",
-                    (now + ttl_seconds, scope, owner),
+                    "UPDATE admission_leases SET expires_at=?,weight=? WHERE scope=? AND owner=?",
+                    (now + ttl_seconds, weight, scope, owner),
                 )
                 self._conn.commit()
                 return True
             count = self._conn.execute(
-                "SELECT COUNT(*) FROM admission_leases WHERE scope=?", (scope,)
+                "SELECT COALESCE(SUM(weight),0) FROM admission_leases WHERE scope=?", (scope,)
             ).fetchone()[0]
-            if int(count) >= limit:
+            if int(count) + weight > limit:
                 self._conn.rollback()
                 return False
             self._conn.execute(
-                "INSERT INTO admission_leases(scope,owner,expires_at) VALUES(?,?,?)",
-                (scope, owner, now + ttl_seconds),
+                "INSERT INTO admission_leases(scope,owner,expires_at,weight) VALUES(?,?,?,?)",
+                (scope, owner, now + ttl_seconds, weight),
             )
             self._conn.commit()
             return True
@@ -154,7 +163,7 @@ class SharedStore:
             assert self._conn
             self._conn.execute("DELETE FROM admission_leases WHERE expires_at <= ?", (now,))
             row = self._conn.execute(
-                "SELECT COUNT(*) FROM admission_leases WHERE scope=?", (scope,)
+                "SELECT COALESCE(SUM(weight),0) FROM admission_leases WHERE scope=?", (scope,)
             ).fetchone()
             self._conn.commit()
             return int(row[0]) if row else 0
