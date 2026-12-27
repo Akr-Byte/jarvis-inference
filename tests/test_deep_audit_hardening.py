@@ -13,7 +13,7 @@ from inference.errors import InferenceError
 from inference.provider_config import ProviderConfigError, parse_provider_document
 from inference.shared_store import SharedStore
 from inference.task_contracts import TaskJob, TaskRequest
-from inference.task_jobs import TaskManager, _adaptive_batch_parallelism, _notify_callback
+from inference.task_jobs import TaskManager, _MEMORY, _INPUTS, _adaptive_batch_parallelism, _notify_callback
 
 
 def _acquire_shared_lease_in_process(path, barrier, results, owner) -> None:
@@ -193,6 +193,39 @@ def test_expired_jobs_do_not_consume_the_recent_record_cap(tmp_path) -> None:
         assert store.kv_get("inference_task:recent-1") is not None
     finally:
         store.close()
+
+
+@pytest.mark.asyncio
+async def test_memory_backlog_drains_without_shared_store(monkeypatch) -> None:
+    manager = TaskManager()
+    monkeypatch.setattr("inference.task_jobs._store", lambda: None)
+    monkeypatch.setattr("inference.task_jobs.shared_store_path", lambda: None)
+    monkeypatch.setattr(settings, "max_queue_size", 1)
+    monkeypatch.setattr(settings, "max_concurrent_requests", 1)
+    task_ids = ["memory-overflow-0", "memory-overflow-1"]
+    for task_id in task_ids:
+        job = TaskJob(id=task_id, kind="chat")
+        _MEMORY[task_id] = job.model_dump(mode="json")
+        _INPUTS[task_id] = {"kind": "chat", "input": {"messages": []}}
+    processed = []
+    completed = asyncio.Event()
+
+    async def execute(task_id):
+        processed.append(task_id)
+        _MEMORY[task_id]["status"] = "succeeded"
+        if len(processed) == 2:
+            completed.set()
+
+    monkeypatch.setattr(manager, "_execute", execute)
+    try:
+        manager.start()
+        await asyncio.wait_for(completed.wait(), timeout=2)
+        assert set(processed) == set(task_ids)
+    finally:
+        await manager.close()
+        for task_id in task_ids:
+            _MEMORY.pop(task_id, None)
+            _INPUTS.pop(task_id, None)
 
 
 @pytest.mark.asyncio
