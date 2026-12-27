@@ -54,9 +54,7 @@ class WeightedAdmission:
             self._semaphore.release()
 
 
-_controllers: WeakKeyDictionary[asyncio.AbstractEventLoop, WeightedAdmission] = (
-    WeakKeyDictionary()
-)
+_controllers: WeakKeyDictionary[asyncio.AbstractEventLoop, WeightedAdmission] = WeakKeyDictionary()
 _controllers_lock = threading.Lock()
 
 
