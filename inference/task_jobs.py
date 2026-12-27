@@ -1362,7 +1362,6 @@ class TaskManager:
             latest = _load(job.id)
             if latest is not None and latest.status == "cancelled":
                 billing.settle(tenant, job_id, 0)
-                await self._record_run(latest)
                 return
             actual = billing.estimate_cost(request, request.model, result)
             if actual is None:
@@ -1400,14 +1399,12 @@ class TaskManager:
                 }
                 job.completed_at = datetime.now(UTC)
                 _save(job)
-                await self._record_run(job)
                 return
             job.result = result
             job.progress = 1
             job.status = "succeeded"
             job.completed_at = datetime.now(UTC)
             _save(job)
-            await self._record_run(job)
         except asyncio.CancelledError:
             billing.settle(tenant, job_id, 0)
             current = _load(job_id)
@@ -1426,7 +1423,6 @@ class TaskManager:
             job.error = {"code": exc.code, "message": exc.message, "retryable": exc.retryable}
             job.completed_at = datetime.now(UTC)
             _save(job)
-            await self._record_run(job)
         except Exception as exc:
             billing.settle(tenant, job_id, 0)
             logger.exception("task execution failed: %s", job_id)
@@ -1434,7 +1430,6 @@ class TaskManager:
             job.error = {"code": "TASK_EXECUTION_FAILED", "message": type(exc).__name__}
             job.completed_at = datetime.now(UTC)
             _save(job)
-            await self._record_run(job)
         finally:
             heartbeat_task.cancel()
             try:
