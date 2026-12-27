@@ -1155,11 +1155,7 @@ class TaskManager:
                     await self._execute_claimed(job_id, job, store)
             except asyncio.CancelledError:
                 latest = _load(job_id)
-                if (
-                    not execution_started
-                    and latest is not None
-                    and latest.status in _TERMINAL
-                ):
+                if not execution_started and latest is not None and latest.status in _TERMINAL:
                     await self._finalize_terminal_before_execution(job_id, latest)
                     return
                 raise
