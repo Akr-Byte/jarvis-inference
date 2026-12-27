@@ -1,15 +1,13 @@
 """Cross-process shared store backed by SQLite (local, transactional).
 
-Optional shared backend for multi-worker deployments on one host. A real
-fleet can point `INFERENCE_SHARED_STORE` at a shared SQLite path, or swap the
-implementation for a Redis-backed one implementing the same interface; the
-rest of the gateway is already per-process correct and calls through here.
+Optional shared backend for multi-worker deployments on one host. SQLite WAL
+coordination is intended for a local filesystem, not arbitrary network mounts.
 
-NOTE: this shares *persistent* state (usage/quota/rate-limit/counters). The
-hot-path asyncio admission state (`_active`, `_leases`, `_model_active`,
-`_provider_active`, `asyncio.Semaphore`, `CircuitBreaker` in-memory) remains
-per-process by design; full distributed admission control would require a
-distributed lock manager, which is out of scope for a single-host gateway.
+Global inference capacity is coordinated through transactional, expiring
+admission leases when this store is enabled. Active request maps, asyncio
+semaphores, provider-specific limits and circuit-breaker state remain
+process-local. A future Redis implementation can provide the same lease API
+for multi-host deployments.
 """
 
 from __future__ import annotations
