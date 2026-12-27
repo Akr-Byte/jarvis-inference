@@ -927,20 +927,42 @@ class TaskManager:
             if task_kind in {"image_generation", "image_editing"}
             else 1
         )
-        controller = get_local_admission_controller(settings.max_concurrent_requests)
+        registry = getattr(scheduler, "registry", None)
+        route = registry.route(model_id) if registry is not None and model_id else None
+        provider_semaphore = route.semaphore if route is not None else None
         deadline = asyncio.get_running_loop().time() + settings.queue_timeout_seconds
+        if provider_semaphore is not None:
+            try:
+                await asyncio.wait_for(
+                    provider_semaphore.acquire(),
+                    timeout=max(0.0, deadline - asyncio.get_running_loop().time()),
+                )
+            except TimeoutError as exc:
+                raise InferenceError(
+                    "QUEUE_TIMEOUT",
+                    "Provider queue wait exceeded the queue timeout",
+                    True,
+                    429,
+                ) from exc
+        controller = get_local_admission_controller(settings.max_concurrent_requests)
         try:
             local_weight = await controller.acquire(
                 weight,
                 timeout=max(0.0, deadline - asyncio.get_running_loop().time()),
             )
         except TimeoutError as exc:
+            if provider_semaphore is not None:
+                provider_semaphore.release()
             raise InferenceError(
                 "QUEUE_TIMEOUT",
                 "Local weighted inference capacity wait exceeded the queue timeout",
                 True,
                 429,
             ) from exc
+        except BaseException:
+            if provider_semaphore is not None:
+                provider_semaphore.release()
+            raise
 
         ttl = (
             max(
@@ -958,8 +980,6 @@ class TaskManager:
             scope_limits.append(
                 ("inference-global", settings.max_concurrent_requests, min(weight, settings.max_concurrent_requests))
             )
-            registry = getattr(scheduler, "registry", None)
-            route = registry.route(model_id) if registry is not None and model_id else None
             runtime = registry.provider(route.provider) if route is not None else None
             provider_limit = runtime.config.max_concurrency if runtime is not None else None
             if provider_limit is not None:
@@ -1032,6 +1052,8 @@ class TaskManager:
                         store.release_admission_lease(acquired_scope, owner)
             finally:
                 controller.release(local_weight)
+                if provider_semaphore is not None:
+                    provider_semaphore.release()
 
     async def _execute(self, job_id: str) -> None:
         async with self._execution_limit:
