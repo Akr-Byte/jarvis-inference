@@ -746,8 +746,26 @@ class TaskManager:
         """Share the gateway's global capacity with async task workers."""
         queued_job = _load(job_id)
         task_kind = queued_job.kind if queued_job is not None else "chat"
-        # Chat/vision/embedding/OCR/reranking adapters enter Scheduler themselves;
-        # taking a second lease here would double-count one physical request.
+        batch_weight: int | None = None
+        if task_kind == "batch":
+            store = get_shared_store()
+            batch_input = _INPUTS.get(job_id)
+            if batch_input is None and store is not None:
+                batch_input = store.kv_get(f"inference_task_input:{job_id}")
+            steps = batch_input.get("input", {}).get("steps", []) if isinstance(batch_input, dict) else []
+            batch_weight = sum(
+                3 if step.get("kind") in {"video_generation", "text_to_video", "image_to_video"}
+                else 2 if step.get("kind") in {"image_generation", "image_editing"}
+                else 1 if step.get("kind") in {"audio_speech", "audio_transcription"}
+                else 0
+                for step in steps
+                if isinstance(step, dict)
+            )
+            if batch_weight <= 0:
+                yield
+                return
+        # Scheduler-backed text/understanding adapters acquire their own slot.
+        # Only standalone service tasks and media steps inside a batch reserve here.
         if task_kind not in {
             "image_generation",
             "image_editing",
@@ -756,6 +774,7 @@ class TaskManager:
             "image_to_video",
             "audio_speech",
             "audio_transcription",
+            "batch",
         }:
             yield
             return
@@ -782,7 +801,9 @@ class TaskManager:
         )
         owner = f"task:{job_id}:{os.getpid()}:{uuid.uuid4().hex}"
         weight = (
-            3
+            batch_weight
+            if batch_weight is not None
+            else 3
             if task_kind in {"video_generation", "text_to_video", "image_to_video"}
             else 2
             if task_kind in {"image_generation", "image_editing"}
