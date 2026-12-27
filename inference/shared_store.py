@@ -406,10 +406,6 @@ class SharedStore:
                         "UPDATE kv SET value=?,updated_at=? WHERE key=?",
                         (json.dumps(job), now, key),
                     )
-                    self._conn.execute(
-                        "DELETE FROM kv WHERE key=?",
-                        (f"inference_task_input:{task_id}",),
-                    )
                     recovered.append(task_id)
                 self._conn.commit()
             except Exception:
