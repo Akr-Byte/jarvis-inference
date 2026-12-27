@@ -200,9 +200,7 @@ class SharedStore:
             assert self._conn
             try:
                 self._conn.execute("BEGIN IMMEDIATE")
-                self._conn.execute(
-                    "DELETE FROM admission_leases WHERE expires_at <= ?", (now,)
-                )
+                self._conn.execute("DELETE FROM admission_leases WHERE expires_at <= ?", (now,))
                 existing = self._conn.execute(
                     "SELECT 1 FROM admission_leases WHERE scope=? AND owner=?",
                     (scope, owner),
