@@ -628,7 +628,9 @@ async def test_callback_connects_to_validated_ip_with_original_tls_hostname(monk
         "inference.task_jobs.socket.getaddrinfo",
         lambda *_args, **_kwargs: [(None, None, None, None, ("93.184.216.34", 443))],
     )
-    monkeypatch.setattr("inference.task_jobs.asyncio.open_connection", open_connection_with_response)
+    monkeypatch.setattr(
+        "inference.task_jobs.asyncio.open_connection", open_connection_with_response
+    )
     job = TaskJob(id="callback-pin", kind="chat")
     await _notify_callback("https://callback.example.test/task?x=1", job)
     assert calls["connection"]["host"] == "93.184.216.34"
