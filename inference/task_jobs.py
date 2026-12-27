@@ -538,9 +538,7 @@ class TaskManager:
                             heartbeat = datetime.fromisoformat(heartbeat_at)
                             if heartbeat.tzinfo is None:
                                 heartbeat = heartbeat.replace(tzinfo=UTC)
-                            heartbeat_age = (
-                                datetime.now(UTC) - heartbeat
-                            ).total_seconds()
+                            heartbeat_age = (datetime.now(UTC) - heartbeat).total_seconds()
                         except (TypeError, ValueError):
                             heartbeat_age = float("inf")
                         stale_after = max(60.0, settings.queue_timeout_seconds + 30.0)
