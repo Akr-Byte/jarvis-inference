@@ -13,7 +13,13 @@ from inference.errors import InferenceError
 from inference.provider_config import ProviderConfigError, parse_provider_document
 from inference.shared_store import SharedStore
 from inference.task_contracts import TaskJob, TaskRequest
-from inference.task_jobs import TaskManager, _MEMORY, _INPUTS, _adaptive_batch_parallelism, _notify_callback
+from inference.task_jobs import (
+    _INPUTS,
+    _MEMORY,
+    TaskManager,
+    _adaptive_batch_parallelism,
+    _notify_callback,
+)
 
 
 def _acquire_shared_lease_in_process(path, barrier, results, owner) -> None:
