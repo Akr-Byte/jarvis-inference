@@ -1444,7 +1444,7 @@ async def _batch_adapter(request: TaskRequest, job_id: str, tenant: str | None) 
                 400,
             )
 
-        async def run_step(key: str):
+        async def _run_step(key: str):
             step = by_id[key]
             try:
                 child = request.model_copy(
@@ -1480,6 +1480,13 @@ async def _batch_adapter(request: TaskRequest, job_id: str, tenant: str | None) 
                         "retryable": False,
                     },
                 )
+
+        step_limit = max(1, min(4, settings.max_concurrent_requests))
+        step_semaphore = asyncio.Semaphore(step_limit)
+
+        async def run_step(key: str):
+            async with step_semaphore:
+                return await _run_step(key)
 
         completed = await asyncio.gather(*(run_step(key) for key in ready))
         for key, result, cost, err in completed:
