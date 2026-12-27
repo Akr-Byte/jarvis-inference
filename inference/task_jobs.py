@@ -16,7 +16,7 @@ from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 import httpx
 
@@ -437,6 +437,9 @@ async def _notify_callback(url: str | None, job: TaskJob) -> None:
     """
     if not url:
         return
+    if any(ord(character) < 0x20 or ord(character) == 0x7F for character in url):
+        logger.warning("task callback URL contains control characters")
+        return
     writer: asyncio.StreamWriter | None = None
     try:
         parsed = urlsplit(url)
@@ -476,14 +479,30 @@ async def _notify_callback(url: str | None, job: TaskJob) -> None:
             "usage": job.usage.model_dump(mode="json"),
         }
         body = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-        host_header = parsed.hostname
+        host_header = parsed.hostname.encode("idna").decode("ascii")
+        if ":" in host_header:
+            host_header = f"[{host_header}]"
+        if port != 443:
+            host_header = f"{host_header}:{port}"
+        request_target = quote(parsed.path or "/", safe="/%:@!        host_header = parsed.hostname
         if ":" in host_header:
             host_header = f"[{host_header}]"
         if port != 443:
             host_header = f"{host_header}:{port}"
         request_target = parsed.path or "/"
         if parsed.query:
-            request_target = f"{request_target}?{parsed.query}"
+            request_target = f"{request_target}?{parsed.query}"'()*+,;=-._~")
+        if parsed.query:
+            request_target = (
+                f"{request_target}?{quote(parsed.query, safe='/?%:@!        host_header = parsed.hostname
+        if ":" in host_header:
+            host_header = f"[{host_header}]"
+        if port != 443:
+            host_header = f"{host_header}:{port}"
+        request_target = parsed.path or "/"
+        if parsed.query:
+            request_target = f"{request_target}?{parsed.query}"\'()*+,;=-._~')}"
+            )
         request = (
             f"POST {request_target} HTTP/1.1\r\n"
             f"Host: {host_header}\r\n"
