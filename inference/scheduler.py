@@ -427,7 +427,19 @@ class Scheduler:
                 provider_semaphore.release()
             self._semaphore.release()
             raise
-        shared_store = get_shared_store()
+        try:
+            shared_store = get_shared_store()
+        except Exception as exc:
+            local_admission.release(local_admission_weight)
+            if provider_semaphore is not None:
+                provider_semaphore.release()
+            self._semaphore.release()
+            raise InferenceError(
+                "SHARED_STORE_UNAVAILABLE",
+                "Shared admission storage could not be opened",
+                True,
+                503,
+            ) from exc
         if shared_store_path() and shared_store is None:
             local_admission.release(local_admission_weight)
             if provider_semaphore is not None:
@@ -508,6 +520,7 @@ class Scheduler:
             except asyncio.CancelledError:
                 for acquired_scope in acquired_scopes:
                     shared_store.release_admission_lease(acquired_scope, shared_lease_owner)
+                local_admission.release(local_admission_weight)
                 if provider_semaphore is not None:
                     provider_semaphore.release()
                 self._semaphore.release()
@@ -515,6 +528,7 @@ class Scheduler:
             except Exception:
                 for acquired_scope in acquired_scopes:
                     shared_store.release_admission_lease(acquired_scope, shared_lease_owner)
+                local_admission.release(local_admission_weight)
                 if provider_semaphore is not None:
                     provider_semaphore.release()
                 self._semaphore.release()
