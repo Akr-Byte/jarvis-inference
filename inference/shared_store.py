@@ -322,6 +322,24 @@ class SharedStore:
                         "DELETE FROM kv WHERE key=?",
                         (f"inference_task_input:{task_id}",),
                     )
+                    idempotency_rows = self._conn.execute(
+                        "SELECT key,value FROM kv WHERE key LIKE 'idempotency:%'"
+                    ).fetchall()
+                    for idempotency_key, raw_idempotency in idempotency_rows:
+                        try:
+                            idempotency_value = json.loads(raw_idempotency)
+                        except (TypeError, ValueError):
+                            self._conn.execute(
+                                "DELETE FROM kv WHERE key=?", (idempotency_key,)
+                            )
+                            continue
+                        if (
+                            isinstance(idempotency_value, dict)
+                            and idempotency_value.get("id") == task_id
+                        ):
+                            self._conn.execute(
+                                "DELETE FROM kv WHERE key=?", (idempotency_key,)
+                            )
                     removed_tasks += 1
                     if updated_at >= cutoff:
                         excess -= 1
