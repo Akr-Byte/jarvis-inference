@@ -837,9 +837,7 @@ class TaskManager:
                     self._last_stale_recovery = now
                     try:
                         stale_after = max(60.0, settings.queue_timeout_seconds + 30.0)
-                        recovered = await asyncio.to_thread(
-                            store.recover_stale_tasks, stale_after
-                        )
+                        recovered = await asyncio.to_thread(store.recover_stale_tasks, stale_after)
                         for recovered_id in recovered:
                             await asyncio.to_thread(store.settle_budget, recovered_id, 0)
                             self._delete_recovered_task_input(recovered_id)
