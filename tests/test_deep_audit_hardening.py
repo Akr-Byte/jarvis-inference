@@ -281,6 +281,45 @@ def test_stale_task_recovery_preserves_fresh_workers_and_removes_orphans(tmp_pat
         store.close()
 
 
+def test_terminal_task_finalization_has_one_durable_owner(tmp_path) -> None:
+    store = SharedStore(str(tmp_path / "task-finalization.sqlite"))
+    try:
+        store.kv_set(
+            "inference_task:terminal",
+            {"id": "terminal", "status": "succeeded", "metadata": {}},
+        )
+        assert store.claim_task_finalization("terminal", "worker-a", lease_seconds=60)
+        assert not store.claim_task_finalization("terminal", "worker-b", lease_seconds=60)
+        assert store.complete_task_finalization("terminal", "worker-a")
+        assert not store.claim_task_finalization("terminal", "worker-c", lease_seconds=60)
+        job = store.kv_get("inference_task:terminal")
+        assert job["metadata"]["finalized_at"]
+        assert "finalizer_owner" not in job["metadata"]
+    finally:
+        store.close()
+
+
+def test_terminal_task_finalization_lease_can_be_recovered_after_expiry(tmp_path) -> None:
+    store = SharedStore(str(tmp_path / "task-finalization-expiry.sqlite"))
+    try:
+        store.kv_set(
+            "inference_task:terminal",
+            {"id": "terminal", "status": "failed", "metadata": {}},
+        )
+        assert store.claim_task_finalization("terminal", "worker-a", lease_seconds=60)
+        store._conn.execute(
+            "UPDATE kv SET value=json_set(value, '$.metadata.finalizer_expires_at', 0) "
+            "WHERE key=?",
+            ("inference_task:terminal",),
+        )
+        store._conn.commit()
+        assert store.claim_task_finalization("terminal", "worker-b", lease_seconds=60)
+        assert not store.complete_task_finalization("terminal", "worker-a")
+        assert store.complete_task_finalization("terminal", "worker-b")
+    finally:
+        store.close()
+
+
 def test_shared_admission_leases_enforce_global_weighted_capacity(tmp_path) -> None:
     path = str(tmp_path / "admission.sqlite")
     first = SharedStore(path)
