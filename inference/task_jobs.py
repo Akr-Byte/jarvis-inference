@@ -502,29 +502,27 @@ class TaskManager:
             for _key, value in persisted_jobs.items():
                 if not isinstance(value, dict):
                     continue
-                job = TaskJob.model_validate(value)
+                try:
+                    job = TaskJob.model_validate(value)
+                except Exception:
+                    logger.warning("skipping malformed persisted task record %s", _key, exc_info=True)
+                    continue
                 _MEMORY[job.id] = value
-                if job.status == "queued" and not self._queue.full():
+                if job.status == "queued":
                     input_value = _INPUTS.get(job.id)
                     if input_value is None and store is not None:
                         input_value = store.kv_get(f"inference_task_input:{job.id}")
-                    if isinstance(input_value, dict) and not self._queue.full():
+                    if isinstance(input_value, dict):
                         _INPUTS[job.id] = input_value
-                        self._queue.put_nowait(job.id)
+                        # Leave overflow jobs durable; idle workers discover them
+                        # through next_queued_task_id after the local queue drains.
+                        if not self._queue.full():
+                            self._queue.put_nowait(job.id)
                     else:
-                        missing_input = not isinstance(input_value, dict)
                         job.status = "failed"
                         job.error = {
-                            "code": (
-                                "TASK_RECOVERY_INPUT_MISSING"
-                                if missing_input
-                                else "TASK_RECOVERY_QUEUE_FULL"
-                            ),
-                            "message": (
-                                "Recovered task input payload is missing"
-                                if missing_input
-                                else "Recovered task exceeded the bounded startup queue"
-                            ),
+                            "code": "TASK_RECOVERY_INPUT_MISSING",
+                            "message": "Recovered task input payload is missing",
                             "retryable": True,
                         }
                         job.completed_at = datetime.now(UTC)
