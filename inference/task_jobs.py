@@ -932,6 +932,20 @@ class TaskManager:
                     logger.warning("durable task queue poll failed", exc_info=True)
                     continue
                 if job_id is None:
+                    try:
+                        pending_finalization = await asyncio.to_thread(
+                            store.next_terminal_task_to_finalize
+                        )
+                    except Exception:
+                        logger.warning("terminal task finalization poll failed", exc_info=True)
+                        continue
+                    if pending_finalization is not None:
+                        pending_job = TaskJob.model_validate(pending_finalization)
+                        _MEMORY[pending_job.id] = pending_finalization
+                        await self._finalize_terminal_before_execution(
+                            pending_job.id, pending_job
+                        )
+                        continue
                     continue
             try:
                 task = asyncio.create_task(self._execute(job_id), name=f"task-{job_id}")
