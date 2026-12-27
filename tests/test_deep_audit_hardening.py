@@ -232,6 +232,7 @@ def test_shared_admission_provider_scopes_are_independent(tmp_path) -> None:
     finally:
         store.close()
 
+
 @pytest.mark.parametrize("value", [math.nan, math.inf, -math.inf])
 def test_provider_prices_reject_non_finite_values(value: float) -> None:
     document = _provider_document(60.0)
