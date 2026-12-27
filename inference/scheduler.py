@@ -366,8 +366,9 @@ class Scheduler:
         # to admitted requests instead of inflating it with provider waiters.
         provider_semaphore = route.semaphore if route is not None else None
         provider_limit = None
-        if route is not None and self._registry is not None:
-            runtime = self._registry.provider(route.provider)
+        registry = getattr(self, "_registry", None)
+        if route is not None and registry is not None:
+            runtime = registry.provider(route.provider)
             provider_limit = runtime.config.max_concurrency if runtime is not None else None
         if provider_semaphore is not None:
             try:
