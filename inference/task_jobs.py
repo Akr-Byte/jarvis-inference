@@ -1274,9 +1274,11 @@ class TaskManager:
                     logger.warning(
                         "budget settle failed for terminal task %s", job_id, exc_info=True
                     )
-            _delete_input(job_id)
             await self._record_run(job)
             await _notify_callback(callback_url, job)
+            # Keep the input (including callback URL) until delivery has been
+            # attempted, so a crashed finalizer can be recovered after lease expiry.
+            _delete_input(job_id)
             if store is not None:
                 if not await asyncio.to_thread(store.complete_task_finalization, job_id, owner):
                     logger.warning("task finalization lease was lost for %s", job_id)
