@@ -37,10 +37,11 @@ already owns the task. A worker startup does not fail a task whose heartbeat is
 still fresh; abandoned routing/running tasks are marked retryable after the
 queue-timeout window plus a safety margin. Unique worker identities allow
 running tasks to observe cancellation or stale-recovery decisions made by
-another worker. Orphaned task inputs are removed and budget reservations are
-settled during recovery. Task input is retained until the owning worker has
-observed terminal state and completed callback delivery; normal retention
-cleanup removes it if the original worker is permanently gone.
+another worker. Orphaned task inputs are retained until the recovery finalizer has loaded the
+callback details. The finalizer then deletes the input, records the terminal run,
+and attempts callback delivery. If the original process is permanently gone,
+another worker performs this finalization after the stale-task threshold; age
+and count retention remain the fallback for records that cannot be recovered.
 
 ## Shared admission and modality weighting
 
