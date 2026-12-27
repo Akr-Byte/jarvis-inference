@@ -1061,43 +1061,6 @@ class TaskManager:
         provider_limit = runtime.config.max_concurrency if runtime is not None else None
         provider_semaphore = route.semaphore if route is not None else None
         deadline = asyncio.get_running_loop().time() + settings.queue_timeout_seconds
-        if provider_semaphore is not None:
-            try:
-                await asyncio.wait_for(
-                    provider_semaphore.acquire(),
-                    timeout=max(0.0, deadline - asyncio.get_running_loop().time()),
-                )
-            except TimeoutError as exc:
-                raise InferenceError(
-                    "QUEUE_TIMEOUT",
-                    "Provider queue wait exceeded the queue timeout",
-                    True,
-                    429,
-                ) from exc
-        try:
-            controller = get_local_admission_controller(settings.max_concurrent_requests)
-        except BaseException:
-            if provider_semaphore is not None:
-                provider_semaphore.release()
-            raise
-        try:
-            local_weight = await controller.acquire(
-                weight,
-                timeout=max(0.0, deadline - asyncio.get_running_loop().time()),
-            )
-        except TimeoutError as exc:
-            if provider_semaphore is not None:
-                provider_semaphore.release()
-            raise InferenceError(
-                "QUEUE_TIMEOUT",
-                "Local weighted inference capacity wait exceeded the queue timeout",
-                True,
-                429,
-            ) from exc
-        except BaseException:
-            if provider_semaphore is not None:
-                provider_semaphore.release()
-            raise
 
         ttl = (
             max(
@@ -1123,160 +1086,226 @@ class TaskManager:
                 scope_limits.insert(0, (f"inference-provider:{route.provider}", provider_limit, 1))
 
         acquired_scopes: list[str] = []
-        try:
-            if store is not None:
-                while True:
-                    for scope, limit, lease_weight in scope_limits:
-                        if store.acquire_admission_lease(
-                            scope, owner, limit, ttl, weight=lease_weight
-                        ):
-                            acquired_scopes.append(scope)
-                        else:
-                            break
-                    if len(acquired_scopes) == len(scope_limits):
+        # Acquire shared lease first so local capacity is not held while waiting on
+        # cross-worker coordination.
+        if store is not None:
+            while True:
+                for scope, limit, lease_weight in scope_limits:
+                    if store.acquire_admission_lease(scope, owner, limit, ttl, weight=lease_weight):
+                        acquired_scopes.append(scope)
+                    else:
                         break
-                    for acquired_scope in acquired_scopes:
-                        store.release_admission_lease(acquired_scope, owner)
-                    acquired_scopes.clear()
-                    remaining = deadline - asyncio.get_running_loop().time()
-                    if remaining <= 0:
-                        raise InferenceError(
-                            "QUEUE_TIMEOUT",
-                            "Shared inference capacity wait exceeded the queue timeout",
-                            True,
-                            429,
-                        )
-                    await asyncio.sleep(min(0.1, remaining))
+                if len(acquired_scopes) == len(scope_limits):
+                    break
+                for acquired_scope in acquired_scopes:
+                    store.release_admission_lease(acquired_scope, owner)
+                acquired_scopes.clear()
+                remaining = deadline - asyncio.get_running_loop().time()
+                if remaining <= 0:
+                    raise InferenceError(
+                        "QUEUE_TIMEOUT",
+                        "Shared inference capacity wait exceeded the queue timeout",
+                        True,
+                        429,
+                    )
+                await asyncio.sleep(min(0.1, remaining))
 
-                request_task = asyncio.current_task()
-
-                def fail_task_if_lease_lost() -> None:
-                    current = _load(job_id)
-                    if current is not None and current.status not in _TERMINAL:
-                        current.status = "failed"
-                        current.error = {
-                            "code": "SHARED_ADMISSION_LEASE_LOST",
-                            "message": "Shared admission lease could not be renewed",
-                            "retryable": True,
-                        }
-                        current.completed_at = datetime.now(UTC)
-                        _save(current)
-
-                async def renew() -> None:
-                    while True:
-                        await asyncio.sleep(max(5.0, ttl / 3.0))
-                        try:
-                            for scope in acquired_scopes:
-                                if not store.renew_admission_lease(scope, owner, ttl):
-                                    logger.error(
-                                        "task admission lease expired before renewal: %s",
-                                        scope,
-                                    )
-                                    fail_task_if_lease_lost()
-                                    if request_task is not None and not request_task.done():
-                                        request_task.cancel()
-                                    return
-                        except Exception:
-                            logger.exception("failed to renew task admission lease: %s", job_id)
-                            fail_task_if_lease_lost()
-                            if request_task is not None and not request_task.done():
-                                request_task.cancel()
-                            return
-
-                heartbeat = asyncio.create_task(renew(), name=f"task-admission-{job_id}")
+        local_weight = None
+        controller = None
+        try:
+            if provider_semaphore is not None:
                 try:
-                    yield
-                finally:
-                    heartbeat.cancel()
-                    try:
-                        await heartbeat
-                    except asyncio.CancelledError:
-                        pass
-            else:
-                yield
-        finally:
+                    await asyncio.wait_for(
+                        provider_semaphore.acquire(),
+                        timeout=max(0.0, deadline - asyncio.get_running_loop().time()),
+                    )
+                except TimeoutError as exc:
+                    raise InferenceError(
+                        "QUEUE_TIMEOUT",
+                        "Provider queue wait exceeded the queue timeout",
+                        True,
+                        429,
+                    ) from exc
+            try:
+                controller = get_local_admission_controller(settings.max_concurrent_requests)
+            except BaseException:
+                if provider_semaphore is not None:
+                    provider_semaphore.release()
+                raise
+            try:
+                local_weight = await controller.acquire(
+                    weight,
+                    timeout=max(0.0, deadline - asyncio.get_running_loop().time()),
+                )
+            except TimeoutError as exc:
+                if provider_semaphore is not None:
+                    provider_semaphore.release()
+                raise InferenceError(
+                    "QUEUE_TIMEOUT",
+                    "Local weighted inference capacity wait exceeded the queue timeout",
+                    True,
+                    429,
+                ) from exc
+            except BaseException:
+                if provider_semaphore is not None:
+                    provider_semaphore.release()
+                raise
+
             try:
                 if store is not None:
-                    for acquired_scope in acquired_scopes:
-                        store.release_admission_lease(acquired_scope, owner)
+                    request_task = asyncio.current_task()
+
+                    def fail_task_if_lease_lost() -> None:
+                        current = _load(job_id)
+                        if current is not None and current.status not in _TERMINAL:
+                            current.status = "failed"
+                            current.error = {
+                                "code": "SHARED_ADMISSION_LEASE_LOST",
+                                "message": "Shared admission lease could not be renewed",
+                                "retryable": True,
+                            }
+                            current.completed_at = datetime.now(UTC)
+                            _save(current)
+
+                    async def renew() -> None:
+                        while True:
+                            await asyncio.sleep(max(5.0, ttl / 3.0))
+                            try:
+                                for scope in acquired_scopes:
+                                    if not store.renew_admission_lease(scope, owner, ttl):
+                                        logger.error(
+                                            "task admission lease expired before renewal: %s",
+                                            scope,
+                                        )
+                                        fail_task_if_lease_lost()
+                                        if request_task is not None and not request_task.done():
+                                            request_task.cancel()
+                                        return
+                            except Exception:
+                                logger.exception("failed to renew task admission lease: %s", job_id)
+                                fail_task_if_lease_lost()
+                                if request_task is not None and not request_task.done():
+                                    request_task.cancel()
+                                return
+
+                    heartbeat = asyncio.create_task(renew(), name=f"task-admission-{job_id}")
+                    try:
+                        yield
+                    finally:
+                        heartbeat.cancel()
+                        try:
+                            await heartbeat
+                        except asyncio.CancelledError:
+                            pass
+                else:
+                    yield
             finally:
-                try:
+                if store is not None:
+                    for acquired_scope in acquired_scopes:
+                        try:
+                            store.release_admission_lease(acquired_scope, owner)
+                        except Exception:
+                            logger.warning(
+                                "failed to release task admission lease %s for %s",
+                                acquired_scope,
+                                job_id,
+                                exc_info=True,
+                            )
+        finally:
+            try:
+                if controller is not None and local_weight is not None:
                     controller.release(local_weight)
-                finally:
-                    if provider_semaphore is not None:
-                        provider_semaphore.release()
+            finally:
+                if provider_semaphore is not None:
+                    provider_semaphore.release()
 
     async def _execute(self, job_id: str) -> None:
-        async with self._execution_limit:
-            store = _store()
-            if store is None and shared_store_path():
-                # Never downgrade a configured multi-worker deployment to
-                # process-local task state when its durable store is unavailable.
+        store = _store()
+        if store is None and shared_store_path():
+            # Never downgrade a configured multi-worker deployment to
+            # process-local task state when its durable store is unavailable.
+            return
+        # Acquire shared admission before local execution limit so local slots are
+        # not held while waiting on cross-worker coordination.
+        execution_started = False
+        heartbeat_task: asyncio.Task[None] | None = None
+        try:
+            async with self._shared_admission(job_id):
+                async with self._execution_limit:
+                    if store is not None:
+                        claimed = store.claim_task(job_id, os.getpid(), self._worker_id)
+                        if claimed is None:
+                            return
+                        job = TaskJob.model_validate(claimed)
+                        _MEMORY[job_id] = claimed
+                    else:
+                        job = _load(job_id)
+                        if job is None or job.status != "queued":
+                            return
+                        job.status = "routing"
+                        job.started_at = datetime.now(UTC)
+                        job.metadata = {
+                            **job.metadata,
+                            "heartbeat_at": datetime.now(UTC).isoformat(),
+                            "worker_pid": str(os.getpid()),
+                            "worker_id": self._worker_id,
+                        }
+                        _save(job)
+
+                    request_task = asyncio.current_task()
+
+                    async def admission_heartbeat() -> None:
+                        while True:
+                            await asyncio.sleep(5)
+                            latest = _load(job_id)
+                            if latest is None:
+                                if request_task is not None and not request_task.done():
+                                    request_task.cancel()
+                                return
+                            if latest.status in {"cancelled", "failed"}:
+                                if latest.metadata.get("worker_id") != self._worker_id:
+                                    if request_task is not None and not request_task.done():
+                                        request_task.cancel()
+                                return
+                            if latest.status == "succeeded":
+                                return
+                            self._touch_heartbeat(job_id)
+
+                    heartbeat_task = asyncio.create_task(
+                        admission_heartbeat(), name=f"task-admission-heartbeat-{job_id}"
+                    )
+                    try:
+                        heartbeat_task.cancel()
+                        await asyncio.gather(heartbeat_task, return_exceptions=True)
+                        heartbeat_task = None
+                        latest = _load(job_id)
+                        if latest is None:
+                            return
+                        if latest.status in _TERMINAL:
+                            await self._finalize_terminal_before_execution(job_id, latest)
+                            return
+                        execution_started = True
+                        await self._execute_claimed(job_id, job, store)
+                    except asyncio.CancelledError:
+                        latest = _load(job_id)
+                        if (
+                            not execution_started
+                            and latest is not None
+                            and latest.status in _TERMINAL
+                        ):
+                            await self._finalize_terminal_before_execution(job_id, latest)
+                            return
+                        raise
+                    finally:
+                        if heartbeat_task is not None:
+                            heartbeat_task.cancel()
+                            await asyncio.gather(heartbeat_task, return_exceptions=True)
+        except asyncio.CancelledError:
+            latest = _load(job_id)
+            if not execution_started and latest is not None and latest.status in _TERMINAL:
+                await self._finalize_terminal_before_execution(job_id, latest)
                 return
-            if store is not None:
-                claimed = store.claim_task(job_id, os.getpid(), self._worker_id)
-                if claimed is None:
-                    return
-                job = TaskJob.model_validate(claimed)
-                _MEMORY[job_id] = claimed
-            else:
-                job = _load(job_id)
-                if job is None or job.status != "queued":
-                    return
-                job.status = "routing"
-                job.started_at = datetime.now(UTC)
-                job.metadata = {
-                    **job.metadata,
-                    "heartbeat_at": datetime.now(UTC).isoformat(),
-                    "worker_pid": str(os.getpid()),
-                    "worker_id": self._worker_id,
-                }
-                _save(job)
-
-            request_task = asyncio.current_task()
-
-            async def admission_heartbeat() -> None:
-                while True:
-                    await asyncio.sleep(5)
-                    latest = _load(job_id)
-                    if latest is None:
-                        if request_task is not None and not request_task.done():
-                            request_task.cancel()
-                        return
-                    if latest.status in {"cancelled", "failed"}:
-                        if latest.metadata.get("worker_id") != self._worker_id:
-                            if request_task is not None and not request_task.done():
-                                request_task.cancel()
-                        return
-                    if latest.status == "succeeded":
-                        return
-                    self._touch_heartbeat(job_id)
-
-            heartbeat_task = asyncio.create_task(
-                admission_heartbeat(), name=f"task-admission-heartbeat-{job_id}"
-            )
-            execution_started = False
-            try:
-                async with self._shared_admission(job_id):
-                    heartbeat_task.cancel()
-                    await asyncio.gather(heartbeat_task, return_exceptions=True)
-                    latest = _load(job_id)
-                    if latest is None:
-                        return
-                    if latest.status in _TERMINAL:
-                        await self._finalize_terminal_before_execution(job_id, latest)
-                        return
-                    execution_started = True
-                    await self._execute_claimed(job_id, job, store)
-            except asyncio.CancelledError:
-                latest = _load(job_id)
-                if not execution_started and latest is not None and latest.status in _TERMINAL:
-                    await self._finalize_terminal_before_execution(job_id, latest)
-                    return
-                raise
-            finally:
-                heartbeat_task.cancel()
-                await asyncio.gather(heartbeat_task, return_exceptions=True)
+            raise
 
     async def _finalize_terminal_task(
         self,

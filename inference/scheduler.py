@@ -360,90 +360,16 @@ class Scheduler:
         # queueing was 2x the configured limit despite the error message.
         if deadline is None:
             deadline = asyncio.get_running_loop().time() + settings.queue_timeout_seconds
-        # Provider slot FIRST, global second: a request waiting on a busy
-        # provider must not hold a global permit and starve other providers
-        # (head-of-line blocking). It also keeps "global slots in use" equal
-        # to admitted requests instead of inflating it with provider waiters.
         provider_semaphore = route.semaphore if route is not None else None
         provider_limit = None
         registry = getattr(self, "_registry", None)
         if route is not None and registry is not None:
             runtime = registry.provider(route.provider)
             provider_limit = runtime.config.max_concurrency if runtime is not None else None
-        if provider_semaphore is not None:
-            try:
-                await asyncio.wait_for(
-                    provider_semaphore.acquire(),
-                    timeout=max(0.0, deadline - asyncio.get_running_loop().time()),
-                )
-            except TimeoutError as exc:
-                QUEUE_WAIT.labels(model=model).observe(time.perf_counter() - enqueued)
-                QUEUE_TIMEOUTS.inc()
-                REQUESTS.labels(model=model, status="error").inc()
-                raise InferenceError(
-                    "QUEUE_TIMEOUT",
-                    f"Provider queue wait exceeded {settings.queue_timeout_seconds:.1f}s",
-                    True,
-                    429,
-                ) from exc
-        try:
-            await asyncio.wait_for(
-                self._semaphore.acquire(),
-                timeout=max(0.0, deadline - asyncio.get_running_loop().time()),
-            )
-        except TimeoutError as exc:
-            if provider_semaphore is not None:
-                provider_semaphore.release()
-            QUEUE_WAIT.labels(model=model).observe(time.perf_counter() - enqueued)
-            QUEUE_TIMEOUTS.inc()
-            REQUESTS.labels(model=model, status="error").inc()
-            raise InferenceError(
-                "QUEUE_TIMEOUT",
-                f"Inference queue wait exceeded {settings.queue_timeout_seconds:.1f}s",
-                True,
-                429,
-            ) from exc
-        except asyncio.CancelledError:
-            if provider_semaphore is not None:
-                provider_semaphore.release()
-            raise
-        try:
-            local_admission = get_local_admission_controller(settings.max_concurrent_requests)
-        except BaseException:
-            if provider_semaphore is not None:
-                provider_semaphore.release()
-            self._semaphore.release()
-            raise
-        try:
-            local_admission_weight = await local_admission.acquire(
-                1,
-                timeout=max(0.0, deadline - asyncio.get_running_loop().time()),
-            )
-        except TimeoutError as exc:
-            if provider_semaphore is not None:
-                provider_semaphore.release()
-            self._semaphore.release()
-            QUEUE_WAIT.labels(model=model).observe(time.perf_counter() - enqueued)
-            QUEUE_TIMEOUTS.inc()
-            REQUESTS.labels(model=model, status="error").inc()
-            raise InferenceError(
-                "QUEUE_TIMEOUT",
-                f"Global admission wait exceeded {settings.queue_timeout_seconds:.1f}s",
-                True,
-                429,
-            ) from exc
-        except BaseException:
-            if provider_semaphore is not None:
-                provider_semaphore.release()
-            self._semaphore.release()
-            raise
+
         try:
             shared_store = get_shared_store()
         except Exception as exc:
-            local_admission.release(local_admission_weight)
-            if provider_semaphore is not None:
-                provider_semaphore.release()
-            self._semaphore.release()
             raise InferenceError(
                 "SHARED_STORE_UNAVAILABLE",
                 "Shared admission storage could not be opened",
@@ -451,16 +377,13 @@ class Scheduler:
                 503,
             ) from exc
         if shared_store_path() and shared_store is None:
-            local_admission.release(local_admission_weight)
-            if provider_semaphore is not None:
-                provider_semaphore.release()
-            self._semaphore.release()
             raise InferenceError(
                 "SHARED_STORE_UNAVAILABLE",
                 "Shared admission storage is configured but unavailable",
                 True,
                 503,
             )
+
         shared_lease_owner: str | None = None
         shared_lease_task: asyncio.Task[None] | None = None
         shared_lease_scopes: tuple[str, ...] = ()
@@ -470,15 +393,16 @@ class Scheduler:
                 settings.stream_timeout_seconds,
                 settings.embedding_timeout_seconds,
                 settings.backend_http_timeout_seconds,
+                settings.ocr_timeout_seconds,
             )
             + 300.0
         )
+        acquired_scopes: list[str] = []
         if shared_store is not None:
             shared_lease_owner = f"{os.getpid()}:{uuid.uuid4().hex}"
             scope_limits = [("inference-global", settings.max_concurrent_requests)]
             if provider_limit is not None and route is not None:
                 scope_limits.insert(0, (f"inference-provider:{route.provider}", provider_limit))
-            acquired_scopes: list[str] = []
             try:
                 while True:
                     for scope, limit in scope_limits:
@@ -498,23 +422,9 @@ class Scheduler:
                         raise TimeoutError
                     await asyncio.sleep(min(0.1, remaining))
                 shared_lease_scopes = tuple(acquired_scopes)
-                shared_lease_task = asyncio.create_task(
-                    self._renew_shared_admission_lease(
-                        shared_store,
-                        shared_lease_owner,
-                        shared_lease_ttl,
-                        shared_lease_scopes,
-                        asyncio.current_task(),
-                    ),
-                    name=f"admission-lease-{shared_lease_owner}",
-                )
             except TimeoutError as exc:
                 for acquired_scope in acquired_scopes:
                     shared_store.release_admission_lease(acquired_scope, shared_lease_owner)
-                local_admission.release(local_admission_weight)
-                if provider_semaphore is not None:
-                    provider_semaphore.release()
-                self._semaphore.release()
                 QUEUE_WAIT.labels(model=model).observe(time.perf_counter() - enqueued)
                 QUEUE_TIMEOUTS.inc()
                 REQUESTS.labels(model=model, status="error").inc()
@@ -524,22 +434,96 @@ class Scheduler:
                     True,
                     429,
                 ) from exc
-            except asyncio.CancelledError:
+            except BaseException:
                 for acquired_scope in acquired_scopes:
                     shared_store.release_admission_lease(acquired_scope, shared_lease_owner)
-                local_admission.release(local_admission_weight)
-                if provider_semaphore is not None:
-                    provider_semaphore.release()
-                self._semaphore.release()
                 raise
-            except Exception:
-                for acquired_scope in acquired_scopes:
-                    shared_store.release_admission_lease(acquired_scope, shared_lease_owner)
+
+        local_admission_weight: int | None = None
+        local_acquired_provider = False
+        local_acquired_global = False
+        local_admission = None
+        try:
+            # Acquire local semaphores after shared lease to avoid holding process-local
+            # capacity while waiting on cross-worker coordination.
+            if provider_semaphore is not None:
+                try:
+                    await asyncio.wait_for(
+                        provider_semaphore.acquire(),
+                        timeout=max(0.0, deadline - asyncio.get_running_loop().time()),
+                    )
+                except TimeoutError as exc:
+                    QUEUE_WAIT.labels(model=model).observe(time.perf_counter() - enqueued)
+                    QUEUE_TIMEOUTS.inc()
+                    REQUESTS.labels(model=model, status="error").inc()
+                    raise InferenceError(
+                        "QUEUE_TIMEOUT",
+                        f"Provider queue wait exceeded {settings.queue_timeout_seconds:.1f}s",
+                        True,
+                        429,
+                    ) from exc
+                local_acquired_provider = True
+            try:
+                await asyncio.wait_for(
+                    self._semaphore.acquire(),
+                    timeout=max(0.0, deadline - asyncio.get_running_loop().time()),
+                )
+            except TimeoutError as exc:
+                QUEUE_WAIT.labels(model=model).observe(time.perf_counter() - enqueued)
+                QUEUE_TIMEOUTS.inc()
+                REQUESTS.labels(model=model, status="error").inc()
+                raise InferenceError(
+                    "QUEUE_TIMEOUT",
+                    f"Inference queue wait exceeded {settings.queue_timeout_seconds:.1f}s",
+                    True,
+                    429,
+                ) from exc
+            local_acquired_global = True
+            local_admission = get_local_admission_controller(settings.max_concurrent_requests)
+            try:
+                local_admission_weight = await local_admission.acquire(
+                    1,
+                    timeout=max(0.0, deadline - asyncio.get_running_loop().time()),
+                )
+            except TimeoutError as exc:
+                QUEUE_WAIT.labels(model=model).observe(time.perf_counter() - enqueued)
+                QUEUE_TIMEOUTS.inc()
+                REQUESTS.labels(model=model, status="error").inc()
+                raise InferenceError(
+                    "QUEUE_TIMEOUT",
+                    f"Global admission wait exceeded {settings.queue_timeout_seconds:.1f}s",
+                    True,
+                    429,
+                ) from exc
+        except BaseException:
+            if local_admission is not None and local_admission_weight is not None:
                 local_admission.release(local_admission_weight)
-                if provider_semaphore is not None:
-                    provider_semaphore.release()
+            if local_acquired_global:
                 self._semaphore.release()
-                raise
+            if local_acquired_provider and provider_semaphore is not None:
+                provider_semaphore.release()
+            if shared_store is not None and shared_lease_owner:
+                for acquired_scope in shared_lease_scopes:
+                    try:
+                        shared_store.release_admission_lease(acquired_scope, shared_lease_owner)
+                    except Exception:
+                        logger.exception(
+                            "failed to release shared admission lease after local wait failure: %s",
+                            shared_lease_owner,
+                        )
+            raise
+
+        if shared_store is not None and shared_lease_owner:
+            shared_lease_task = asyncio.create_task(
+                self._renew_shared_admission_lease(
+                    shared_store,
+                    shared_lease_owner,
+                    shared_lease_ttl,
+                    shared_lease_scopes,
+                    asyncio.current_task(),
+                ),
+                name=f"admission-lease-{shared_lease_owner}",
+            )
         provider = route.provider if route is not None else self.backend.name
         QUEUE_WAIT.labels(model=model).observe(time.perf_counter() - enqueued)
         # Unique internal slot key: a caller-supplied `request_id` may collide
