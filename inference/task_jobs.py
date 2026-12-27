@@ -742,12 +742,20 @@ class TaskManager:
             settings.ocr_timeout_seconds,
         ) + 300.0
         owner = f"task:{job_id}:{os.getpid()}:{uuid.uuid4().hex}"
+        queued_job = _load(job_id)
+        task_kind = queued_job.kind if queued_job is not None else "chat"
+        weight = (
+            3 if task_kind in {"video_generation", "text_to_video", "image_to_video"}
+            else 2 if task_kind in {"image_generation", "image_editing"}
+            else 1
+        )
+        weight = min(weight, settings.max_concurrent_requests)
         deadline = asyncio.get_running_loop().time() + settings.queue_timeout_seconds
         acquired = False
         try:
             while not acquired:
                 acquired = store.acquire_admission_lease(
-                    "inference-global", owner, settings.max_concurrent_requests, ttl
+                    "inference-global", owner, settings.max_concurrent_requests, ttl, weight=weight
                 )
                 if acquired:
                     break
