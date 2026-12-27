@@ -68,9 +68,7 @@ class SharedStore:
         self._hits_since_prune = 0
         self._ensure_run_indexes()
 
-    def get_idempotency_record(
-        self, key: str, retention_seconds: int
-    ) -> dict[str, Any] | None:
+    def get_idempotency_record(self, key: str, retention_seconds: int) -> dict[str, Any] | None:
         """Read a live idempotency record using the durable KV timestamp."""
         now = _now()
         with _lock:
@@ -317,9 +315,7 @@ class SharedStore:
                         terminal.append((str(key), updated))
                 terminal.sort(key=lambda item: item[1])
                 cutoff = now - max(1, retention_seconds)
-                recent_count = sum(
-                    1 for _key, updated_at in terminal if updated_at >= cutoff
-                )
+                recent_count = sum(1 for _key, updated_at in terminal if updated_at >= cutoff)
                 excess = max(0, recent_count - max(1, max_terminal_records))
                 for key, updated_at in terminal:
                     if updated_at >= cutoff and excess <= 0:
