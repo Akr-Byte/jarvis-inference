@@ -122,3 +122,25 @@ docker stats --no-stream --format 'table {{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}\
 For a pass/fail decision, use the real client payload shape (newsroom traffic)
 and a deadline (e.g. "complete within N minutes"). Do not size from the 256-char
 smoke test alone.
+
+## Measured minimum resources (2026-12, this host)
+
+Baseline measured against the running full-profile stack (same models/quantization; accuracy unchanged because model+quant unchanged). Benchmark: `scripts/benchmark.py`, 256-char prompt, 64 max tokens, 1 warmup + 3 measured (coding: 1+2), concurrency 1.
+
+| Service / model | Observed RSS (loaded) | Baseline limit (running) | CPU benchmark | Recommended minimum limit (match baseline) |
+|---|---:|---:|---|---|
+| `llama-small-server` (Qwen3-8B Q4, 16k ctx, 4 slots) | ~13.2 GiB | 8 CPU / 16 GiB | 8 CPU: 19.7 tok/s, TTFT 0.30s (baseline); 6 CPU: 16.3 tok/s, 0.36s; 4 CPU: 12.0 tok/s, 0.33s; 2 CPU: 4.6 tok/s, 1.08s | **8 CPU / 16 GiB** (6 CPU is ~17% slower decode) |
+| `llama-moe-server` (Qwen3-Coder-30B-A3B Q4, 128k ctx) | ~13.7 GiB | 12 CPU / 48 GiB | 12 CPU: 33.1 tok/s, TTFT 0.12s (baseline); 10 CPU: 32.5 tok/s, 0.13s; 8 CPU: 31.2 tok/s, 0.13s | **12 CPU / 32 GiB** for baseline; **10 CPU / 32 GiB** near-equivalent (~2% decode delta) |
+| `llama-embed-server` (nomic-embed-text-v1.5 Q8) | ~0.19 GiB | 4 CPU / 4 GiB | n/a (embedding latency dominated by model) | **2 CPU / 2 GiB** |
+| `sd-server` (SDXL turbo) | ~2.8 GiB | 6 CPU / 10 GiB | n/a (image generation) | **6 CPU / 8 GiB** (raise for larger SD models) |
+| `whisper-server` (base.en, idle) | ~0.04 GiB | 6 CPU / 8 GiB | n/a | **4 CPU / 4 GiB** (raise for larger whisper models) |
+| `tts-server` (Piper, idle) | ~0.05 GiB | 4 CPU / 4 GiB | n/a | **2 CPU / 2 GiB** |
+| `wan-server` (video, idle/on-demand) | ~0.03 GiB idle | 12 CPU / 32 GiB | n/a (on-demand) | **8 CPU / 24 GiB** conservative default; set per actual Wan model |
+| `jarvis-inference` (gateway) | ~0.06 GiB | 1 GiB | see in-process load test | **1 CPU / 1 GiB** |
+
+Notes:
+- "Match today's performance and accuracy" = same model/quant/config => same accuracy; CPU/memory limits must avoid throttling/OOM.
+- Memory minimums must cover model weights + KV cache at configured context/parallel slots; RSS grows with context and concurrent slots.
+- Full compose defaults were updated to env-overridable limits with the above headroom (`docker-compose.yml`). Override via `SMALL_CPUS/SMALL_MEMORY`, `MOE_CPUS/MOE_MEMORY`, etc.
+- Full `llama-small-server` default context aligned to 32k (`SMALL_CTX_SIZE`, matches provider config / Newsroom rewrite+review workload) instead of 131k, and prompt cache RAM capped to 2GiB (`SMALL_CACHE_RAM_MIB`) to reduce idle/loaded KV+cache footprint.
+- Re-run benchmarks on the target host before tightening below these values.

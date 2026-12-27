@@ -11,11 +11,14 @@ degrades to nulls/[] rather than failing the whole payload.
 from __future__ import annotations
 
 import asyncio
+import os
 import shutil
 import subprocess
 import threading
 import time
 from datetime import UTC, datetime
+from importlib.metadata import PackageNotFoundError
+from importlib.metadata import version as package_version
 
 import httpx
 import psutil
@@ -31,6 +34,7 @@ try:
     _PROCESS.cpu_percent(interval=None)  # prime the non-blocking delta
 except Exception:
     pass
+_STARTED_AT = time.time()
 
 _PREV: dict | None = None
 _PREV_LOCK = threading.Lock()
@@ -39,6 +43,9 @@ _SLOTS_TTL_SECONDS = 3.0
 _STATS_CACHE: dict[str, object] = {"at": 0.0, "value": None}
 _STATS_CACHE_TTL_SECONDS = 1.0
 _STATS_CACHE_LOCK = threading.Lock()
+_GPU_CACHE: dict[str, object] = {"at": 0.0, "value": None}
+_GPU_CACHE_TTL_SECONDS = 5.0
+_GPU_CACHE_LOCK = threading.Lock()
 
 
 def _cpu_temp_c() -> float | None:
@@ -81,7 +88,7 @@ def _parse_gpu_csv(line: str) -> dict | None:
         return None
 
 
-def _gpu_stats() -> dict | None:
+def _gpu_stats_uncached() -> dict | None:
     binary = shutil.which("nvidia-smi")
     if not binary:
         return None
@@ -120,6 +127,25 @@ def _gpu_stats() -> dict | None:
         except Exception:
             pass
     return stats
+
+
+def _gpu_stats() -> dict | None:
+    now = time.monotonic()
+    with _GPU_CACHE_LOCK:
+        cached = _GPU_CACHE.get("value")
+        if (
+            cached is not None
+            and (now - float(_GPU_CACHE.get("at") or 0.0)) < _GPU_CACHE_TTL_SECONDS
+        ):
+            return cached  # type: ignore[return-value]
+        # Negative cache: don't retry nvidia-smi every second when absent/failing.
+        if cached is None and (now - float(_GPU_CACHE.get("at") or 0.0)) < _GPU_CACHE_TTL_SECONDS:
+            return None
+    value = _gpu_stats_uncached()
+    with _GPU_CACHE_LOCK:
+        _GPU_CACHE["at"] = now
+        _GPU_CACHE["value"] = value
+    return value
 
 
 def _llama_base_url() -> str:
@@ -262,6 +288,13 @@ def _rates(current: dict) -> dict:
     }
 
 
+def _service_version() -> str:
+    try:
+        return package_version("jarvis-inference")
+    except PackageNotFoundError:
+        return "0.0.0.dev0"
+
+
 def _collect_system_stats_uncached() -> dict:
     vm = psutil.virtual_memory()
     limit, current = _cgroup_stats()
@@ -284,10 +317,36 @@ def _collect_system_stats_uncached() -> dict:
         "net_tx_bytes": int(net.bytes_sent) if net else None,
     }
     rates = _rates(counters)
+    now = time.time()
+    context_by_provider = _provider_context_slots()
+    # Legacy single-server view: reuse provider context when it already covers
+    # the default URL to avoid a duplicate /slots fetch.
+    default_url = _llama_base_url()
+    legacy_ctx = None
+    for item in context_by_provider:
+        if item.get("base_url") == default_url:
+            legacy_ctx = {
+                "available": item.get("available"),
+                "slots": item.get("slots", []),
+                "total_ctx": item.get("total_ctx", 0),
+                "used_ctx": item.get("used_ctx", 0),
+                "fill_pct": item.get("fill_pct"),
+            }
+            break
+    if legacy_ctx is None:
+        legacy_ctx = _context_slots()
     return {
         "timestamp": datetime.now(UTC).isoformat(),
+        "service": {
+            "name": "jarvis-inference",
+            "version": _service_version(),
+            "uptime_seconds": round(max(0.0, now - _STARTED_AT), 1),
+            "started_at": datetime.fromtimestamp(_STARTED_AT, UTC).isoformat(),
+            "pid": os.getpid(),
+        },
         "cpu": {
-            "percent": round(float(psutil.cpu_percent(interval=0.1)), 1),
+            # Non-blocking delta (primed at import); avoids blocking a threadpool worker.
+            "percent": round(float(psutil.cpu_percent(interval=None)), 1),
             "count": psutil.cpu_count(logical=True) or 1,
             "loadavg": loadavg,
             "temp_c": _cpu_temp_c(),
@@ -303,6 +362,7 @@ def _collect_system_stats_uncached() -> dict:
         "process": {
             "rss_mb": round(_PROCESS.memory_info().rss / 1024**2, 1),
             "cpu_percent": round(float(_PROCESS.cpu_percent(interval=None)), 1),
+            "threads": _PROCESS.num_threads(),
         },
         "disk": {
             "read_bytes": counters["disk_read_bytes"],
@@ -319,8 +379,8 @@ def _collect_system_stats_uncached() -> dict:
             **{k: rates[k] for k in ("net_rx_bps", "net_tx_bps")},
         },
         "gpu": _gpu_stats(),
-        "context": _context_slots(),
-        "context_by_provider": _provider_context_slots(),
+        "context": legacy_ctx,
+        "context_by_provider": context_by_provider,
     }
 
 

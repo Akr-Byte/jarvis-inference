@@ -154,28 +154,39 @@ async def chat(
         return _error_response(exc, request_id, correlation_id, request)
     # Enforce routing policy/privacy on the resolved model (defense in depth).
     routing_policy = getattr(request.state, "routing_policy", "local_first")
-    if routing_policy in {"local_only"}:
+    if routing_policy in {"local_only", "hosted_only"}:
+        from inference.routing import is_local_provider_type
+
         reg = scheduler.registry
         if reg is not None:
             route = reg.route(str(body["model"]))
             runtime = reg.provider(route.provider) if route is not None else None
-            if runtime is not None and runtime.config.type not in {
-                "llamacpp",
-                "ollama",
-                "local",
-                "sd",
-                "tts",
-                "whisper",
-                "local_video",
-            }:
-                return _error_response(
-                    InferenceError(
-                        "POLICY_VIOLATION", "local_only policy forbids hosted providers", False, 403
-                    ),
-                    request_id,
-                    correlation_id,
-                    request,
-                )
+            if runtime is not None:
+                local = is_local_provider_type(runtime.config.type)
+                if routing_policy == "local_only" and not local:
+                    return _error_response(
+                        InferenceError(
+                            "POLICY_VIOLATION",
+                            "local_only policy forbids hosted providers",
+                            False,
+                            403,
+                        ),
+                        request_id,
+                        correlation_id,
+                        request,
+                    )
+                if routing_policy == "hosted_only" and local:
+                    return _error_response(
+                        InferenceError(
+                            "POLICY_VIOLATION",
+                            "hosted_only policy forbids local providers",
+                            False,
+                            403,
+                        ),
+                        request_id,
+                        correlation_id,
+                        request,
+                    )
     # Record attribution only after the request is known-valid, and with a
     # bounded/sanitized model label (no unbounded Prometheus cardinality).
     _record_attribution(request, str(body["model"]))
@@ -682,6 +693,7 @@ async def _stream(
     # finish_reason chunk (OpenAI ordering), not after it. Track that we
     # flushed so `[DONE]` does not re-emit it.
     _flushed_before_finish = False
+    stream = None
     try:
         stream = await scheduler.stream(body, request_id=request_id, lease=lease)
         async for line in stream:

@@ -58,8 +58,9 @@ services:
       - "127.0.0.1:8085:8080"
     volumes:
       - ${MODEL_DIRECTORY:?Set MODEL_DIRECTORY to an absolute host path}:/models:ro
-    cpus: 1.25
-    mem_limit: 5500m
+    # Constrained-host default. For higher throughput raise CPUs (see docs/LOAD_TESTING.md benchmarks).
+    cpus: ${SMALL_CPUS:-1.25}
+    mem_limit: ${SMALL_MEMORY:-5500m}
     pids_limit: 256
     security_opt:
       - no-new-privileges:true
@@ -103,8 +104,8 @@ services:
       - "127.0.0.1:8082:8080"
     volumes:
       - ${MODEL_DIRECTORY:?Set MODEL_DIRECTORY to an absolute host path}:/models:ro
-    cpus: 0.20
-    mem_limit: 768m
+    cpus: ${EMBEDDING_CPUS:-0.20}
+    mem_limit: ${EMBEDDING_MEMORY:-768m}
     pids_limit: 128
     security_opt:
       - no-new-privileges:true
@@ -133,8 +134,9 @@ services:
       - "${SD_BIND_HOST:-0.0.0.0}:${SD_SERVER_PORT:-8095}:8080"
     volumes:
       - ${MODEL_DIRECTORY:?Set MODEL_DIRECTORY to an absolute host path}:/models:ro
-    cpus: 2
-    mem_limit: 6g
+    # SDXL Turbo on CPU needs memory headroom during load.
+    cpus: ${SD_CPUS:-2}
+    mem_limit: ${SD_MEMORY:-6g}
     pids_limit: 256
     security_opt:
       - no-new-privileges:true
@@ -164,8 +166,8 @@ services:
     stop_grace_period: 10s
     ports:
       - "127.0.0.1:${OCR_SERVER_PORT:-8096}:8080"
-    cpus: 0.10
-    mem_limit: 384m
+    cpus: ${OCR_CPUS:-0.10}
+    mem_limit: ${OCR_MEMORY:-384m}
     pids_limit: 64
     security_opt:
       - no-new-privileges:true
@@ -203,8 +205,8 @@ services:
         condition: service_healthy
     ports:
       - "${INFERENCE_BIND_HOST:-0.0.0.0}:${INFERENCE_PORT:-8080}:8080"
-    cpus: 0.40
-    mem_limit: 512m
+    cpus: ${GATEWAY_CPUS:-0.40}
+    mem_limit: ${GATEWAY_MEMORY:-512m}
     pids_limit: 128
     security_opt:
       - no-new-privileges:true

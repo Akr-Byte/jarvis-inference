@@ -28,6 +28,7 @@ _TERMINAL = {"succeeded", "failed", "cancelled"}
 _MEMORY: dict[str, dict[str, Any]] = {}
 _INPUTS: dict[str, dict[str, Any]] = {}
 _ADAPTERS: dict[str, TaskAdapter] = {}
+_MAX_MEMORY_TERMINAL_JOBS = 500
 _CAPABILITY = {
     "chat": "chat",
     "vision": "vision",
@@ -90,12 +91,24 @@ def _store():
         return None
 
 
+def _prune_memory() -> None:
+    terminal = [jid for jid, val in _MEMORY.items() if str(val.get("status")) in _TERMINAL]
+    overflow = len(terminal) - _MAX_MEMORY_TERMINAL_JOBS
+    if overflow <= 0:
+        return
+    for jid in terminal[:overflow]:
+        _MEMORY.pop(jid, None)
+        _INPUTS.pop(jid, None)
+
+
 def _save(job: TaskJob) -> None:
     value = job.model_dump(mode="json")
     _MEMORY[job.id] = value
     store = _store()
     if store is not None:
         store.kv_set(f"inference_task:{job.id}", value)
+    if job.status in _TERMINAL:
+        _prune_memory()
 
 
 def _load(job_id: str) -> TaskJob | None:
