@@ -293,8 +293,7 @@ class SharedStore:
             try:
                 prefix = "inference_task:"
                 rows = self._conn.execute(
-                    "SELECT key,value,updated_at FROM kv "
-                    "WHERE substr(key,1,?)=?",
+                    "SELECT key,value,updated_at FROM kv WHERE substr(key,1,?)=?",
                     (len(prefix), prefix),
                 ).fetchall()
                 terminal: list[tuple[str, float]] = []
