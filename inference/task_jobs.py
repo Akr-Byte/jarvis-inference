@@ -902,7 +902,18 @@ class TaskManager:
                 from_local_queue = False
                 store = _store()
                 if store is None:
-                    continue
+                    job_id = next(
+                        (
+                            str(value.get("id") or key)
+                            for key, value in _MEMORY.items()
+                            if isinstance(value, dict)
+                            and value.get("object") == "inference.task"
+                            and value.get("status") == "queued"
+                        ),
+                        None,
+                    )
+                    if job_id is None:
+                        continue
                 now = asyncio.get_running_loop().time()
                 if now - self._last_stale_recovery >= 15.0:
                     self._last_stale_recovery = now
