@@ -273,7 +273,6 @@ def test_runtime_limits_reject_invalid_service_settings(
         _validate_limits()
 
 
-
 @pytest.mark.asyncio
 async def test_retention_loop_prunes_during_quiet_periods(monkeypatch) -> None:
     class FakeStore:
