@@ -10,8 +10,9 @@ import json
 import logging
 import os
 import socket
-from contextlib import asynccontextmanager
+import uuid
 from collections.abc import Awaitable, Callable
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlsplit
@@ -19,9 +20,9 @@ from urllib.parse import urlsplit
 import httpx
 
 from inference.config import settings
-from inference.shared_store import get_shared_store
 from inference.errors import InferenceError
 from inference.scheduler import scheduler
+from inference.shared_store import get_shared_store
 from inference.task_contracts import TaskJob, TaskRequest
 
 logger = logging.getLogger(__name__)
