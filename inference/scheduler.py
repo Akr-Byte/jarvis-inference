@@ -406,7 +406,13 @@ class Scheduler:
             if provider_semaphore is not None:
                 provider_semaphore.release()
             raise
-        local_admission = get_local_admission_controller(settings.max_concurrent_requests)
+        try:
+            local_admission = get_local_admission_controller(settings.max_concurrent_requests)
+        except BaseException:
+            if provider_semaphore is not None:
+                provider_semaphore.release()
+            self._semaphore.release()
+            raise
         try:
             local_admission_weight = await local_admission.acquire(
                 1,
