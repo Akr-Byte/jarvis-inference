@@ -1188,9 +1188,7 @@ class TaskManager:
                 )
                 job.usage.audio_seconds = float(usage.get("audio_seconds") or 0)
                 job.usage.video_seconds = float(usage.get("video_seconds") or 0)
-            if request.kind in {"image_generation", "image_editing"} and isinstance(
-                result, dict
-            ):
+            if request.kind in {"image_generation", "image_editing"} and isinstance(result, dict):
                 job.usage.output_images = len(result.get("images") or [])
             if request.kind in {"video_generation", "text_to_video", "image_to_video"}:
                 job.usage.video_seconds = float(
