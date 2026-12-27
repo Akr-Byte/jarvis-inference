@@ -692,7 +692,6 @@ class TaskManager:
                 "tenant": tenant or "",
                 "source": source,
                 "idempotency_key": request.idempotency_key or "",
-                "callback_url": request.callback_url or "",
             },
         )
         input_value = request.model_dump(mode="json")
@@ -804,23 +803,34 @@ class TaskManager:
             return None
         if job.status in _TERMINAL:
             return job
+        was_active = job.status in {"routing", "running"}
+        owner = job.metadata.get("worker_id")
         task = self._running.get(job_id)
+        remote_owner = (
+            task is None and was_active and owner is not None and owner != self._worker_id
+        )
         job.status = "cancelled"
         job.completed_at = datetime.now(UTC)
         _save(job)
         if task is not None:
             task.cancel()
         asyncio.create_task(self._cancel_upstream(job))
-        asyncio.create_task(self._record_run(job))
-        if task is None:
+        if task is None and not remote_owner:
             request_data = _INPUTS.get(job_id)
             store = _store()
             if request_data is None and store is not None:
                 request_data = store.kv_get(f"inference_task_input:{job_id}")
+            callback_url = None
             if isinstance(request_data, dict):
-                callback = TaskRequest.model_validate(request_data).callback_url
-                asyncio.create_task(_notify_callback(callback, job))
+                try:
+                    callback_url = TaskRequest.model_validate(request_data).callback_url
+                except Exception:
+                    logger.warning("invalid callback payload for cancelled task %s", job_id)
             _delete_input(job_id)
+            asyncio.create_task(self._record_run(job))
+            asyncio.create_task(_notify_callback(callback_url, job))
+        # A different worker owns active work. Leave its input intact so that
+        # its heartbeat observes cancellation and performs final cleanup once.
         return _load(job_id)
 
     async def _work(self) -> None:
