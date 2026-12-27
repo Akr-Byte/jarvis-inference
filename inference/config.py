@@ -653,7 +653,10 @@ def _validate_limits() -> None:
         raise RuntimeError(
             f"MEMORY_HEADROOM_GB must be a finite number >= 0 (got {settings.memory_headroom_gb})"
         )
-    if not math.isfinite(settings.tenant_quota_period_seconds) or settings.tenant_quota_period_seconds < 0:
+    if (
+        not math.isfinite(settings.tenant_quota_period_seconds)
+        or settings.tenant_quota_period_seconds < 0
+    ):
         raise RuntimeError("INFERENCE_TENANT_QUOTA_PERIOD_SECONDS must be finite and >= 0")
     for name, value in (
         ("RATE_LIMIT_WINDOW_SECONDS", settings.rate_limit_window_seconds),
