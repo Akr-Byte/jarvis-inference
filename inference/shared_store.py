@@ -116,6 +116,13 @@ class SharedStore:
                 "SELECT 1 FROM admission_leases WHERE scope=? AND owner=?", (scope, owner)
             ).fetchone()
             if existing:
+                used = self._conn.execute(
+                    "SELECT COALESCE(SUM(weight),0) FROM admission_leases WHERE scope=? AND owner<>?",
+                    (scope, owner),
+                ).fetchone()[0]
+                if int(used) + weight > limit:
+                    self._conn.rollback()
+                    return False
                 self._conn.execute(
                     "UPDATE admission_leases SET expires_at=?,weight=? WHERE scope=? AND owner=?",
                     (now + ttl_seconds, weight, scope, owner),
@@ -137,6 +144,10 @@ class SharedStore:
 
     def renew_admission_lease(self, scope: str, owner: str, ttl_seconds: float) -> bool:
         """Extend a live lease; expired leases cannot be resurrected."""
+        import math
+
+        if not math.isfinite(ttl_seconds) or ttl_seconds <= 0:
+            raise ValueError("lease TTL must be finite and positive")
         now = _now()
         with _lock:
             assert self._conn
