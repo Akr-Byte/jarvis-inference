@@ -966,9 +966,9 @@ class TaskManager:
                                 logger.warning(
                                     "invalid callback payload for failed task %s", job_id
                                 )
-                        _delete_input(job_id)
-                        await self._record_run(stranded)
-                        await _notify_callback(callback_url, stranded)
+                        await self._finalize_terminal_task(
+                            job_id, stranded, callback_url, settle_budget=True
+                        )
                 finally:
                     self._running.pop(job_id, None)
             finally:
