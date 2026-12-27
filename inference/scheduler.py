@@ -595,10 +595,26 @@ class Scheduler:
                 self._provider_active.pop(provider, None)
             PROVIDER_ACTIVE.labels(provider=provider).set(count)
 
+    def _release_shared_admission(self, entry: dict[str, Any]) -> None:
+        """Stop lease renewal and release every shared reservation for an entry."""
+        lease_task = entry.get("shared_lease_task")
+        if lease_task is not None and not lease_task.done():
+            lease_task.cancel()
+        lease_owner = entry.get("shared_lease_owner")
+        if not lease_owner:
+            return
+        try:
+            store = get_shared_store()
+            if store is not None:
+                for scope in entry.get("shared_lease_scopes", ("inference-global",)):
+                    store.release_admission_lease(scope, lease_owner)
+        except Exception:
+            logger.exception("failed to release shared admission lease: %s", lease_owner)
+
     def _release_slot(self, slot_key: str, model: str) -> None:
         # Direct slot-key pop only: callers thread the exact key returned by
-        # _acquire_slot, so duplicate client request IDs can never release
-        # the WRONG request's slot/semaphores.
+        # _acquire_slot, so duplicate client request IDs can never release the
+        # WRONG request's slot/semaphores.
         entry = self._active.pop(slot_key, None)
         if entry is None:
             # The slot was already reclaimed by the stale sweeper (GW-15);
@@ -606,18 +622,7 @@ class Scheduler:
             return
         self._semaphore.release()
         self._release_provider_entry(entry)
-        lease_task = entry.get("shared_lease_task")
-        if lease_task is not None:
-            lease_task.cancel()
-        lease_owner = entry.get("shared_lease_owner")
-        if lease_owner:
-            try:
-                store = get_shared_store()
-                if store is not None:
-                    for scope in entry.get("shared_lease_scopes", ("inference-global",)):
-                        store.release_admission_lease(scope, lease_owner)
-            except Exception:
-                logger.exception("failed to release shared admission lease: %s", lease_owner)
+        self._release_shared_admission(entry)
         ACTIVE_REQUESTS.dec()
         if self._active:
             oldest = min(item["started_monotonic"] for item in self._active.values())
@@ -699,6 +704,7 @@ class Scheduler:
             self._active.pop(slot_key, None)
             self._semaphore.release()
             self._release_provider_entry(entry)
+            self._release_shared_admission(entry)
             ACTIVE_REQUESTS.dec()
             STALE_REQUESTS.inc()
             swept.append(slot_key)
