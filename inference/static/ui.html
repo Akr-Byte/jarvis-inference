@@ -562,6 +562,7 @@ async function cancelTask(id) {
   } catch(e) {}
 }
 
+let _pollInFlight = false;
 async function refresh() {
   if (_pollInFlight) return;
   _pollInFlight = true;
