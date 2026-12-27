@@ -644,7 +644,10 @@ class Scheduler:
         local_admission = entry.get("local_admission")
         local_weight = entry.get("local_admission_weight")
         if local_admission is not None and local_weight:
-            local_admission.release(local_weight)
+            try:
+                local_admission.release(local_weight)
+            except Exception:
+                logger.exception("failed to release local weighted admission")
         lease_task = entry.get("shared_lease_task")
         if lease_task is not None and not lease_task.done():
             lease_task.cancel()
