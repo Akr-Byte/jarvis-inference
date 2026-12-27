@@ -566,7 +566,7 @@ class SharedStore:
                     self._conn.rollback()
                     return False
                 metadata["finalizer_owner"] = owner
-                metadata["finalizer_expires_at"] = now + lease_seconds
+                metadata["finalizer_expires_at"] = str(now + lease_seconds)
                 self._conn.execute(
                     "UPDATE kv SET value=?,updated_at=? WHERE key=?",
                     (json.dumps(job), now, key),
