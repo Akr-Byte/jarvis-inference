@@ -424,38 +424,44 @@ class SharedStore:
     def claim_task(
         self, task_id: str, worker_pid: int, worker_id: str | None = None
     ) -> dict[str, Any] | None:
-        """Atomically claim a queued job so multiple gateway workers cannot execute it twice."""
+        """Atomically claim a queued job so gateway workers cannot execute it twice."""
         key = f"inference_task:{task_id}"
         with _lock:
             assert self._conn
             self._conn.execute("BEGIN IMMEDIATE")
-            row = self._conn.execute("SELECT value FROM kv WHERE key=?", (key,)).fetchone()
-            if row is None:
-                self._conn.rollback()
-                return None
             try:
-                job = json.loads(row[0])
-            except ValueError:
+                row = self._conn.execute(
+                    "SELECT value FROM kv WHERE key=?", (key,)
+                ).fetchone()
+                if row is None:
+                    self._conn.rollback()
+                    return None
+                try:
+                    job = json.loads(row[0])
+                except (TypeError, ValueError):
+                    self._conn.rollback()
+                    return None
+                if not isinstance(job, dict) or job.get("status") != "queued":
+                    self._conn.rollback()
+                    return None
+                job["status"] = "routing"
+                job["started_at"] = _now_str()
+                job.setdefault("metadata", {}).update(
+                    {
+                        "worker_pid": str(worker_pid),
+                        "worker_id": worker_id or str(worker_pid),
+                        "heartbeat_at": _now_str(),
+                    }
+                )
+                self._conn.execute(
+                    "UPDATE kv SET value=?,updated_at=? WHERE key=?",
+                    (json.dumps(job), _now(), key),
+                )
+                self._conn.commit()
+                return job
+            except Exception:
                 self._conn.rollback()
-                return None
-            if job.get("status") != "queued":
-                self._conn.rollback()
-                return None
-            job["status"] = "routing"
-            job["started_at"] = _now_str()
-            job.setdefault("metadata", {}).update(
-                {
-                    "worker_pid": str(worker_pid),
-                    "worker_id": worker_id or str(worker_pid),
-                    "heartbeat_at": _now_str(),
-                }
-            )
-            self._conn.execute(
-                "UPDATE kv SET value=?,updated_at=? WHERE key=?",
-                (json.dumps(job), _now(), key),
-            )
-            self._conn.commit()
-            return job
+                raise
 
     def reserve_budget(self, tenant: str, task_id: str, amount: float, limit: float) -> bool:
         """Atomically reserve estimated spend against a tenant USD budget."""
