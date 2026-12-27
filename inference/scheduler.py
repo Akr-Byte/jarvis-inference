@@ -858,6 +858,8 @@ class Scheduler:
         request_id: str | None = None,
         source: str | None = None,
         *,
+        tenant: str | None = None,
+        actor: str | None = None,
         record: bool = True,
     ) -> list[list[float]]:
         if self._registry is None:
@@ -997,6 +999,8 @@ class Scheduler:
                                     "latency_ms": int((time.perf_counter() - started) * 1000),
                                     "kind": "embeddings",
                                     "source": source or "unknown",
+                                    "tenant": tenant,
+                                    "actor": actor,
                                 }
                             )
                         except Exception:
@@ -1059,6 +1063,10 @@ class Scheduler:
                                     "status": "failed",
                                     "kind": "embeddings",
                                     "source": source or "unknown",
+                                    "tenant": tenant,
+                                    "actor": actor,
+                                    "error_code": error.code,
+                                    "error_message": str(error)[:300],
                                     "error": error.code,
                                     "latency_ms": int((time.perf_counter() - started) * 1000),
                                 }
@@ -1088,6 +1096,10 @@ class Scheduler:
                                     "status": "failed",
                                     "kind": "embeddings",
                                     "source": source or "unknown",
+                                    "tenant": tenant,
+                                    "actor": actor,
+                                    "error_code": error.code,
+                                    "error_message": str(error)[:300],
                                     "error": error.code,
                                     "latency_ms": int((time.perf_counter() - started) * 1000),
                                 }

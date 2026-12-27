@@ -36,6 +36,9 @@ _PREV: dict | None = None
 _PREV_LOCK = threading.Lock()
 _SLOTS_CACHE: dict[str, dict] = {}
 _SLOTS_TTL_SECONDS = 3.0
+_STATS_CACHE: dict[str, object] = {"at": 0.0, "value": None}
+_STATS_CACHE_TTL_SECONDS = 1.0
+_STATS_CACHE_LOCK = threading.Lock()
 
 
 def _cpu_temp_c() -> float | None:
@@ -259,7 +262,7 @@ def _rates(current: dict) -> dict:
     }
 
 
-def collect_system_stats() -> dict:
+def _collect_system_stats_uncached() -> dict:
     vm = psutil.virtual_memory()
     limit, current = _cgroup_stats()
     try:
@@ -319,6 +322,22 @@ def collect_system_stats() -> dict:
         "context": _context_slots(),
         "context_by_provider": _provider_context_slots(),
     }
+
+
+def collect_system_stats() -> dict:
+    now = time.monotonic()
+    with _STATS_CACHE_LOCK:
+        cached = _STATS_CACHE.get("value")
+        if (
+            cached is not None
+            and (now - float(_STATS_CACHE.get("at") or 0.0)) < _STATS_CACHE_TTL_SECONDS
+        ):
+            return cached  # type: ignore[return-value]
+    value = _collect_system_stats_uncached()
+    with _STATS_CACHE_LOCK:
+        _STATS_CACHE["at"] = now
+        _STATS_CACHE["value"] = value
+    return value
 
 
 @router.get("/v1/inference/system-stats")

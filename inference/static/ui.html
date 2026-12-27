@@ -501,22 +501,24 @@ function renderUsageBudget(usage) {
 
 function renderTaskJobs() {
   if (!_taskJobs.length) { setHtmlIfChanged('taskJobs', $('taskJobs'), '<p class="muted">No tasks submitted.</p>'); return; }
-  const head = ['ID','Kind','Status','Progress','Model','Provider','Cancel','Error'];
+  const head = ['ID','Kind','Status','Progress','Model','Provider','Result','Cancel','Error'];
   const body = _taskJobs.map(j => {
     const badge = j.status==='succeeded' ? 'ok' : (j.status==='failed'||j.status==='cancelled') ? 'err' : 'warn';
     const err = j.error
       ? (typeof j.error === 'string' ? j.error : (j.error.message || j.error.code || JSON.stringify(j.error)))
       : '-';
     const canCancel = j.status==='queued' || j.status==='routing' || j.status==='running';
+    const resultText = j.result == null ? '-' : (typeof j.result === 'string' ? j.result : JSON.stringify(j.result));
     return '<tr>' +
-      '<td class="mono small">' + esc(shortId(j.id)) + '</td>' +
+      '<td class="mono small" title="' + esc(j.id || '') + '">' + esc(shortId(j.id)) + '</td>' +
       '<td>' + esc(j.kind || '-') + '</td>' +
       '<td><span class="badge ' + badge + '">' + esc(j.status || '-') + '</span></td>' +
       '<td class="num">' + Math.round((j.progress || 0) * 100) + '%</td>' +
       '<td>' + esc(j.model || '-') + '</td>' +
       '<td>' + esc(j.provider || '-') + '</td>' +
+      '<td class="small mono" style="max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="' + esc(resultText) + '">' + esc(resultText) + '</td>' +
       '<td>' + (canCancel ? '<button class="secondary" onclick="cancelTask(\'' + j.id + '\')">Cancel</button>' : '-') + '</td>' +
-      '<td>' + esc(err || '-') + '</td>' +
+      '<td class="small">' + esc(err || '-') + '</td>' +
       '</tr>';
   }).join('');
   setHtmlIfChanged('taskJobs', $('taskJobs'), table(head, body));
@@ -585,8 +587,10 @@ async function refresh() {
     if ($('tenant').value.trim()) {
       paths.push('/v1/usage/budget');
     }
-    for (const id of _taskJobs) {
-      paths.push('/v1/tasks/' + encodeURIComponent(id));
+    for (const j of _taskJobs) {
+      if (!j || !j.id) continue;
+      if (j.status === 'succeeded' || j.status === 'failed' || j.status === 'cancelled') continue;
+      paths.push('/v1/tasks/' + encodeURIComponent(j.id));
     }
     const results = await Promise.allSettled(paths.map(p => api(p)));
     const vals = {};
@@ -599,18 +603,16 @@ async function refresh() {
       }
     }
     // Task job statuses (submitted via the Tasks page).
-    for (const id of _taskJobs) {
-      const job = vals['/v1/tasks/' + encodeURIComponent(id)];
-      if (job) {
-        const existing = _taskJobs.find(j => j.id === id);
-        if (existing) {
-          existing.status = job.status;
-          existing.kind = job.kind;
-          existing.progress = job.progress;
-          existing.model = job.model;
-          existing.provider = job.provider;
-          existing.error = job.error;
-        }
+    for (const j of _taskJobs) {
+      if (!j || !j.id) continue;
+      const job = vals['/v1/tasks/' + encodeURIComponent(j.id)];
+      if (job && job.id) {
+        j.status = job.status;
+        j.kind = job.kind;
+        j.progress = job.progress;
+        j.model = job.model;
+        j.provider = job.provider;
+        j.error = job.error;
       }
     }
     const byPath = (p) => vals[p] || null;
@@ -970,15 +972,31 @@ function renderSystem(sys) {
     }
   }
 }
+async function modelAction(id, action) {
+  try {
+    const res = await fetch('/v1/models/' + encodeURIComponent(id) + '/' + action, {method:'POST', headers:headers()});
+    const text = await res.text();
+    let detail = text;
+    try { const j = JSON.parse(text); detail = j.detail || (j.error && j.error.message) || JSON.stringify(j); } catch(e){}
+    if (!res.ok) throw new Error(detail || res.statusText);
+    $('modelActionMsg').textContent = action + ' ' + id + ': ' + detail;
+    refresh();
+  } catch(e) {
+    $('modelActionMsg').textContent = 'error: ' + (e.message || e);
+  }
+}
+
 function renderModelCatalog(modelsBody) {
   const items = (modelsBody && modelsBody.data) || [];
   if (!items.length) { setHtmlIfChanged('modelCatalog', $('modelCatalog'), '<p class="muted">No models reported.</p>'); return; }
-  const head = ['Model', 'Provider', 'Capabilities', 'Sampling'];
+  const head = ['Model', 'Provider', 'Capabilities', 'Sampling', 'Actions'];
   const body = items.map(m => '<tr>' +
     `<td class="mono">${esc(m.id)}</td><td>${esc(m.provider || '-')}</td>` +
     `<td class="small">${esc((m.capabilities || []).join(', '))}</td>` +
-    `<td class="small mono">${esc(JSON.stringify(m.sampling || {}))}</td></tr>`).join('');
-  setHtmlIfChanged('modelCatalog', $('modelCatalog'), table(head, body));
+    `<td class="small mono">${esc(JSON.stringify(m.sampling || {}))}</td>` +
+    `<td class="small"><button class="secondary" onclick="modelAction('${esc(m.id)}','load')">Load</button> ` +
+    `<button class="secondary" onclick="modelAction('${esc(m.id)}','unload')">Unload</button></td></tr>`).join('');
+  setHtmlIfChanged('modelCatalog', $('modelCatalog'), table(head, body) + '<p id="modelActionMsg" class="muted small"></p>');
 }
 
 route();

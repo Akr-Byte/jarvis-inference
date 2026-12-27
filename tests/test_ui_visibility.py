@@ -87,4 +87,16 @@ def test_task_job_error_rendering_handles_dict_error():
 def test_cancel_task_uses_delete_on_task_endpoint():
     html = _html()
     assert "'DELETE'" in html
-    assert "/v1/tasks/' + encodeURIComponent(id)" in html or "encodeURIComponent(id)" in html
+    assert "/v1/tasks/' + encodeURIComponent(id)" in html or "encodeURIComponent(j.id)" in html
+
+
+def test_task_polling_uses_job_id_not_object():
+    html = _html()
+    assert "for (const j of _taskJobs)" in html
+    assert "encodeURIComponent(j.id)" in html
+
+
+def test_model_catalog_has_load_unload_actions():
+    html = _html()
+    assert "modelAction(" in html
+    assert "/v1/models/' + encodeURIComponent(id) + '/'" in html
