@@ -484,25 +484,10 @@ async def _notify_callback(url: str | None, job: TaskJob) -> None:
             host_header = f"[{host_header}]"
         if port != 443:
             host_header = f"{host_header}:{port}"
-        request_target = quote(parsed.path or "/", safe="/%:@!        host_header = parsed.hostname
-        if ":" in host_header:
-            host_header = f"[{host_header}]"
-        if port != 443:
-            host_header = f"{host_header}:{port}"
-        request_target = parsed.path or "/"
+        request_target = quote(parsed.path or "/", safe="/%:@!$&'()*+,;=-._~")
         if parsed.query:
-            request_target = f"{request_target}?{parsed.query}"'()*+,;=-._~")
-        if parsed.query:
-            request_target = (
-                f"{request_target}?{quote(parsed.query, safe='/?%:@!        host_header = parsed.hostname
-        if ":" in host_header:
-            host_header = f"[{host_header}]"
-        if port != 443:
-            host_header = f"{host_header}:{port}"
-        request_target = parsed.path or "/"
-        if parsed.query:
-            request_target = f"{request_target}?{parsed.query}"\'()*+,;=-._~')}"
-            )
+            query = quote(parsed.query, safe="/?%:@!$&'()*+,;=-._~")
+            request_target = f"{request_target}?{query}"
         request = (
             f"POST {request_target} HTTP/1.1\r\n"
             f"Host: {host_header}\r\n"
