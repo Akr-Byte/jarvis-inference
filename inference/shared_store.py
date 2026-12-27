@@ -3,11 +3,11 @@
 Optional shared backend for multi-worker deployments on one host. SQLite WAL
 coordination is intended for a local filesystem, not arbitrary network mounts.
 
-Global inference capacity is coordinated through transactional, expiring
-admission leases when this store is enabled. Active request maps, asyncio
-semaphores, provider-specific limits and circuit-breaker state remain
-process-local. A future Redis implementation can provide the same lease API
-for multi-host deployments.
+Global and provider concurrency capacity is coordinated through transactional,
+weighted, expiring admission leases when this store is enabled. Active request
+maps, asyncio semaphores, provider health observations and circuit-breaker state
+remain process-local. A future Redis implementation can provide the same lease
+API for multi-host deployments.
 """
 
 from __future__ import annotations
