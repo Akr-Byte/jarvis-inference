@@ -159,6 +159,14 @@ nav a{color:#9aa3b2;text-decoration:none;padding:6px 12px;border-radius:999px;bo
     <h2 style="margin-top:16px">LLM context fill <span class="muted small">(per-model backend slots; admission is capped per provider)</span></h2>
     <div id="sysContext"><p class="muted">Loading…</p></div>
   </section>
+
+  <section class="card">
+    <h2>Runtime &amp; routing</h2>
+    <div id="runtimeError"></div>
+    <div class="grid" id="runtimeTiles"><p class="muted">Loading…</p></div>
+    <h3 style="margin-top:12px">Model roles</h3>
+    <div id="modelRoles"><p class="muted">Loading…</p></div>
+  </section>
   </div>
   <div data-page="tasks" style="display:none">
   <section class="card">
@@ -312,7 +320,7 @@ function renderProviders(providers, sys) {
   if (!entries.length) { setHtmlIfChanged('providers', $('providers'), '<p class="muted">No providers reported.</p>'); return; }
   const ctxByProvider = {};
   for (const c of (sys && sys.context_by_provider) || []) ctxByProvider[c.provider] = c;
-  const head = ['Provider','Type','Health','Circuit','Active','Concurrency limit','Backend slots','Models'];
+  const head = ['Provider','Type','Health','Circuit','Active','Concurrency limit','Backend slots','Models','Last error'];
   const body = entries.map(([name,p]) => {
     const circuit = p.circuit ? (p.circuit.state || (p.circuit.open ? 'open' : 'closed')) : '-';
     const models = Array.isArray(p.models) ? p.models.join(', ') : '-';
@@ -330,7 +338,8 @@ function renderProviders(providers, sys) {
       `<td>${esc(circuit)}</td><td class="num">${fmtInt(p.active_requests)}</td>` +
       `<td class="num">${limit!=null ? fmtInt(limit) : '-'}</td>` +
       `<td class="small">${esc(backendSlots)}</td>` +
-      `<td class="small">${esc(models)}</td></tr>`;
+      `<td class="small">${esc(models)}</td>` +
+      `<td class="small" title="${esc(p.last_error || '')}">${esc(p.last_error ? (String(p.last_error).slice(0, 120) + (p.last_error_at ? ' @ ' + clockTime(p.last_error_at) : '')) : '-')}</td></tr>`;
   }).join('');
   setHtmlIfChanged('providers', $('providers'), table(head, body));
 }
@@ -389,14 +398,30 @@ $('runModelFilter').addEventListener('input', () => { delete _sigs.runs; renderR
 $('runStatusFilter').addEventListener('change', () => { delete _sigs.runs; renderRuns(_lastRuns); });
 function renderModels(stats) {
   const rows = (stats && stats.models) || [];
-  if (!rows.length) { setHtmlIfChanged('models', $('models'), '<p class="muted">No recorded runs yet.</p>'); return; }
-  const head = ['Model','Runs','Total tokens','Completion tokens','Avg latency','Avg tok/s'];
-  const body = rows.map(m => '<tr>' +
-    `<td>${esc(m.model)}</td><td class="num">${fmtInt(m.runs)}</td>` +
-    `<td class="num">${fmtInt(m.total_tokens)}</td><td class="num">${fmtInt(m.completion_tokens)}</td>` +
-    `<td class="num">${m.latency_ms!=null ? Math.round(m.latency_ms)+' ms' : '-'}</td>` +
-    `<td class="num">${fmt1(m.tokens_per_second)}</td></tr>`).join('');
-  setHtmlIfChanged('models', $('models'), table(head, body));
+  const bySource = (stats && stats.by_source) || [];
+  const byKind = (stats && stats.by_kind) || {};
+  let html = '';
+  if (!rows.length) {
+    html += '<p class="muted">No recorded runs yet.</p>';
+  } else {
+    const head = ['Model','Runs','Total tokens','Completion tokens','Avg latency','Avg tok/s'];
+    const body = rows.map(m => '<tr>' +
+      `<td>${esc(m.model)}</td><td class="num">${fmtInt(m.runs)}</td>` +
+      `<td class="num">${fmtInt(m.total_tokens)}</td><td class="num">${fmtInt(m.completion_tokens)}</td>` +
+      `<td class="num">${m.latency_ms!=null ? Math.round(m.latency_ms)+' ms' : '-'}</td>` +
+      `<td class="num">${fmt1(m.tokens_per_second)}</td></tr>`).join('');
+    html += table(head, body);
+  }
+  const kindEntries = Object.entries(byKind).sort((a,b)=> (b[1]||0)-(a[1]||0));
+  if (kindEntries.length) {
+    html += '<h3 style="margin-top:12px">Request mix</h3>';
+    html += table(['Kind','Runs'], kindEntries.map(([k,v]) => `<tr><td>${esc(k)}</td><td class="num">${fmtInt(v)}</td></tr>`).join(''));
+  }
+  if (bySource.length) {
+    html += '<h3 style="margin-top:12px">Top sources</h3>';
+    html += table(['Source','Runs','Total tokens'], bySource.slice(0,10).map(s => `<tr><td>${esc(s.source||'unknown')}</td><td class="num">${fmtInt(s.runs)}</td><td class="num">${fmtInt(s.total_tokens)}</td></tr>`).join(''));
+  }
+  setHtmlIfChanged('models', $('models'), html);
 }
 function renderSd(sd, imageRuns) {
   const el = $('sdStatus');
@@ -579,7 +604,8 @@ async function refresh() {
       '/v1/inference/system-stats',
       '/v1/capabilities',
       '/v1/inference/audio-status',
-      '/v1/benchmarks'
+      '/v1/benchmarks',
+      '/v1/model-roles'
     ];
     // The full runs list is only fetched when the Runs page is active;
     // other pages avoid the extra request on every poll.
@@ -630,6 +656,7 @@ async function refresh() {
     const audio = byPath('/v1/inference/audio-status');
     const benchmarks = byPath('/v1/benchmarks');
     const usage = byPath('/v1/usage/budget');
+    const modelRoles = byPath('/v1/model-roles');
 
     const panelFor = {
       '/v1/inference/status': 'activeError',
@@ -637,6 +664,7 @@ async function refresh() {
       '/v1/inference/sd-status': 'sdError',
       '/v1/providers': 'providerError',
       '/v1/inference/system-stats': 'sysError',
+      '/v1/model-roles': 'runtimeError',
       runsPath: 'runsError'
     };
     for (const r of rejected) {
@@ -651,7 +679,7 @@ async function refresh() {
     else { badge.className='badge warn'; badge.textContent='unreachable'; }
     if (unauthorized && !status && !stats) {
       const msg = '<p class="muted">Enter the API key above to load dashboard data.</p>';
-      ['active','capabilities','audioStatus','providers','runs','recentRuns','models','sdStatus','modelCatalog','sysTiles','sysContext','benchmarks','usageBudget','taskJobs'].forEach(id => {
+      ['active','capabilities','audioStatus','providers','runs','recentRuns','models','sdStatus','modelCatalog','sysTiles','sysContext','runtimeTiles','modelRoles','benchmarks','usageBudget','taskJobs'].forEach(id => {
         const el = $(id); if (el && el.innerHTML.includes('Loading')) setHtmlIfChanged('auth-'+id, el, msg);
       });
     }
@@ -663,6 +691,7 @@ async function refresh() {
     if (sd || imgRuns) renderSd(sd, imgRuns ? imgRuns.items || [] : []);
     if (models) { renderModelList(models); renderModelCatalog(models); }
     if (sys) renderSystem(sys);
+    if (status || sys || modelRoles) renderRuntime(status, sys, modelRoles);
     if (caps) renderCapabilities(caps);
     if (audio) renderAudioStatus(audio);
     if (benchmarks) renderBenchmarks(benchmarks);
@@ -925,6 +954,55 @@ function sysTile(label, value, pct) {
     ? '<div class="bar"><div style="width:' + Math.max(0, Math.min(100, pct)) + '%"></div></div>' : '';
   return '<div class="card" style="padding:12px"><div class="label">' + esc(label) + '</div><div style="font-size:20px;font-weight:700;margin-top:4px">' + value + '</div>' + bar + '</div>';
 }
+function fmtUptime(sec){
+  sec = Math.max(0, Number(sec||0));
+  const d = Math.floor(sec/86400), h = Math.floor((sec%86400)/3600), m = Math.floor((sec%3600)/60), s = Math.floor(sec%60);
+  if (d>0) return d+'d '+h+'h '+m+'m';
+  if (h>0) return h+'h '+m+'m '+s+'s';
+  if (m>0) return m+'m '+s+'s';
+  return s+'s';
+}
+function renderRuntime(statusBody, sys, modelRoles) {
+  const svc = (sys && sys.service) || (statusBody && statusBody.service) || {};
+  const runtime = (statusBody && statusBody.runtime) || {};
+  const engine = (statusBody && statusBody.engine_runtime) || {};
+  const resources = (statusBody && statusBody.resources) || {};
+  const tiles = [
+    sysTile('Service', esc(svc.version || '-'), null),
+    sysTile('Uptime', svc.uptime_seconds != null ? fmtUptime(svc.uptime_seconds) : '-', null),
+    sysTile('PID / threads', (svc.pid ?? '-') + ' / ' + ((sys && sys.process && sys.process.threads) ?? '-'), null),
+    sysTile('Queue', fmtInt(runtime.queue_depth) + ' / ' + fmtInt(runtime.queue_limit) + ' queued', runtime.queue_limit ? (runtime.queue_depth/runtime.queue_limit*100) : null),
+    sysTile('Active', fmtInt(runtime.active_requests) + ' / ' + fmtInt(runtime.max_concurrent_requests), runtime.max_concurrent_requests ? (runtime.active_requests/runtime.max_concurrent_requests*100) : null),
+    sysTile('Backend', esc(runtime.backend || engine.mode || '-'), null),
+  ];
+  if (engine.mode) {
+    tiles.push(sysTile('Engine ready', engine.ready ? 'yes' : 'no', engine.ready ? 100 : 0));
+    if (engine.loaded_model) tiles.push(sysTile('Loaded model', esc(engine.loaded_model), null));
+  }
+  if (resources.memory_budget_gb != null) {
+    tiles.push(sysTile('Admission memory', fmt1(resources.admission_memory_available_gb) + ' / ' + fmt1(resources.memory_budget_gb) + ' GiB', resources.memory_budget_gb ? (resources.admission_memory_available_gb/resources.memory_budget_gb*100) : null));
+  }
+  setHtmlIfChanged('runtimeTiles', $('runtimeTiles'), tiles.join(''));
+
+  const roles = (modelRoles && modelRoles.roles) || {};
+  const defaults = (modelRoles && modelRoles.workload_defaults) || {};
+  const roleRows = Object.keys(roles).sort().map(k => {
+    const v = roles[k];
+    const configured = v && v.configured;
+    const resolved = v && v.resolved;
+    return '<tr><td class="mono">' + esc(k) + '</td><td class="mono">' + esc(configured ?? '-') + '</td><td class="mono">' + esc(resolved ?? '-') + '</td><td>' + ((v && v.available) ? 'yes' : 'no') + '</td></tr>';
+  }).join('');
+  const defRows = Object.keys(defaults).sort().map(k => {
+    const d = defaults[k] || {};
+    return '<tr><td class="mono">' + esc(k) + '</td><td class="mono">' + esc(d.role ?? '-') + '</td><td class="mono">' + esc(d.policy ?? '-') + '</td></tr>';
+  }).join('');
+  let html = '';
+  html += '<div class="small muted" style="margin-bottom:6px">Roles resolve requested workload/role to a concrete model. Policies enforce local/hosted constraints.</div>';
+  html += table(['Role', 'Configured', 'Resolved model', 'Available'], roleRows || '<tr><td colspan="4" class="muted">No roles reported.</td></tr>');
+  html += '<h3 style="margin-top:12px">Workload defaults</h3>';
+  html += table(['Workload', 'Role', 'Policy'], defRows || '<tr><td colspan="3" class="muted">No workload defaults reported.</td></tr>');
+  setHtmlIfChanged('modelRoles', $('modelRoles'), html);
+}
 function renderSystem(sys) {
   if (!sys) return;
   const cpu = sys.cpu || {}, mem = sys.memory || {}, gpu = sys.gpu, ctx = sys.context || {};
@@ -952,9 +1030,12 @@ function renderSystem(sys) {
     sysTile('Context fill (all slots)', aggFillPct != null ? aggFillPct + '%' : '-', aggFillPct),
   ];
   setHtmlIfChanged('sysTiles', $('sysTiles'), tiles.join(''));
-  const strip = 'CPU <strong>' + (cpu.percent ?? '-') + '%</strong> · RAM ' + (mem.percent ?? '-') + '% · '
+  const svc = sys.service || {};
+  const uptime = svc.uptime_seconds != null ? (' · up ' + fmtUptime(svc.uptime_seconds)) : '';
+  const ver = svc.version ? ('v' + esc(svc.version)) : '';
+  const strip = (ver ? '<strong>' + ver + '</strong> · ' : '') + 'CPU <strong>' + (cpu.percent ?? '-') + '%</strong> · RAM ' + (mem.percent ?? '-') + '% · '
     + (gpu ? 'GPU ' + gpu.utilization_pct + '% · VRAM ' + fmtBytes(gpu.memory_used_mb * 1024 * 1024) : 'no GPU metrics')
-    + ' · ctx ' + (aggFillPct ?? '-') + '%';
+    + ' · ctx ' + (aggFillPct ?? '-') + '%' + uptime;
   setHtmlIfChanged('sysStrip', $('sysStrip'), '<p class="small">' + strip + '</p>');
   const slotHead = ['Slot', 'State', 'n_ctx', 'Used tokens', 'Fill'];
   const slotRows = (slots) => slots.map(s => '<tr><td class="num">' + esc(s.slot_id ?? '-') + '</td><td>' + (s.is_processing ? 'processing' : 'idle') + '</td><td class="num">' + fmtInt(s.n_ctx) + '</td><td class="num">' + fmtInt(s.used_tokens) + '</td><td><div class="bar" style="min-width:120px"><div style="width:' + (s.fill_pct || 0) + '%"></div></div> <span class="small">' + (s.fill_pct ?? '-') + '%</span></td></tr>').join('');

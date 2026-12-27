@@ -9,6 +9,12 @@ from inference.provider_config import parse_provider_document
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def _compose_default(value: str) -> str:
+    """Read a Compose ${VAR:-default} without requiring environment variables."""
+    match = re.fullmatch(r"\$\{[A-Z_][A-Z_0-9]*:-([^}]+)\}", value)
+    return match.group(1) if match else value
+
+
 def test_production_deployment_layout_is_minimal() -> None:
     assert (ROOT / "docker-compose.yml").is_file()
     assert sorted(p.name for p in ROOT.glob("docker-compose*.yml")) == [
@@ -174,8 +180,11 @@ def test_remote_gateway_configuration_is_documented() -> None:
     assert any(port.startswith("127.0.0.1:8085:8080") for port in llama["ports"])
     assert "LLAMACPP_THREADS=8" in llama["environment"]
     assert "LLAMACPP_BATCH_THREADS=8" in llama["environment"]
-    assert llama["mem_limit"] == "16g"
-    assert "LLAMA_CTX_SIZE=131072" in llama["environment"]  # Gemma 3: 128K context
+    assert _compose_default(llama["mem_limit"]) == "16g"
+    ctx = next(e for e in llama["environment"] if e.startswith("LLAMA_CTX_SIZE=")).split("=", 1)[1]
+    assert (
+        _compose_default(ctx) == "32768"
+    )  # small/newsroom role: 32k default (override via SMALL_CTX_SIZE)
     assert llama["pids_limit"] == 256
     assert llama["healthcheck"]["start_period"] == "120s"
     assert gateway["environment"]["MAX_LOADED_MODELS"] == "1"
@@ -209,7 +218,7 @@ def test_two_chat_engine_topology_small_plus_coding() -> None:
     assert "LLAMA_ALIAS=gemma3-4b" in small["environment"]
     assert "LLAMA_MODEL=/models/gemma3-4b/gemma-3-4b-it-Q4_K_M.gguf" in small["environment"]
     assert "LLAMACPP_REASONING=off" in small["environment"]
-    assert small["mem_limit"] == "16g"
+    assert _compose_default(small["mem_limit"]) == "16g"
 
     moe = services["llama-moe-server"]
     assert moe["profiles"] == ["moe"]
@@ -220,7 +229,7 @@ def test_two_chat_engine_topology_small_plus_coding() -> None:
     assert "LLAMACPP_REASONING=off" in moe["environment"]
     assert "LLAMACPP_REASONING_FORMAT=none" in moe["environment"]
     assert "LLAMACPP_CACHE_RAM_MIB=8192" in moe["environment"]
-    assert moe["mem_limit"] == "48g"
+    assert _compose_default(moe["mem_limit"]) == "32g"
     # Per-slot context with parallel=4: entrypoint passes
     # --ctx-size = CTX_SIZE x PARALLEL, so 65536 x 4 keeps total KV at the
     # previous single-slot budget (262144 tokens) while giving coding
@@ -234,8 +243,14 @@ def test_two_chat_engine_topology_small_plus_coding() -> None:
     assert "LLAMACPP_KV_UNIFIED=true" in moe["environment"]
     assert not any("LLAMACPP_SPEC_TYPE" in e for e in moe["environment"])
     assert not any("LLAMACPP_SPEC_TYPE" in e for e in small["environment"])
-    assert "LLAMACPP_PARALLEL=2" in small["environment"]
-    assert "LLAMACPP_CACHE_RAM_MIB=8192" in small["environment"]
+    small_parallel = next(
+        e for e in small["environment"] if e.startswith("LLAMACPP_PARALLEL=")
+    ).split("=", 1)[1]
+    small_cache = next(
+        e for e in small["environment"] if e.startswith("LLAMACPP_CACHE_RAM_MIB=")
+    ).split("=", 1)[1]
+    assert _compose_default(small_parallel) == "2"
+    assert _compose_default(small_cache) == "2048"  # small/newsroom role: reduced from 8GiB
     assert "LLAMACPP_REASONING=off" in small["environment"]
     assert "mellum-2.1-thinking" in str(moe["environment"])
 
@@ -263,7 +278,7 @@ def test_ocr_and_sdxl_are_in_both_canonical_deployments() -> None:
         services = compose["services"]
         assert "ocr-server" in services
         assert "sd-server" in services
-        assert services["ocr-server"]["mem_limit"] == "384m"
+        assert _compose_default(services["ocr-server"]["mem_limit"]) == "384m"
         assert services["ocr-server"]["read_only"] is True
         assert services["sd-server"]["profiles"] == ["image-generation"]
     app = (ROOT / "modules" / "ocr-server" / "app.py").read_text(encoding="utf-8")

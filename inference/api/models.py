@@ -406,7 +406,15 @@ async def inference_status(
     authorization: str | None = Header(default=None),
 ) -> dict[str, object]:
     await _auth(_bearer(authorization), request)
+    from importlib.metadata import PackageNotFoundError
+    from importlib.metadata import version as package_version
+
+    try:
+        ver = package_version("jarvis-inference")
+    except PackageNotFoundError:
+        ver = "0.0.0.dev0"
     return {
+        "service": {"name": "jarvis-inference", "version": ver},
         "runtime": scheduler.status(),
         "engine_runtime": runtime.status(),
         "model_registry": registry_status(),

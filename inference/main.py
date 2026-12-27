@@ -409,10 +409,20 @@ async def _inference_error_handler(request: Request, exc: InferenceError):
     )
 
 
+_UI_HTML: str | None = None
+
+
+def _ui_html() -> str:
+    global _UI_HTML
+    if _UI_HTML is None:
+        from pathlib import Path
+
+        html_path = Path(__file__).parent / "static" / "ui.html"
+        _UI_HTML = html_path.read_text(encoding="utf-8")
+    return _UI_HTML
+
+
 @app.get("/", response_class=HTMLResponse)
 @app.get("/ui", response_class=HTMLResponse)
 async def ui() -> HTMLResponse:
-    from pathlib import Path
-
-    html_path = Path(__file__).parent / "static" / "ui.html"
-    return HTMLResponse(html_path.read_text(encoding="utf-8"))
+    return HTMLResponse(_ui_html())
