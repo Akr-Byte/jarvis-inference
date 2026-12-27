@@ -210,9 +210,7 @@ async def test_task_execution_does_not_fall_back_when_shared_store_is_unavailabl
     _MEMORY[job.id] = job.model_dump(mode="json")
     _INPUTS[job.id] = {"kind": "chat", "input": {"messages": []}}
     monkeypatch.setattr("inference.task_jobs._store", lambda: None)
-    monkeypatch.setattr(
-        "inference.task_jobs.shared_store_path", lambda: "/tmp/inference.sqlite"
-    )
+    monkeypatch.setattr("inference.task_jobs.shared_store_path", lambda: "/tmp/inference.sqlite")
     try:
         await manager._execute(job.id)
         assert _MEMORY[job.id]["status"] == "queued"
