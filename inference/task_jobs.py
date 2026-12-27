@@ -429,12 +429,7 @@ def _require_local_service_provider(model: str, kind: str) -> None:
 
 
 async def _notify_callback(url: str | None, job: TaskJob) -> None:
-    """Deliver callbacks over HTTPS while pinning the validated DNS result.
-
-    Resolving a hostname for validation and then letting an HTTP client resolve it
-    again permits DNS-rebinding SSRF. Connect to the validated public IP directly,
-    while retaining the original hostname for TLS SNI and certificate validation.
-    """
+    """Deliver callbacks over HTTPS to a pinned, globally routable address."""
     if not url:
         return
     if any(ord(character) < 0x20 or ord(character) == 0x7F for character in url):
@@ -452,9 +447,19 @@ async def _notify_callback(url: str | None, job: TaskJob) -> None:
         ):
             return
         port = parsed.port or 443
+        try:
+            host_ip = ipaddress.ip_address(parsed.hostname)
+        except ValueError:
+            tls_hostname = parsed.hostname.encode("idna").decode("ascii")
+            host_header = tls_hostname
+        else:
+            tls_hostname = host_ip.compressed
+            host_header = (
+                f"[{host_ip.compressed}]" if host_ip.version == 6 else host_ip.compressed
+            )
         addresses = await asyncio.to_thread(
             socket.getaddrinfo,
-            parsed.hostname,
+            tls_hostname,
             port,
             type=socket.SOCK_STREAM,
         )
@@ -462,7 +467,7 @@ async def _notify_callback(url: str | None, job: TaskJob) -> None:
         for item in addresses:
             address = ipaddress.ip_address(item[4][0])
             if not address.is_global:
-                logger.warning("task callback blocked for non-public address: %s", parsed.hostname)
+                logger.warning("task callback blocked for non-public address: %s", tls_hostname)
                 return
             resolved.append(str(address))
         if not resolved:
@@ -479,15 +484,13 @@ async def _notify_callback(url: str | None, job: TaskJob) -> None:
             "usage": job.usage.model_dump(mode="json"),
         }
         body = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-        host_header = parsed.hostname.encode("idna").decode("ascii")
-        if ":" in host_header:
-            host_header = f"[{host_header}]"
         if port != 443:
             host_header = f"{host_header}:{port}"
         request_target = quote(parsed.path or "/", safe="/%:@!$&'()*+,;=-._~")
         if parsed.query:
-            query = quote(parsed.query, safe="/?%:@!$&'()*+,;=-._~")
-            request_target = f"{request_target}?{query}"
+            request_target = (
+                f"{request_target}?{quote(parsed.query, safe='/?%:@!$&'()*+,;=-._~')}"
+            )
         request = (
             f"POST {request_target} HTTP/1.1\r\n"
             f"Host: {host_header}\r\n"
@@ -501,7 +504,7 @@ async def _notify_callback(url: str | None, job: TaskJob) -> None:
                 host=pinned_ip,
                 port=port,
                 ssl=ssl.create_default_context(),
-                server_hostname=parsed.hostname,
+                server_hostname=tls_hostname,
             )
             writer.write(request)
             await writer.drain()
