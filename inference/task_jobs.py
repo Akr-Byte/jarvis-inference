@@ -1037,6 +1037,18 @@ class TaskManager:
 
                 request_task = asyncio.current_task()
 
+                def fail_task_if_lease_lost() -> None:
+                    current = _load(job_id)
+                    if current is not None and current.status not in _TERMINAL:
+                        current.status = "failed"
+                        current.error = {
+                            "code": "SHARED_ADMISSION_LEASE_LOST",
+                            "message": "Shared admission lease could not be renewed",
+                            "retryable": True,
+                        }
+                        current.completed_at = datetime.now(UTC)
+                        _save(current)
+
                 async def renew() -> None:
                     while True:
                         await asyncio.sleep(max(5.0, ttl / 3.0))
@@ -1047,11 +1059,13 @@ class TaskManager:
                                         "task admission lease expired before renewal: %s",
                                         scope,
                                     )
+                                    fail_task_if_lease_lost()
                                     if request_task is not None and not request_task.done():
                                         request_task.cancel()
                                     return
                         except Exception:
                             logger.exception("failed to renew task admission lease: %s", job_id)
+                            fail_task_if_lease_lost()
                             if request_task is not None and not request_task.done():
                                 request_task.cancel()
                             return
