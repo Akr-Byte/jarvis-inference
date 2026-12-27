@@ -9,8 +9,8 @@ import pytest
 from inference.config import _validate_limits, settings
 from inference.errors import InferenceError
 from inference.provider_config import ProviderConfigError, parse_provider_document
-from inference.task_contracts import TaskRequest
 from inference.shared_store import SharedStore
+from inference.task_contracts import TaskRequest
 from inference.task_jobs import TaskManager
 
 
