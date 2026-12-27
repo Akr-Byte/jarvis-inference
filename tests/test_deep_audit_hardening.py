@@ -37,6 +37,7 @@ def _provider_document(timeout: float) -> dict:
         "models": {"local-chat": {"provider": "local"}},
     }
 
+
 @pytest.mark.parametrize("value", [math.nan, math.inf, -math.inf])
 def test_provider_timeout_rejects_non_finite_values(value: float) -> None:
     with pytest.raises(ProviderConfigError, match="positive number"):
