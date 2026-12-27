@@ -461,6 +461,8 @@ class TaskManager:
         self._closed = True
         self._execution_limit = asyncio.Semaphore(max(1, min(4, settings.max_concurrent_requests)))
         self._retention_task: asyncio.Task[None] | None = None
+        self._last_shared_poll = 0.0
+        self._last_stale_recovery = 0.0
 
     def start(self) -> None:
         if self._workers and all(not worker.done() for worker in self._workers):
@@ -815,7 +817,43 @@ class TaskManager:
 
     async def _work(self) -> None:
         while True:
-            job_id = await self._queue.get()
+            from_local_queue = True
+            try:
+                job_id = await asyncio.wait_for(self._queue.get(), timeout=1.0)
+            except TimeoutError:
+                from_local_queue = False
+                store = _store()
+                if store is None:
+                    continue
+                now = asyncio.get_running_loop().time()
+                if now - self._last_stale_recovery >= 15.0:
+                    self._last_stale_recovery = now
+                    try:
+                        stale_after = max(60.0, settings.queue_timeout_seconds + 30.0)
+                        recovered = await asyncio.to_thread(
+                            store.recover_stale_tasks, stale_after
+                        )
+                        for recovered_id in recovered:
+                            await asyncio.to_thread(store.settle_budget, recovered_id, 0)
+                            self._delete_recovered_task_input(recovered_id)
+                            running = self._running.get(recovered_id)
+                            if running is not None:
+                                running.cancel()
+                            recovered_job = self.get(recovered_id, None)
+                            if recovered_job is not None:
+                                await self._record_run(recovered_job)
+                    except Exception:
+                        logger.warning("stale task recovery scan failed", exc_info=True)
+                if now - self._last_shared_poll < 1.0:
+                    continue
+                self._last_shared_poll = now
+                try:
+                    job_id = await asyncio.to_thread(store.next_queued_task_id)
+                except Exception:
+                    logger.warning("durable task queue poll failed", exc_info=True)
+                    continue
+                if job_id is None:
+                    continue
             try:
                 task = asyncio.create_task(self._execute(job_id), name=f"task-{job_id}")
                 self._running[job_id] = task
@@ -837,11 +875,17 @@ class TaskManager:
                         }
                         stranded.completed_at = datetime.now(UTC)
                         _save(stranded)
+                        _delete_input(job_id)
                         await self._record_run(stranded)
                 finally:
                     self._running.pop(job_id, None)
             finally:
-                self._queue.task_done()
+                if from_local_queue:
+                    self._queue.task_done()
+
+    @staticmethod
+    def _delete_recovered_task_input(job_id: str) -> None:
+        _delete_input(job_id)
 
     @asynccontextmanager
     async def _shared_admission(self, job_id: str, request: TaskRequest | None = None):
