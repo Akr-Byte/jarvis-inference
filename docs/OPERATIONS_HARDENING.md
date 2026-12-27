@@ -84,6 +84,8 @@ state is a hard availability requirement.
 
 ## Numeric configuration
 
-Provider timeout/recovery values and runtime memory/time limits must be finite
-and positive. NaN and infinity are rejected during configuration parsing or
-startup rather than reaching timeout and resource-admission code.
+Provider timeout/recovery values and runtime memory/time limits must be finite.
+Values representing active timeouts/capacities must also be positive; documented
+zero sentinels (for example, disabled rate limiting and optional model-memory
+estimates) remain valid. NaN and infinity are rejected during configuration
+parsing or startup rather than reaching timeout and resource-admission code.
