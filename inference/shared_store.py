@@ -295,43 +295,53 @@ class SharedStore:
         with _lock:
             assert self._conn
             self._conn.execute("BEGIN IMMEDIATE")
-            rows = self._conn.execute(
-                "SELECT key,value,updated_at FROM kv WHERE key LIKE 'inference_task:%'"
-            ).fetchall()
-            terminal: list[tuple[str, float]] = []
-            for key, raw, updated_at in rows:
-                try:
-                    job = json.loads(raw)
-                    updated = float(updated_at)
-                except (TypeError, ValueError, OverflowError):
-                    continue
-                if isinstance(job, dict) and job.get("status") in {
-                    "succeeded",
-                    "failed",
-                    "cancelled",
-                }:
-                    terminal.append((str(key), updated))
-            terminal.sort(key=lambda item: item[1])
-            cutoff = now - max(1, retention_seconds)
-            recent_count = sum(1 for _key, updated_at in terminal if updated_at >= cutoff)
-            excess = max(0, recent_count - max(1, max_terminal_records))
-            for key, updated_at in terminal:
-                if updated_at >= cutoff and excess <= 0:
-                    continue
-                task_id = key.removeprefix("inference_task:")
-                self._conn.execute("DELETE FROM kv WHERE key=?", (key,))
-                self._conn.execute(
-                    "DELETE FROM kv WHERE key=?", (f"inference_task_input:{task_id}",)
+            try:
+                prefix = "inference_task:"
+                rows = self._conn.execute(
+                    "SELECT key,value,updated_at FROM kv "
+                    "WHERE substr(key,1,?)=?",
+                    (len(prefix), prefix),
+                ).fetchall()
+                terminal: list[tuple[str, float]] = []
+                for key, raw, updated_at in rows:
+                    try:
+                        job = json.loads(raw)
+                        updated = float(updated_at)
+                    except (TypeError, ValueError, OverflowError):
+                        continue
+                    if isinstance(job, dict) and job.get("status") in {
+                        "succeeded",
+                        "failed",
+                        "cancelled",
+                    }:
+                        terminal.append((str(key), updated))
+                terminal.sort(key=lambda item: item[1])
+                cutoff = now - max(1, retention_seconds)
+                recent_count = sum(
+                    1 for _key, updated_at in terminal if updated_at >= cutoff
                 )
-                removed_tasks += 1
-                if updated_at >= cutoff:
-                    excess -= 1
-            cursor = self._conn.execute(
-                "DELETE FROM kv WHERE key LIKE 'idempotency:%' AND updated_at < ?",
-                (now - max(1, idempotency_retention_seconds),),
-            )
-            removed_keys = max(0, cursor.rowcount)
-            self._conn.commit()
+                excess = max(0, recent_count - max(1, max_terminal_records))
+                for key, updated_at in terminal:
+                    if updated_at >= cutoff and excess <= 0:
+                        continue
+                    task_id = key.removeprefix(prefix)
+                    self._conn.execute("DELETE FROM kv WHERE key=?", (key,))
+                    self._conn.execute(
+                        "DELETE FROM kv WHERE key=?",
+                        (f"inference_task_input:{task_id}",),
+                    )
+                    removed_tasks += 1
+                    if updated_at >= cutoff:
+                        excess -= 1
+                cursor = self._conn.execute(
+                    "DELETE FROM kv WHERE key LIKE 'idempotency:%' AND updated_at < ?",
+                    (now - max(1, idempotency_retention_seconds),),
+                )
+                removed_keys = max(0, cursor.rowcount)
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
         return {"tasks": removed_tasks, "idempotency_keys": removed_keys}
 
     def kv_list(self, prefix: str) -> dict[str, Any]:
