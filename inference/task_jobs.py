@@ -545,10 +545,8 @@ class TaskManager:
                         except (TypeError, ValueError):
                             heartbeat_age = float("inf")
                         stale_after = max(60.0, settings.queue_timeout_seconds + 30.0)
-                        if (
-                            job.metadata.get("worker_id") != previous_worker_id
-                            and heartbeat_age <= stale_after
-                        ):
+                        owner = job.metadata.get("worker_id")
+                        if owner and owner != previous_worker_id and heartbeat_age <= stale_after:
                             continue
                         try:
                             store.settle_budget(job.id, 0)
