@@ -61,10 +61,10 @@ inference engine:
   probed llama.cpp options.
 - `GET /v1/model-registry` and `GET /v1/models/{id}` — authenticated discovered, registered,
   available and loaded model metadata.
-- `POST /v1/models/{id}/load` and `/unload` — authenticated idle-only managed model lifecycle.
+- `POST /v1/models/{id}/load` and `/v1/models/{id}/unload` — authenticated idle-only managed model lifecycle.
 - `GET /health` and `GET /ready` — liveness and readiness probes.
 - `GET /metrics` — Prometheus metrics.
-- `GET /` (also `/ui`) — live dashboard: running tasks with age, source client, ~tokens and ~tok/s, queue/slot usage, recorded token totals and recent runs (paste the API key once; it stays in the browser).
+- `GET /` (also `/ui`) — live dashboard: running requests with age, source attribution, ~tokens and ~tok/s, queue/slot usage, recorded token totals and recent runs (paste the API key once; it stays in the browser). The dashboard also shows provider health/circuit/concurrency, model/runtime/system stats, capability advertisement, audio (TTS/whisper) status, benchmark summaries, usage budget, and a Tasks page to submit/cancel unified tasks.
 - Run records carry a `source` attribution classified from the client User-Agent product token (`newsroom`, `ai-stack`, `forge`, `jarvis-cli`, `opencode`, …); `/stats` reports weighted decode/prefill tok/s plus `by_source`/`by_kind` breakdowns (embeddings excluded from generation rates).
 - Optional MoE quality route (`nemotron-30b-a3b`, compose profile `moe`, off by default) and per-route `sampling` defaults in `config/providers.yaml` (applied only when the client omits a key). `scripts/golden_bench.py` runs the golden case set (chat/JSON/tool/needle/Bengali) with TTFT + tok/s per case for A/B decisions.
 
@@ -328,7 +328,7 @@ For multiple manually registered GGUFs, configure `LLAMACPP_MODEL_MAP` with semi
 active or queued. Runtime
 switching is serialized and rejected while requests are active or queued. Authenticated operators
 can inspect `/v1/model-registry`, `/v1/runtime/status`, `/v1/runtime/capabilities`, and
-`/v1/models/{id}`; load and unload use `POST /v1/models/{id}/load` and `/unload`. Discovery reports
+`/v1/models/{id}`; load and unload use `POST /v1/models/{id}/load` and `/v1/models/{id}/unload`. Discovery reports
 on-disk models separately from registered, available and loaded models. Optional flags and cache
 telemetry are reported honestly; cache hit counts are not inferred.
 
@@ -702,7 +702,7 @@ docker compose restart llama-small-server jarvis-inference
 #### Changing the mounted model while the stack is running
 
 `llama-server` (the engine binary) loads exactly one GGUF when its process starts. The gateway's
-`/v1/models/{id}/load` and `/unload` endpoints require native managed mode
+`/v1/models/{id}/load` and `/v1/models/{id}/unload` endpoints require native managed mode
 (`LLAMACPP_MANAGED` enabled in `inference/config.py`), which the default Compose stack does not use because
 the engine runs in its own container. Therefore there is **no hot swap**: restart the engine
 container after changing the model. The gateway itself normally does not need a restart.

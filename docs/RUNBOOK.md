@@ -50,7 +50,7 @@ docker compose logs --tail=100 llama-small-server
 ```
 
 `llama-server` loads exactly one GGUF when its process starts. The gateway lifecycle endpoints
-(`/v1/models/{id}/load` and `/unload`) are disabled in this profile because `LLAMACPP_MANAGED=false`
+(`/v1/models/{id}/load` and `/v1/models/{id}/unload`) are disabled in this profile because `LLAMACPP_MANAGED=false`
 is set for the gateway, so **changing models requires restarting the engine container**. The
 gateway normally does not need a restart as long as the public alias stays the same.
 
