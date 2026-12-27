@@ -10,6 +10,7 @@ import json
 import logging
 import os
 import socket
+import ssl
 import uuid
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
@@ -424,19 +425,42 @@ def _require_local_service_provider(model: str, kind: str) -> None:
 
 
 async def _notify_callback(url: str | None, job: TaskJob) -> None:
+    """Deliver callbacks over HTTPS while pinning the validated DNS result.
+
+    Resolving a hostname for validation and then letting an HTTP client resolve it
+    again permits DNS-rebinding SSRF. Connect to the validated public IP directly,
+    while retaining the original hostname for TLS SNI and certificate validation.
+    """
     if not url:
         return
+    writer: asyncio.StreamWriter | None = None
     try:
         parsed = urlsplit(url)
-        if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
-            return
-        addresses = await asyncio.to_thread(
-            socket.getaddrinfo, parsed.hostname, parsed.port or 443, type=socket.SOCK_STREAM
-        )
-        if not addresses or any(
-            not ipaddress.ip_address(item[4][0]).is_global for item in addresses
+        if (
+            parsed.scheme != "https"
+            or not parsed.hostname
+            or parsed.username
+            or parsed.password
+            or parsed.fragment
         ):
             return
+        port = parsed.port or 443
+        addresses = await asyncio.to_thread(
+            socket.getaddrinfo,
+            parsed.hostname,
+            port,
+            type=socket.SOCK_STREAM,
+        )
+        resolved: list[str] = []
+        for item in addresses:
+            address = ipaddress.ip_address(item[4][0])
+            if not address.is_global:
+                logger.warning("task callback blocked for non-public address: %s", parsed.hostname)
+                return
+            resolved.append(str(address))
+        if not resolved:
+            return
+        pinned_ip = resolved[0]
         payload = {
             "id": job.id,
             "object": job.object,
@@ -447,11 +471,48 @@ async def _notify_callback(url: str | None, job: TaskJob) -> None:
             "error": job.error,
             "usage": job.usage.model_dump(mode="json"),
         }
-        response = await _client().post(url, json=payload, timeout=5.0)
-        if response.status_code >= 400:
-            logger.warning("task callback returned HTTP %s for %s", response.status_code, job.id)
+        body = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        host_header = parsed.hostname
+        if ":" in host_header:
+            host_header = f"[{host_header}]"
+        if port != 443:
+            host_header = f"{host_header}:{port}"
+        request_target = parsed.path or "/"
+        if parsed.query:
+            request_target = f"{request_target}?{parsed.query}"
+        request = (
+            f"POST {request_target} HTTP/1.1\r\n"
+            f"Host: {host_header}\r\n"
+            "Content-Type: application/json\r\n"
+            f"Content-Length: {len(body)}\r\n"
+            "Connection: close\r\n"
+            "User-Agent: jarvis-inference-callback/1\r\n\r\n"
+        ).encode("ascii") + body
+        async with asyncio.timeout(5.0):
+            reader, writer = await asyncio.open_connection(
+                host=pinned_ip,
+                port=port,
+                ssl=ssl.create_default_context(),
+                server_hostname=parsed.hostname,
+            )
+            writer.write(request)
+            await writer.drain()
+            status_line = await reader.readline()
+            try:
+                status_code = int(status_line.split(b" ", 2)[1])
+            except (IndexError, ValueError):
+                raise OSError("invalid HTTP response from task callback")
+            if status_code >= 400:
+                logger.warning("task callback returned HTTP %s for %s", status_code, job.id)
     except Exception:
         logger.warning("task callback delivery failed for %s", job.id, exc_info=True)
+    finally:
+        if writer is not None:
+            writer.close()
+            try:
+                await writer.wait_closed()
+            except OSError:
+                pass
 
 
 class TaskManager:
