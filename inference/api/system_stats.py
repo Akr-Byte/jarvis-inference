@@ -131,21 +131,17 @@ def _gpu_stats_uncached() -> dict | None:
 
 def _gpu_stats() -> dict | None:
     now = time.monotonic()
+    # Serialize refresh as well as reads to avoid concurrent nvidia-smi probes.
     with _GPU_CACHE_LOCK:
-        cached = _GPU_CACHE.get("value")
-        if (
-            cached is not None
-            and (now - float(_GPU_CACHE.get("at") or 0.0)) < _GPU_CACHE_TTL_SECONDS
+        now = time.monotonic()
+        if float(_GPU_CACHE.get("at") or 0.0) and (
+            now - float(_GPU_CACHE["at"]) < _GPU_CACHE_TTL_SECONDS
         ):
-            return cached  # type: ignore[return-value]
-        # Negative cache: don't retry nvidia-smi every second when absent/failing.
-        if cached is None and (now - float(_GPU_CACHE.get("at") or 0.0)) < _GPU_CACHE_TTL_SECONDS:
-            return None
-    value = _gpu_stats_uncached()
-    with _GPU_CACHE_LOCK:
-        _GPU_CACHE["at"] = now
+            return _GPU_CACHE.get("value")  # type: ignore[return-value]
+        value = _gpu_stats_uncached()
+        _GPU_CACHE["at"] = time.monotonic()
         _GPU_CACHE["value"] = value
-    return value
+        return value
 
 
 def _llama_base_url() -> str:
