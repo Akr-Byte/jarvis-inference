@@ -184,7 +184,7 @@ class SharedStore:
     def acquire_admission_lease(
         self, scope: str, owner: str, limit: int, ttl_seconds: float, weight: int = 1
     ) -> bool:
-        """Atomically reserve one shared admission slot until its lease expires."""
+        """Atomically reserve weighted shared capacity until its lease expires."""
         import math
 
         if (
@@ -200,37 +200,48 @@ class SharedStore:
         now = _now()
         with _lock:
             assert self._conn
-            self._conn.execute("BEGIN IMMEDIATE")
-            self._conn.execute("DELETE FROM admission_leases WHERE expires_at <= ?", (now,))
-            existing = self._conn.execute(
-                "SELECT 1 FROM admission_leases WHERE scope=? AND owner=?", (scope, owner)
-            ).fetchone()
-            if existing:
-                used = self._conn.execute(
-                    "SELECT COALESCE(SUM(weight),0) FROM admission_leases WHERE scope=? AND owner<>?",
+            try:
+                self._conn.execute("BEGIN IMMEDIATE")
+                self._conn.execute(
+                    "DELETE FROM admission_leases WHERE expires_at <= ?", (now,)
+                )
+                existing = self._conn.execute(
+                    "SELECT 1 FROM admission_leases WHERE scope=? AND owner=?",
                     (scope, owner),
+                ).fetchone()
+                if existing:
+                    used = self._conn.execute(
+                        "SELECT COALESCE(SUM(weight),0) FROM admission_leases "
+                        "WHERE scope=? AND owner<>?",
+                        (scope, owner),
+                    ).fetchone()[0]
+                    if int(used) + weight > limit:
+                        self._conn.rollback()
+                        return False
+                    self._conn.execute(
+                        "UPDATE admission_leases SET expires_at=?,weight=? "
+                        "WHERE scope=? AND owner=?",
+                        (now + ttl_seconds, weight, scope, owner),
+                    )
+                    self._conn.commit()
+                    return True
+                count = self._conn.execute(
+                    "SELECT COALESCE(SUM(weight),0) FROM admission_leases WHERE scope=?",
+                    (scope,),
                 ).fetchone()[0]
-                if int(used) + weight > limit:
+                if int(count) + weight > limit:
                     self._conn.rollback()
                     return False
                 self._conn.execute(
-                    "UPDATE admission_leases SET expires_at=?,weight=? WHERE scope=? AND owner=?",
-                    (now + ttl_seconds, weight, scope, owner),
+                    "INSERT INTO admission_leases(scope,owner,expires_at,weight) "
+                    "VALUES(?,?,?,?)",
+                    (scope, owner, now + ttl_seconds, weight),
                 )
                 self._conn.commit()
                 return True
-            count = self._conn.execute(
-                "SELECT COALESCE(SUM(weight),0) FROM admission_leases WHERE scope=?", (scope,)
-            ).fetchone()[0]
-            if int(count) + weight > limit:
+            except Exception:
                 self._conn.rollback()
-                return False
-            self._conn.execute(
-                "INSERT INTO admission_leases(scope,owner,expires_at,weight) VALUES(?,?,?,?)",
-                (scope, owner, now + ttl_seconds, weight),
-            )
-            self._conn.commit()
-            return True
+                raise
 
     def renew_admission_lease(self, scope: str, owner: str, ttl_seconds: float) -> bool:
         """Extend a live lease; expired leases cannot be resurrected."""
