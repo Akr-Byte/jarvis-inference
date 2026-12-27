@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import asyncio
 import math
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
 from inference.config import _validate_limits, settings
 from inference.provider_config import ProviderConfigError, parse_provider_document
+from inference.task_contracts import TaskRequest
 from inference.shared_store import SharedStore
 from inference.task_jobs import TaskManager
 
@@ -229,3 +231,47 @@ async def test_retention_loop_prunes_during_quiet_periods(monkeypatch) -> None:
         await manager._retention_loop()
     assert len(store.calls) == 1
     assert store.calls[0]["retention_seconds"] == 4
+
+
+
+def test_task_submission_idempotency_is_atomic_across_store_connections(tmp_path) -> None:
+    path = str(tmp_path / "atomic-submit.sqlite")
+    first = SharedStore(path)
+    second = SharedStore(path)
+    try:
+        def submit(store, task_id):
+            return store.create_task_submission(
+                task_id,
+                {"id": task_id, "status": "queued"},
+                {"input": {"prompt": "hello"}},
+                idempotency_key="idempotency:tenant:request-1",
+                idempotency_value={"id": task_id, "fingerprint": "same"},
+            )
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(
+                pool.map(
+                    lambda args: submit(*args),
+                    [(first, "task-a"), (second, "task-b")],
+                )
+            )
+        assert sum(result is None for result in results) == 1
+        existing = next(result for result in results if result is not None)
+        assert existing["id"] in {"task-a", "task-b"}
+        tasks = first.kv_list("inference_task:")
+        assert len(tasks) == 1
+    finally:
+        first.close()
+        second.close()
+
+
+def test_submit_fails_closed_when_shared_store_is_unavailable(monkeypatch) -> None:
+    from inference.task_jobs import TaskManager
+
+    manager = TaskManager()
+    manager._closed = False
+    monkeypatch.setattr("inference.task_jobs._store", lambda: None)
+    monkeypatch.setattr("inference.task_jobs.shared_store_path", lambda: "/unavailable/store.db")
+    request = TaskRequest(kind="chat", input={"messages": [{"role": "user", "content": "hi"}]})
+    with pytest.raises(Exception, match="SHARED_STORE_UNAVAILABLE"):
+        manager.submit(request, "tenant-a", "test")
