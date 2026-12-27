@@ -441,6 +441,7 @@ def test_task_submission_idempotency_is_atomic_across_store_connections(tmp_path
     first = SharedStore(path)
     second = SharedStore(path)
     try:
+
         def submit(store, task_id):
             return store.create_task_submission(
                 task_id,
