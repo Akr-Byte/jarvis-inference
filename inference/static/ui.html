@@ -461,7 +461,7 @@ function renderCapabilities(cap) {
   const lkeys = ['max_concurrent_requests','max_queue_size','queue_timeout_seconds','chat_timeout_seconds','stream_timeout_seconds','embedding_timeout_seconds','ocr_timeout_seconds','ocr_max_upload_mib','sd_timeout_seconds','tts_timeout_seconds','whisper_timeout_seconds'];
   const lvals = lkeys.filter(k => lim[k] !== undefined).map(k => k + '=' + esc(String(lim[k])));
   if (lvals.length) lines.push('limits: ' + esc(lvals.join(', ')));
-  setHtmlIfChanged('capabilities', $('capabilities'), '<div>' + lines.join('') + '</div>');
+  setHtmlIfChanged('capabilities', $('capabilities'), '<div class="small mono" style="white-space:pre-wrap;line-height:1.7">' + lines.join('\n') + '</div>');
 }
 
 function renderAudioStatus(audio) {
@@ -504,7 +504,7 @@ function renderTaskJobs() {
   if (!_taskJobs.length) { setHtmlIfChanged('taskJobs', $('taskJobs'), '<p class="muted">No tasks submitted.</p>'); return; }
   const head = ['ID','Kind','Status','Progress','Model','Provider','Result','Cancel','Error'];
   const body = _taskJobs.map(j => {
-    const badge = j.status==='succeeded' ? 'ok' : (j.status==='failed'||j.status==='cancelled') ? 'err' : 'warn';
+    const badge = j.status==='succeeded' ? 'ok' : (j.status==='cancelled') ? 'warn' : 'err';
     const err = j.error
       ? (typeof j.error === 'string' ? j.error : (j.error.message || j.error.code || JSON.stringify(j.error)))
       : '-';
