@@ -933,12 +933,12 @@ class TaskManager:
                     try:
                         pending_job = TaskJob.model_validate(pending_finalization)
                     except Exception:
-                        logger.warning("malformed terminal task during finalization poll", exc_info=True)
+                        logger.warning(
+                            "malformed terminal task during finalization poll", exc_info=True
+                        )
                         continue
                     _MEMORY[pending_job.id] = pending_finalization
-                    await self._finalize_terminal_before_execution(
-                        pending_job.id, pending_job
-                    )
+                    await self._finalize_terminal_before_execution(pending_job.id, pending_job)
                     continue
                 try:
                     job_id = await asyncio.to_thread(store.next_queued_task_id)
