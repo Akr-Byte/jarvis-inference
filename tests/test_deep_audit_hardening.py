@@ -70,6 +70,34 @@ def test_prune_task_records_expires_terminal_jobs_and_idempotency_keys(tmp_path)
         store.close()
 
 
+def test_prune_task_records_removes_idempotency_for_pruned_jobs(tmp_path) -> None:
+    store = SharedStore(str(tmp_path / "retention-idempotency.sqlite"))
+    try:
+        store.kv_set("inference_task:old", {"status": "succeeded", "id": "old"})
+        store.kv_set("inference_task_input:old", {"prompt": "payload"})
+        store.kv_set("idempotency:tenant:key", {"id": "old", "fingerprint": "same"})
+        store._conn.execute(
+            "UPDATE kv SET updated_at=1 WHERE key IN (?, ?, ?)",
+            (
+                "inference_task:old",
+                "inference_task_input:old",
+                "idempotency:tenant:key",
+            ),
+        )
+        store._conn.commit()
+        store.prune_task_records(
+            now=1000,
+            retention_seconds=100,
+            idempotency_retention_seconds=5000,
+            max_terminal_records=10,
+        )
+        assert store.kv_get("inference_task:old") is None
+        assert store.kv_get("inference_task_input:old") is None
+        assert store.kv_get("idempotency:tenant:key") is None
+    finally:
+        store.close()
+
+
 def test_prune_task_records_ignores_valid_non_object_json_rows(tmp_path) -> None:
     store = SharedStore(str(tmp_path / "retention-shape.sqlite"))
     try:
