@@ -13,7 +13,7 @@ from inference.errors import InferenceError
 from inference.provider_config import ProviderConfigError, parse_provider_document
 from inference.shared_store import SharedStore
 from inference.task_contracts import TaskJob, TaskRequest
-from inference.task_jobs import TaskManager, _adaptive_batch_parallelism
+from inference.task_jobs import TaskManager, _adaptive_batch_parallelism, _notify_callback
 
 
 def _acquire_shared_lease_in_process(path, barrier, results, owner) -> None:
@@ -451,6 +451,66 @@ async def test_weighted_admission_timeout_includes_waiting_for_gate() -> None:
             await admission.acquire(1, timeout=0.01)
     finally:
         admission._gate.release()
+
+
+@pytest.mark.asyncio
+async def test_callback_connects_to_validated_ip_with_original_tls_hostname(monkeypatch) -> None:
+    calls = {}
+
+    class FakeWriter:
+        def write(self, data):
+            calls["request"] = data
+
+        async def drain(self):
+            return None
+
+        def close(self):
+            calls["closed"] = True
+
+        async def wait_closed(self):
+            return None
+
+    async def open_connection(**kwargs):
+        calls["connection"] = kwargs
+        return asyncio.StreamReader(), FakeWriter()
+
+    reader = asyncio.StreamReader()
+    reader.feed_data(b"HTTP/1.1 204 No Content\\r\\n")
+    reader.feed_eof()
+
+    async def open_connection_with_response(**kwargs):
+        calls["connection"] = kwargs
+        return reader, FakeWriter()
+
+    monkeypatch.setattr(
+        "inference.task_jobs.socket.getaddrinfo",
+        lambda *_args, **_kwargs: [(None, None, None, None, ("93.184.216.34", 443))],
+    )
+    monkeypatch.setattr("inference.task_jobs.asyncio.open_connection", open_connection_with_response)
+    job = TaskJob(id="callback-pin", kind="chat")
+    await _notify_callback("https://callback.example.test/task?x=1", job)
+    assert calls["connection"]["host"] == "93.184.216.34"
+    assert calls["connection"]["server_hostname"] == "callback.example.test"
+    assert b"POST /task?x=1 HTTP/1.1" in calls["request"]
+    assert calls["closed"] is True
+
+
+@pytest.mark.asyncio
+async def test_callback_rejects_private_dns_answers(monkeypatch) -> None:
+    connected = False
+
+    async def open_connection(**_kwargs):
+        nonlocal connected
+        connected = True
+        raise AssertionError("private callback address must not be connected")
+
+    monkeypatch.setattr(
+        "inference.task_jobs.socket.getaddrinfo",
+        lambda *_args, **_kwargs: [(None, None, None, None, ("127.0.0.1", 443))],
+    )
+    monkeypatch.setattr("inference.task_jobs.asyncio.open_connection", open_connection)
+    await _notify_callback("https://callback.example.test/task", TaskJob(kind="chat"))
+    assert connected is False
 
 
 @pytest.mark.asyncio
