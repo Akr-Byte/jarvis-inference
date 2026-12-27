@@ -409,6 +409,34 @@ async def test_weighted_admission_timeout_includes_waiting_for_gate() -> None:
         admission._gate.release()
 
 
+@pytest.mark.asyncio
+async def test_remote_task_cancellation_leaves_input_for_owner(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from inference.task_jobs import TaskManager
+
+    job = SimpleNamespace(
+        id="remote-task",
+        status="running",
+        completed_at=None,
+        metadata={"worker_id": "worker-remote"},
+        model=None,
+    )
+    deleted = []
+    manager = TaskManager()
+    monkeypatch.setattr(manager, "get", lambda _job_id, _tenant: job)
+    monkeypatch.setattr(manager, "_cancel_upstream", lambda _job: asyncio.sleep(0))
+    monkeypatch.setattr("inference.task_jobs._load", lambda _job_id: job)
+    monkeypatch.setattr("inference.task_jobs._save", lambda _job: None)
+    monkeypatch.setattr("inference.task_jobs._delete_input", deleted.append)
+
+    result = manager.cancel(job.id, "tenant-a")
+    await asyncio.sleep(0)
+    assert result is job
+    assert job.status == "cancelled"
+    assert deleted == []
+
+
 def test_task_submission_idempotency_is_atomic_across_store_connections(tmp_path) -> None:
     path = str(tmp_path / "atomic-submit.sqlite")
     first = SharedStore(path)
