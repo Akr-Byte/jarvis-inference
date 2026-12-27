@@ -132,6 +132,49 @@ def test_expired_jobs_do_not_consume_the_recent_record_cap(tmp_path) -> None:
         store.close()
 
 
+def test_durable_queue_poll_finds_queued_tasks_and_ignores_claimed_tasks(tmp_path) -> None:
+    store = SharedStore(str(tmp_path / "durable-queue.sqlite"))
+    try:
+        store.kv_set("inference_task:queued", {"id": "queued", "status": "queued"})
+        store.kv_set(
+            "inference_task_input:queued", {"input": {"messages": []}}
+        )
+        assert store.next_queued_task_id() == "queued"
+        claimed = store.claim_task("queued", 1234)
+        assert claimed is not None
+        assert claimed["status"] == "routing"
+        assert claimed["metadata"]["heartbeat_at"]
+        assert store.next_queued_task_id() is None
+    finally:
+        store.close()
+
+
+def test_stale_task_recovery_preserves_fresh_workers_and_removes_orphans(tmp_path) -> None:
+    store = SharedStore(str(tmp_path / "stale-task-recovery.sqlite"))
+    try:
+        store.kv_set(
+            "inference_task:orphan",
+            {"id": "orphan", "status": "running", "metadata": {}},
+        )
+        store.kv_set("inference_task_input:orphan", {"input": {"prompt": "old"}})
+        store.kv_set(
+            "inference_task:active",
+            {"id": "active", "status": "running", "metadata": {}},
+        )
+        store._conn.execute(
+            "UPDATE kv SET updated_at=1 WHERE key IN (?, ?)",
+            ("inference_task:orphan", "inference_task_input:orphan"),
+        )
+        store._conn.commit()
+        recovered = store.recover_stale_tasks(60)
+        assert recovered == ["orphan"]
+        assert store.kv_get("inference_task:orphan")["error"]["code"] == "WORKER_RESTARTED"
+        assert store.kv_get("inference_task_input:orphan") is None
+        assert store.kv_get("inference_task:active")["status"] == "running"
+    finally:
+        store.close()
+
+
 def test_shared_admission_leases_enforce_global_weighted_capacity(tmp_path) -> None:
     path = str(tmp_path / "admission.sqlite")
     first = SharedStore(path)
