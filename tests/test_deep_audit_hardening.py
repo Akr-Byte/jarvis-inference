@@ -158,7 +158,9 @@ async def test_startup_skips_malformed_durable_task_without_aborting(tmp_path, m
 
 
 @pytest.mark.asyncio
-async def test_startup_keeps_durable_tasks_beyond_local_queue_capacity(tmp_path, monkeypatch) -> None:
+async def test_startup_keeps_durable_tasks_beyond_local_queue_capacity(
+    tmp_path, monkeypatch
+) -> None:
     store = SharedStore(str(tmp_path / "startup-overflow.sqlite"))
     manager = TaskManager()
     monkeypatch.setattr("inference.task_jobs._store", lambda: store)
