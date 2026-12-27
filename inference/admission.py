@@ -29,9 +29,7 @@ class WeightedAdmission:
         if deadline is None:
             await self._gate.acquire()
         else:
-            await asyncio.wait_for(
-                self._gate.acquire(), timeout=max(0.0, deadline - loop.time())
-            )
+            await asyncio.wait_for(self._gate.acquire(), timeout=max(0.0, deadline - loop.time()))
         acquired = 0
         try:
             while acquired < weight:
