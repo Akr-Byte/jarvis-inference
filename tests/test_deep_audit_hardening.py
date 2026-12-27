@@ -301,6 +301,20 @@ def test_durable_finalizer_poll_skips_active_and_leased_tasks(tmp_path) -> None:
         store.close()
 
 
+def test_delete_task_record_removes_linked_idempotency_keys(tmp_path) -> None:
+    store = SharedStore(str(tmp_path / "delete-task-record.sqlite"))
+    try:
+        store.kv_set("inference_task:broken", {"id": "broken", "status": "failed"})
+        store.kv_set("inference_task_input:broken", {"callback_url": "https://example.test"})
+        store.kv_set("idempotency:tenant:request", {"id": "broken", "fingerprint": "abc"})
+        store.delete_task_record("broken")
+        assert store.kv_get("inference_task:broken") is None
+        assert store.kv_get("inference_task_input:broken") is None
+        assert store.kv_get("idempotency:tenant:request") is None
+    finally:
+        store.close()
+
+
 def test_terminal_task_finalization_has_one_durable_owner(tmp_path) -> None:
     store = SharedStore(str(tmp_path / "task-finalization.sqlite"))
     try:
