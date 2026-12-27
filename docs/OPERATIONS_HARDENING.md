@@ -16,7 +16,9 @@ the configured retention window.
 | TASK_MAX_TERMINAL_RECORDS | 5000 | Maximum number of terminal task records |
 | IDEMPOTENCY_RETENTION_SECONDS | 86400 | Idempotency-key retention period |
 
-Cleanup runs at worker startup and every 100 terminal task saves. When the
+Cleanup runs at worker startup, every 100 terminal task saves, and periodically
+during quiet periods. Idempotent task submission is persisted transactionally
+with the task and its input, preventing duplicate jobs across workers. When the
 SQLite shared store is disabled, task state is process-local and does not survive
 restarts; in-memory idempotency entries are also pruned.
 
@@ -26,6 +28,14 @@ Startup restores queued jobs only up to the configured bounded queue capacity.
 Jobs beyond that capacity are marked failed with TASK_RECOVERY_QUEUE_FULL rather
 than remaining queued forever without a worker able to discover them. Clients
 can resubmit with a fresh idempotency key after reviewing the failure.
+
+When a shared store is enabled, idle workers also poll the durable task table.
+Task claims happen atomically before waiting for admission, so duplicate queue
+entries cannot reserve capacity while waiting to discover that another worker
+already owns the task. A worker startup does not fail a task whose heartbeat is
+still fresh; abandoned routing/running tasks are marked retryable after the
+queue-timeout window plus a safety margin. Orphaned task inputs are removed and
+budget reservations are settled during recovery.
 
 ## Shared admission and modality weighting
 
