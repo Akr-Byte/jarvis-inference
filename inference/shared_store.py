@@ -369,6 +369,31 @@ class SharedStore:
                 raise
         return {"tasks": removed_tasks, "idempotency_keys": removed_keys}
 
+    def delete_task_record(self, task_id: str) -> None:
+        """Remove an unusable task, its input payload, and linked idempotency keys."""
+        task_key = f"inference_task:{task_id}"
+        input_key = f"inference_task_input:{task_id}"
+        with _lock:
+            assert self._conn
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                self._conn.execute("DELETE FROM kv WHERE key IN (?, ?)", (task_key, input_key))
+                rows = self._conn.execute(
+                    "SELECT key,value FROM kv WHERE key LIKE 'idempotency:%'"
+                ).fetchall()
+                for key, raw in rows:
+                    try:
+                        value = json.loads(raw)
+                    except (TypeError, ValueError):
+                        self._conn.execute("DELETE FROM kv WHERE key=?", (key,))
+                        continue
+                    if isinstance(value, dict) and str(value.get("id") or "") == task_id:
+                        self._conn.execute("DELETE FROM kv WHERE key=?", (key,))
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+
     def kv_list(self, prefix: str) -> dict[str, Any]:
         """Return persisted JSON values whose keys start with prefix."""
         with _lock:
