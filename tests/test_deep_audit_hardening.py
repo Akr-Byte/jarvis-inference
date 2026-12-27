@@ -152,6 +152,7 @@ async def test_startup_skips_malformed_durable_task_without_aborting(tmp_path, m
     try:
         manager.start()
         assert manager._workers
+        assert store.kv_get("inference_task:malformed") is None
     finally:
         await manager.close()
         store.close()
