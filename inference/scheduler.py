@@ -316,17 +316,20 @@ class Scheduler:
         self._queue.task_done()
         QUEUE.set(self._queue.qsize())
 
-    async def _renew_shared_admission_lease(self, store: Any, owner: str, ttl: float) -> None:
-        """Keep a cross-worker admission lease alive for the lifetime of a request."""
+    async def _renew_shared_admission_lease(
+        self, store: Any, owner: str, ttl: float, scopes: tuple[str, ...]
+    ) -> None:
+        """Keep global and provider leases alive for the lifetime of a request."""
         interval = max(5.0, ttl / 3.0)
         while True:
             await asyncio.sleep(interval)
             try:
-                if not store.renew_admission_lease("inference-global", owner, ttl):
-                    logger.error("shared admission lease expired before renewal: %s", owner)
-                    return
+                for scope in scopes:
+                    if not store.renew_admission_lease(scope, owner, ttl):
+                        logger.error("shared admission lease expired before renewal: %s", scope)
+                        return
             except Exception:
-                logger.exception("failed to renew shared admission lease: %s", owner)
+                logger.exception("failed to renew shared admission leases: %s", owner)
                 return
 
     async def _acquire_slot(
@@ -392,6 +395,7 @@ class Scheduler:
         shared_store = get_shared_store()
         shared_lease_owner: str | None = None
         shared_lease_task: asyncio.Task[None] | None = None
+        shared_lease_scopes: tuple[str, ...] = ()
         shared_lease_ttl = max(
             settings.chat_timeout_seconds,
             settings.stream_timeout_seconds,
@@ -400,24 +404,41 @@ class Scheduler:
         ) + 300.0
         if shared_store is not None:
             shared_lease_owner = f"{os.getpid()}:{uuid.uuid4().hex}"
+            scope_limits = [("inference-global", settings.max_concurrent_requests)]
+            if route is not None and self._registry is not None:
+                runtime = self._registry.provider(route.provider)
+                provider_limit = runtime.config.max_concurrency if runtime is not None else None
+                if provider_limit is not None:
+                    scope_limits.insert(0, (f"inference-provider:{route.provider}", provider_limit))
+            acquired_scopes: list[str] = []
             try:
-                while not shared_store.acquire_admission_lease(
-                    "inference-global",
-                    shared_lease_owner,
-                    settings.max_concurrent_requests,
-                    shared_lease_ttl,
-                ):
+                while True:
+                    for scope, limit in scope_limits:
+                        if shared_store.acquire_admission_lease(
+                            scope, shared_lease_owner, limit, shared_lease_ttl
+                        ):
+                            acquired_scopes.append(scope)
+                        else:
+                            break
+                    if len(acquired_scopes) == len(scope_limits):
+                        break
+                    for acquired_scope in acquired_scopes:
+                        shared_store.release_admission_lease(acquired_scope, shared_lease_owner)
+                    acquired_scopes.clear()
                     remaining = deadline - asyncio.get_running_loop().time()
                     if remaining <= 0:
                         raise TimeoutError
                     await asyncio.sleep(min(0.1, remaining))
+                shared_lease_scopes = tuple(acquired_scopes)
                 shared_lease_task = asyncio.create_task(
                     self._renew_shared_admission_lease(
-                        shared_store, shared_lease_owner, shared_lease_ttl
+                        shared_store, shared_lease_owner, shared_lease_ttl, shared_lease_scopes
                     ),
                     name=f"admission-lease-{shared_lease_owner}",
                 )
             except TimeoutError as exc:
+                for acquired_scope in acquired_scopes:
+                    shared_store.release_admission_lease(acquired_scope, shared_lease_owner)
                 if provider_semaphore is not None:
                     provider_semaphore.release()
                 self._semaphore.release()
@@ -431,15 +452,15 @@ class Scheduler:
                     429,
                 ) from exc
             except asyncio.CancelledError:
-                if shared_lease_owner is not None:
-                    shared_store.release_admission_lease("inference-global", shared_lease_owner)
+                for acquired_scope in acquired_scopes:
+                    shared_store.release_admission_lease(acquired_scope, shared_lease_owner)
                 if provider_semaphore is not None:
                     provider_semaphore.release()
                 self._semaphore.release()
                 raise
             except Exception:
-                if shared_lease_owner is not None:
-                    shared_store.release_admission_lease("inference-global", shared_lease_owner)
+                for acquired_scope in acquired_scopes:
+                    shared_store.release_admission_lease(acquired_scope, shared_lease_owner)
                 if provider_semaphore is not None:
                     provider_semaphore.release()
                 self._semaphore.release()
@@ -463,6 +484,7 @@ class Scheduler:
             "provider_semaphore": provider_semaphore,
             "shared_lease_owner": shared_lease_owner,
             "shared_lease_task": shared_lease_task,
+            "shared_lease_scopes": shared_lease_scopes,
             "started_at": time.time(),
             "started_monotonic": time.perf_counter(),
             "last_progress_monotonic": time.perf_counter(),
@@ -566,7 +588,8 @@ class Scheduler:
             try:
                 store = get_shared_store()
                 if store is not None:
-                    store.release_admission_lease("inference-global", lease_owner)
+                    for scope in entry.get("shared_lease_scopes", ("inference-global",)):
+                        store.release_admission_lease(scope, lease_owner)
             except Exception:
                 logger.exception("failed to release shared admission lease: %s", lease_owner)
         ACTIVE_REQUESTS.dec()
