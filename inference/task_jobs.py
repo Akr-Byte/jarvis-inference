@@ -752,11 +752,18 @@ class TaskManager:
             batch_input = _INPUTS.get(job_id)
             if batch_input is None and store is not None:
                 batch_input = store.kv_get(f"inference_task_input:{job_id}")
-            steps = batch_input.get("input", {}).get("steps", []) if isinstance(batch_input, dict) else []
+            steps = (
+                batch_input.get("input", {}).get("steps", [])
+                if isinstance(batch_input, dict)
+                else []
+            )
             batch_weight = sum(
-                3 if step.get("kind") in {"video_generation", "text_to_video", "image_to_video"}
-                else 2 if step.get("kind") in {"image_generation", "image_editing"}
-                else 1 if step.get("kind") in {"audio_speech", "audio_transcription"}
+                3
+                if step.get("kind") in {"video_generation", "text_to_video", "image_to_video"}
+                else 2
+                if step.get("kind") in {"image_generation", "image_editing"}
+                else 1
+                if step.get("kind") in {"audio_speech", "audio_transcription"}
                 else 0
                 for step in steps
                 if isinstance(step, dict)
@@ -853,7 +860,9 @@ class TaskManager:
                     try:
                         for scope in acquired_scopes:
                             if not store.renew_admission_lease(scope, owner, ttl):
-                                logger.error("task admission lease expired before renewal: %s", scope)
+                                logger.error(
+                                    "task admission lease expired before renewal: %s", scope
+                                )
                                 if request_task is not None and not request_task.done():
                                     request_task.cancel()
                                 return
