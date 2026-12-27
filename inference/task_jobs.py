@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import os
+import uuid
 import base64
 import inspect
 import ipaddress
@@ -10,6 +12,7 @@ import json
 import logging
 import os
 import socket
+from contextlib import asynccontextmanager
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any
@@ -725,8 +728,62 @@ class TaskManager:
             finally:
                 self._queue.task_done()
 
+    @asynccontextmanager
+    async def _shared_admission(self, job_id: str):
+        """Share the gateway's global capacity with async task workers."""
+        store = get_shared_store()
+        if store is None:
+            yield
+            return
+        ttl = max(
+            settings.chat_timeout_seconds,
+            settings.stream_timeout_seconds,
+            settings.embedding_timeout_seconds,
+            settings.backend_http_timeout_seconds,
+            settings.ocr_timeout_seconds,
+        ) + 300.0
+        owner = f"task:{job_id}:{os.getpid()}:{uuid.uuid4().hex}"
+        deadline = asyncio.get_running_loop().time() + settings.queue_timeout_seconds
+        acquired = False
+        try:
+            while not acquired:
+                acquired = store.acquire_admission_lease(
+                    "inference-global", owner, settings.max_concurrent_requests, ttl
+                )
+                if acquired:
+                    break
+                remaining = deadline - asyncio.get_running_loop().time()
+                if remaining <= 0:
+                    raise InferenceError(
+                        "QUEUE_TIMEOUT",
+                        "Shared inference capacity wait exceeded the queue timeout",
+                        True,
+                        429,
+                    )
+                await asyncio.sleep(min(0.1, remaining))
+
+            async def renew() -> None:
+                while True:
+                    await asyncio.sleep(max(5.0, ttl / 3.0))
+                    if not store.renew_admission_lease("inference-global", owner, ttl):
+                        logger.error("task admission lease expired before renewal: %s", owner)
+                        return
+
+            heartbeat = asyncio.create_task(renew(), name=f"task-admission-{job_id}")
+            try:
+                yield
+            finally:
+                heartbeat.cancel()
+                try:
+                    await heartbeat
+                except asyncio.CancelledError:
+                    pass
+        finally:
+            if acquired:
+                store.release_admission_lease("inference-global", owner)
+
     async def _execute(self, job_id: str) -> None:
-        async with self._execution_limit:
+        async with self._execution_limit, self._shared_admission(job_id):
             store = _store()
             if store is not None:
                 claimed = store.claim_task(job_id, os.getpid())
