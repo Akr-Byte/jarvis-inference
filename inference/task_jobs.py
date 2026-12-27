@@ -92,6 +92,19 @@ def _store():
 
 
 def _prune_memory() -> None:
+    now = datetime.now(UTC)
+    for key, value in list(_MEMORY.items()):
+        if not key.startswith("idempotency:") or not isinstance(value, dict):
+            continue
+        created_at = value.get("created_at")
+        if not created_at:
+            continue
+        try:
+            age = (now - datetime.fromisoformat(created_at)).total_seconds()
+        except (TypeError, ValueError):
+            continue
+        if age > settings.idempotency_retention_seconds:
+            _MEMORY.pop(key, None)
     terminal = [jid for jid, val in _MEMORY.items() if str(val.get("status")) in _TERMINAL]
     overflow = len(terminal) - _MAX_MEMORY_TERMINAL_JOBS
     if overflow <= 0:

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import os
 import re
 from dataclasses import dataclass, field
@@ -298,6 +299,9 @@ class Settings:
         default_factory=lambda: _env_int("MAX_CONCURRENT_REQUESTS", MAX_CONCURRENT_REQUESTS)
     )
     max_queue_size: int = field(default_factory=lambda: _env_int("MAX_QUEUE_SIZE", MAX_QUEUE_SIZE))
+    task_retention_seconds: int = field(default_factory=lambda: _env_int("TASK_RETENTION_SECONDS", 604800))
+    idempotency_retention_seconds: int = field(default_factory=lambda: _env_int("IDEMPOTENCY_RETENTION_SECONDS", 86400))
+    task_max_terminal_records: int = field(default_factory=lambda: _env_int("TASK_MAX_TERMINAL_RECORDS", 5000))
     max_request_body_mib: float = field(
         default_factory=lambda: _env_float("MAX_REQUEST_BODY_MIB", MAX_REQUEST_BODY_MIB)
     )
@@ -626,12 +630,11 @@ def _validate_limits() -> None:
         raise RuntimeError(
             f"MAX_QUEUE_SIZE ({settings.max_queue_size}) must be >= 1 (0 means unbounded)"
         )
-    if (
-        not (settings.max_request_body_mib > 0)
-        or settings.max_request_body_mib != settings.max_request_body_mib
-    ):
+    if not math.isfinite(settings.max_request_body_mib) or settings.max_request_body_mib <= 0:
         raise RuntimeError(f"MAX_REQUEST_BODY_MIB ({settings.max_request_body_mib}) must be > 0")
     for name, value in (
+        ("MEMORY_BUDGET_GB", settings.memory_budget_gb),
+        ("MEMORY_HEADROOM_GB", settings.memory_headroom_gb),
         ("BACKEND_HTTP_TIMEOUT_SECONDS", settings.backend_http_timeout_seconds),
         ("CHAT_TIMEOUT_SECONDS", settings.chat_timeout_seconds),
         ("STREAM_TIMEOUT_SECONDS", settings.stream_timeout_seconds),
@@ -639,8 +642,15 @@ def _validate_limits() -> None:
         ("OCR_TIMEOUT_SECONDS", settings.ocr_timeout_seconds),
         ("SHUTDOWN_TIMEOUT_SECONDS", settings.shutdown_timeout_seconds),
     ):
-        if value is None or value <= 0:
-            raise RuntimeError(f"{name} must be > 0 (got {value})")
+        if value is None or not math.isfinite(value) or value <= 0:
+            raise RuntimeError(f"{name} must be a finite number > 0 (got {value})")
+    for name, value in (
+        ("TASK_RETENTION_SECONDS", settings.task_retention_seconds),
+        ("IDEMPOTENCY_RETENTION_SECONDS", settings.idempotency_retention_seconds),
+        ("TASK_MAX_TERMINAL_RECORDS", settings.task_max_terminal_records),
+    ):
+        if value < 1:
+            raise RuntimeError(f"{name} must be >= 1 (got {value})")
 
 
 def validate_security_config() -> None:

@@ -90,6 +90,50 @@ class SharedStore:
             self._conn.execute("DELETE FROM kv WHERE key=?", (key,))
             self._conn.commit()
 
+    def prune_task_records(
+        self, *, now: float, retention_seconds: int, idempotency_retention_seconds: int,
+        max_terminal_records: int,
+    ) -> dict[str, int]:
+        """Bound durable task and idempotency state without deleting active jobs."""
+        import json
+
+        removed_tasks = 0
+        with _lock:
+            assert self._conn
+            self._conn.execute("BEGIN IMMEDIATE")
+            rows = self._conn.execute(
+                "SELECT key,value,updated_at FROM kv WHERE key LIKE 'inference_task:%'"
+            ).fetchall()
+            terminal: list[tuple[str, float]] = []
+            for key, raw, updated_at in rows:
+                try:
+                    job = json.loads(raw)
+                except (TypeError, ValueError):
+                    continue
+                if job.get("status") in {"succeeded", "failed", "cancelled"}:
+                    terminal.append((str(key), float(updated_at)))
+            terminal.sort(key=lambda item: item[1])
+            cutoff = now - max(1, retention_seconds)
+            excess = max(0, len(terminal) - max(1, max_terminal_records))
+            for key, updated_at in terminal:
+                if updated_at >= cutoff and excess <= 0:
+                    continue
+                task_id = key.removeprefix("inference_task:")
+                self._conn.execute("DELETE FROM kv WHERE key=?", (key,))
+                self._conn.execute(
+                    "DELETE FROM kv WHERE key=?", (f"inference_task_input:{task_id}",)
+                )
+                removed_tasks += 1
+                if updated_at >= cutoff and excess > 0:
+                    excess -= 1
+            cursor = self._conn.execute(
+                "DELETE FROM kv WHERE key LIKE 'idempotency:%' AND updated_at < ?",
+                (now - max(1, idempotency_retention_seconds),),
+            )
+            removed_keys = max(0, cursor.rowcount)
+            self._conn.commit()
+        return {"tasks": removed_tasks, "idempotency_keys": removed_keys}
+
     def kv_list(self, prefix: str) -> dict[str, Any]:
         """Return persisted JSON values whose keys start with prefix."""
         with _lock:
