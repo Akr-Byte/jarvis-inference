@@ -57,3 +57,34 @@ def test_setHtmlIfChanged_and_hidden_tab_pause_preserved():
     html = _html()
     assert "function setHtmlIfChanged" in html
     assert "document.hidden" in html
+
+
+def test_task_kind_options_cover_all_task_kinds():
+    html = _html()
+    for kind in (
+        "chat",
+        "embedding",
+        "vision",
+        "image_generation",
+        "image_editing",
+        "video_generation",
+        "image_to_video",
+        "text_to_video",
+        "audio_speech",
+        "audio_transcription",
+        "ocr",
+        "reranking",
+        "batch",
+    ):
+        assert f'<option value="{kind}">' in html, kind
+
+
+def test_task_job_error_rendering_handles_dict_error():
+    html = _html()
+    assert "JSON.stringify(j.error)" in html
+
+
+def test_cancel_task_uses_delete_on_task_endpoint():
+    html = _html()
+    assert "'DELETE'" in html
+    assert "/v1/tasks/' + encodeURIComponent(id)" in html or "encodeURIComponent(id)" in html

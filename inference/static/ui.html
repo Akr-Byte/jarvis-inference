@@ -174,6 +174,11 @@ nav a{color:#9aa3b2;text-decoration:none;padding:6px 12px;border-radius:999px;bo
           <option value="audio_speech">audio_speech</option>
           <option value="audio_transcription">audio_transcription</option>
           <option value="reranking">reranking</option>
+          <option value="image_editing">image_editing</option>
+          <option value="video_generation">video_generation</option>
+          <option value="image_to_video">image_to_video</option>
+          <option value="text_to_video">text_to_video</option>
+          <option value="batch">batch</option>
         </select>
       </label>
       <label class="f">Model (optional)<input id="taskModel" placeholder="model id (optional)"></label>
@@ -202,7 +207,7 @@ nav a{color:#9aa3b2;text-decoration:none;padding:6px 12px;border-radius:999px;bo
     <details open>
       <summary>Playground — run a one-off inference (streaming)</summary>
       <div class="row" style="margin-top:10px">
-        <label class="f">Model (explicit)<input id="model" placeholder="model (optional when role/workload set)" value="qwen3.5-9b" list="modelList" /></label>
+        <label class="f">Model (explicit)<input id="model" placeholder="model (optional when role/workload set)" value="gemma3-4b" list="modelList" /></label>
         <datalist id="modelList"></datalist>
         <label class="f">Model role<select id="modelRole"><option value="">(none)</option><option value="smaller">Smaller (local)</option><option value="coding">Coding (local)</option><option value="remote">Remote (hosted, opt-in)</option></select></label>
         <label class="f">Workload<select id="workload"><option value="">(none)</option><option value="scheduled_automation">scheduled_automation</option><option value="background_jobs">background_jobs</option><option value="classification">classification</option><option value="summarization">summarization</option><option value="normal_coding">normal_coding</option><option value="complex_coding">complex_coding</option><option value="advanced_reasoning">advanced_reasoning</option><option value="sensitive_private">sensitive_private</option></select></label>
@@ -499,7 +504,9 @@ function renderTaskJobs() {
   const head = ['ID','Kind','Status','Progress','Model','Provider','Cancel','Error'];
   const body = _taskJobs.map(j => {
     const badge = j.status==='succeeded' ? 'ok' : (j.status==='failed'||j.status==='cancelled') ? 'err' : 'warn';
-    const err = j.error ? (j.error.message || j.error.code || 'failed') : '-';
+    const err = j.error
+      ? (typeof j.error === 'string' ? j.error : (j.error.message || j.error.code || JSON.stringify(j.error)))
+      : '-';
     const canCancel = j.status==='queued' || j.status==='routing' || j.status==='running';
     return '<tr>' +
       '<td class="mono small">' + esc(shortId(j.id)) + '</td>' +
@@ -701,7 +708,7 @@ async function runInference() {
     if (role) body.model_role = role;
     if (workload) body.workload = workload;
     if (policy) body.routing_policy = policy;
-    if (!body.model && !role && !workload) body.model = 'qwen3.5-9b';
+    if (!body.model && !role && !workload) body.model = 'gemma3-4b';
     const res = await fetch('/v1/chat/completions', {method:'POST', headers: headers(), body: JSON.stringify(body), signal: _playgroundAbort.signal});
     if (!res.ok) {
       const text = await res.text();
