@@ -354,6 +354,25 @@ def test_delete_task_record_removes_linked_idempotency_keys(tmp_path) -> None:
         store.close()
 
 
+def test_terminal_poll_normalizes_missing_task_identity_and_metadata(tmp_path) -> None:
+    store = SharedStore(str(tmp_path / "terminal-malformed-metadata.sqlite"))
+    try:
+        store.kv_set(
+            "inference_task:legacy-terminal",
+            {"status": "failed", "kind": "chat"},
+        )
+        pending = store.next_terminal_task_to_finalize()
+        assert pending is not None
+        assert pending["id"] == "legacy-terminal"
+        assert pending["metadata"] == {}
+        assert store.claim_task_finalization("legacy-terminal", "worker-a", lease_seconds=60)
+        persisted = store.kv_get("inference_task:legacy-terminal")
+        assert persisted["id"] == "legacy-terminal"
+        TaskJob.model_validate(persisted)
+    finally:
+        store.close()
+
+
 def test_terminal_task_finalization_has_one_durable_owner(tmp_path) -> None:
     store = SharedStore(str(tmp_path / "task-finalization.sqlite"))
     try:
