@@ -505,7 +505,9 @@ class TaskManager:
                 try:
                     job = TaskJob.model_validate(value)
                 except Exception:
-                    logger.warning("skipping malformed persisted task record %s", _key, exc_info=True)
+                    logger.warning(
+                        "skipping malformed persisted task record %s", _key, exc_info=True
+                    )
                     continue
                 _MEMORY[job.id] = value
                 if job.status == "queued":
