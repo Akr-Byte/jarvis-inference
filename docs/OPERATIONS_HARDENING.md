@@ -42,11 +42,12 @@ generation/editing tasks reserve two units; video generation reserves three;
 audio tasks reserve one. The reservation is clamped to the configured global
 capacity. This is weighted admission, not a prediction of exact RAM/VRAM use.
 
-Provider-specific semaphores and circuit-breaker state are still process-local.
-For multi-worker deployments, global capacity is enforced, but provider-specific
-per-provider caps and cross-worker circuit state are not yet globally coordinated.
-Use one gateway worker per provider/runtime until those controls are implemented
-or put a single shared gateway in front of each constrained runtime.
+Provider concurrency caps are also coordinated with provider-scoped leases for
+scheduler-routed requests and multimodal task workers. Circuit-breaker state,
+provider health observations and active-request gauges remain process-local;
+a failure observed by one worker does not currently open the circuit in every
+other worker. Keep one gateway worker per provider/runtime when shared circuit
+state is a hard availability requirement.
 
 ## Numeric configuration
 
