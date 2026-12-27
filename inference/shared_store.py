@@ -229,8 +229,7 @@ class SharedStore:
                     self._conn.rollback()
                     return False
                 self._conn.execute(
-                    "INSERT INTO admission_leases(scope,owner,expires_at,weight) "
-                    "VALUES(?,?,?,?)",
+                    "INSERT INTO admission_leases(scope,owner,expires_at,weight) VALUES(?,?,?,?)",
                     (scope, owner, now + ttl_seconds, weight),
                 )
                 self._conn.commit()
