@@ -948,7 +948,7 @@ class TaskManager:
                 store.release_admission_lease(acquired_scope, owner)
 
     async def _execute(self, job_id: str) -> None:
-        async with self._execution_limit, self._shared_admission(job_id):
+        async with self._execution_limit:
             store = _store()
             if store is not None:
                 claimed = store.claim_task(job_id, os.getpid())
@@ -962,139 +962,150 @@ class TaskManager:
                     return
                 job.status = "routing"
                 job.started_at = datetime.now(UTC)
-                _save(job)
-            request_data = _INPUTS.get(job_id)
-            if request_data is None and store is not None:
-                request_data = store.kv_get(f"inference_task_input:{job_id}")
-            tenant = job.metadata.get("tenant") or None
-            callback_url = None
-            from inference import billing
-
-            async def _heartbeat_loop() -> None:
-                while True:
-                    await asyncio.sleep(15)
-                    self._touch_heartbeat(job_id)
-
-            heartbeat_task = asyncio.create_task(_heartbeat_loop(), name=f"heartbeat-{job_id}")
-            try:
-                request = TaskRequest.model_validate(request_data or {})
-                callback_url = request.callback_url
-                request = request.model_copy(update={"model": _route_task_model(request)})
-                job.model = request.model
-                job.provider = self._provider_for(request.model)
                 job.metadata = {
                     **job.metadata,
                     "heartbeat_at": datetime.now(UTC).isoformat(),
                     "worker_pid": str(os.getpid()),
                 }
                 _save(job)
-                if request.kind != "batch":
-                    await self._admit_resources(request, job.provider)
-                estimate = billing.reserve(tenant, job_id, request, request.model)
-                job.usage.estimated_cost_usd = estimate
-                _save(job)
-                adapter = _ADAPTERS.get(request.kind)
-                if adapter is None:
-                    raise InferenceError(
-                        "CAPABILITY_UNSUPPORTED", f"No adapter for {request.kind}", False, 400
-                    )
-                job.status = "running"
-                _save(job)
-                if request.constraints.max_latency_seconds is not None:
-                    try:
-                        result = await asyncio.wait_for(
-                            adapter(request, job.id, tenant),
-                            timeout=request.constraints.max_latency_seconds,
-                        )
-                    except TimeoutError as exc:
-                        raise InferenceError(
-                            "TASK_TIMEOUT", "Task exceeded max_latency_seconds", True, 504
-                        ) from exc
-                else:
-                    result = await adapter(request, job.id, tenant)
-                latest = _load(job.id)
-                if latest is not None and latest.status == "cancelled":
-                    billing.settle(tenant, job_id, 0)
-                    await self._record_run(latest)
-                    return
-                actual = billing.estimate_cost(request, request.model, result)
-                if actual is None:
-                    actual = estimate
-                job.usage.billed_cost_usd = actual
-                usage = result.get("usage") if isinstance(result, dict) else None
-                if isinstance(usage, dict):
-                    job.usage.input_tokens = int(
-                        usage.get("prompt_tokens") or usage.get("input_tokens") or 0
-                    )
-                    job.usage.output_tokens = int(
-                        usage.get("completion_tokens") or usage.get("output_tokens") or 0
-                    )
-                    job.usage.audio_seconds = float(usage.get("audio_seconds") or 0)
-                    job.usage.video_seconds = float(usage.get("video_seconds") or 0)
-                if request.kind in {"image_generation", "image_editing"} and isinstance(
-                    result, dict
-                ):
-                    job.usage.output_images = len(result.get("images") or [])
-                if request.kind in {"video_generation", "text_to_video", "image_to_video"}:
-                    job.usage.video_seconds = float(
-                        (request.input.get("settings") or {}).get("duration")
-                        or request.input.get("duration")
-                        or 0
-                    )
-                billing.settle(tenant, job_id, actual)
-                if (
-                    request.constraints.max_cost_usd is not None
-                    and actual is not None
-                    and actual > request.constraints.max_cost_usd
-                ):
-                    job.status = "failed"
-                    job.error = {
-                        "code": "COST_LIMIT_EXCEEDED",
-                        "message": "Actual task cost exceeded max_cost_usd",
-                        "retryable": False,
-                    }
-                    job.completed_at = datetime.now(UTC)
-                    _save(job)
-                    await self._record_run(job)
-                    return
-                job.result = result
-                job.progress = 1
-                job.status = "succeeded"
-                job.completed_at = datetime.now(UTC)
-                _save(job)
-                await self._record_run(job)
-            except asyncio.CancelledError:
-                billing.settle(tenant, job_id, 0)
-                current = _load(job_id)
-                if current and current.status not in _TERMINAL:
-                    current.status = "cancelled"
-                    current.completed_at = datetime.now(UTC)
-                    _save(current)
-                    await self._record_run(current)
-                raise
-            except InferenceError as exc:
-                billing.settle(tenant, job_id, 0)
-                job.status = "failed"
-                job.error = {"code": exc.code, "message": exc.message, "retryable": exc.retryable}
-                job.completed_at = datetime.now(UTC)
-                _save(job)
-                await self._record_run(job)
-            except Exception as exc:
-                billing.settle(tenant, job_id, 0)
-                logger.exception("task execution failed: %s", job_id)
-                job.status = "failed"
-                job.error = {"code": "TASK_EXECUTION_FAILED", "message": type(exc).__name__}
-                job.completed_at = datetime.now(UTC)
-                _save(job)
-                await self._record_run(job)
-            finally:
-                heartbeat_task.cancel()
+            async with self._shared_admission(job_id):
+                await self._execute_claimed(job_id, job, store)
+
+    async def _execute_claimed(
+        self, job_id: str, job: TaskJob, store: Any | None
+    ) -> None:
+        request_data = _INPUTS.get(job_id)
+        if request_data is None and store is not None:
+            request_data = store.kv_get(f"inference_task_input:{job_id}")
+        tenant = job.metadata.get("tenant") or None
+        callback_url = None
+        from inference import billing
+
+        async def _heartbeat_loop() -> None:
+            while True:
+                await asyncio.sleep(15)
+                self._touch_heartbeat(job_id)
+
+        heartbeat_task = asyncio.create_task(_heartbeat_loop(), name=f"heartbeat-{job_id}")
+        try:
+            request = TaskRequest.model_validate(request_data or {})
+            callback_url = request.callback_url
+            request = request.model_copy(update={"model": _route_task_model(request)})
+            job.model = request.model
+            job.provider = self._provider_for(request.model)
+            job.metadata = {
+                **job.metadata,
+                "heartbeat_at": datetime.now(UTC).isoformat(),
+                "worker_pid": str(os.getpid()),
+            }
+            _save(job)
+            if request.kind != "batch":
+                await self._admit_resources(request, job.provider)
+            estimate = billing.reserve(tenant, job_id, request, request.model)
+            job.usage.estimated_cost_usd = estimate
+            _save(job)
+            adapter = _ADAPTERS.get(request.kind)
+            if adapter is None:
+                raise InferenceError(
+                    "CAPABILITY_UNSUPPORTED", f"No adapter for {request.kind}", False, 400
+                )
+            job.status = "running"
+            _save(job)
+            if request.constraints.max_latency_seconds is not None:
                 try:
-                    await heartbeat_task
-                except asyncio.CancelledError:
-                    pass
-                _delete_input(job_id)
-                await _notify_callback(callback_url, _load(job_id) or job)
+                    result = await asyncio.wait_for(
+                        adapter(request, job.id, tenant),
+                        timeout=request.constraints.max_latency_seconds,
+                    )
+                except TimeoutError as exc:
+                    raise InferenceError(
+                        "TASK_TIMEOUT", "Task exceeded max_latency_seconds", True, 504
+                    ) from exc
+            else:
+                result = await adapter(request, job.id, tenant)
+            latest = _load(job.id)
+            if latest is not None and latest.status == "cancelled":
+                billing.settle(tenant, job_id, 0)
+                await self._record_run(latest)
+                return
+            actual = billing.estimate_cost(request, request.model, result)
+            if actual is None:
+                actual = estimate
+            job.usage.billed_cost_usd = actual
+            usage = result.get("usage") if isinstance(result, dict) else None
+            if isinstance(usage, dict):
+                job.usage.input_tokens = int(
+                    usage.get("prompt_tokens") or usage.get("input_tokens") or 0
+                )
+                job.usage.output_tokens = int(
+                    usage.get("completion_tokens") or usage.get("output_tokens") or 0
+                )
+                job.usage.audio_seconds = float(usage.get("audio_seconds") or 0)
+                job.usage.video_seconds = float(usage.get("video_seconds") or 0)
+            if request.kind in {"image_generation", "image_editing"} and isinstance(
+                result, dict
+            ):
+                job.usage.output_images = len(result.get("images") or [])
+            if request.kind in {"video_generation", "text_to_video", "image_to_video"}:
+                job.usage.video_seconds = float(
+                    (request.input.get("settings") or {}).get("duration")
+                    or request.input.get("duration")
+                    or 0
+                )
+            billing.settle(tenant, job_id, actual)
+            if (
+                request.constraints.max_cost_usd is not None
+                and actual is not None
+                and actual > request.constraints.max_cost_usd
+            ):
+                job.status = "failed"
+                job.error = {
+                    "code": "COST_LIMIT_EXCEEDED",
+                    "message": "Actual task cost exceeded max_cost_usd",
+                    "retryable": False,
+                }
+                job.completed_at = datetime.now(UTC)
+                _save(job)
+                await self._record_run(job)
+                return
+            job.result = result
+            job.progress = 1
+            job.status = "succeeded"
+            job.completed_at = datetime.now(UTC)
+            _save(job)
+            await self._record_run(job)
+        except asyncio.CancelledError:
+            billing.settle(tenant, job_id, 0)
+            current = _load(job_id)
+            if current and current.status not in _TERMINAL:
+                current.status = "cancelled"
+                current.completed_at = datetime.now(UTC)
+                _save(current)
+                await self._record_run(current)
+            raise
+        except InferenceError as exc:
+            billing.settle(tenant, job_id, 0)
+            job.status = "failed"
+            job.error = {"code": exc.code, "message": exc.message, "retryable": exc.retryable}
+            job.completed_at = datetime.now(UTC)
+            _save(job)
+            await self._record_run(job)
+        except Exception as exc:
+            billing.settle(tenant, job_id, 0)
+            logger.exception("task execution failed: %s", job_id)
+            job.status = "failed"
+            job.error = {"code": "TASK_EXECUTION_FAILED", "message": type(exc).__name__}
+            job.completed_at = datetime.now(UTC)
+            _save(job)
+            await self._record_run(job)
+        finally:
+            heartbeat_task.cancel()
+            try:
+                await heartbeat_task
+            except asyncio.CancelledError:
+                pass
+            _delete_input(job_id)
+            await _notify_callback(callback_url, _load(job_id) or job)
 
     async def _record_run(self, job: TaskJob) -> None:
         try:
