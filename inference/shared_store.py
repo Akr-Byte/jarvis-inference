@@ -421,7 +421,9 @@ class SharedStore:
                 raise
         return recovered
 
-    def claim_task(self, task_id: str, worker_pid: int) -> dict[str, Any] | None:
+    def claim_task(
+        self, task_id: str, worker_pid: int, worker_id: str | None = None
+    ) -> dict[str, Any] | None:
         """Atomically claim a queued job so multiple gateway workers cannot execute it twice."""
         key = f"inference_task:{task_id}"
         with _lock:
@@ -442,7 +444,11 @@ class SharedStore:
             job["status"] = "routing"
             job["started_at"] = _now_str()
             job.setdefault("metadata", {}).update(
-                {"worker_pid": str(worker_pid), "heartbeat_at": _now_str()}
+                {
+                    "worker_pid": str(worker_pid),
+                    "worker_id": worker_id or str(worker_pid),
+                    "heartbeat_at": _now_str(),
+                }
             )
             self._conn.execute(
                 "UPDATE kv SET value=?,updated_at=? WHERE key=?",
