@@ -338,6 +338,72 @@ class SharedStore:
                 continue
         return result
 
+    def next_queued_task_id(self) -> str | None:
+        """Return the oldest persisted queued task for idle gateway workers."""
+        prefix = "inference_task:"
+        with _lock:
+            assert self._conn
+            rows = self._conn.execute(
+                "SELECT key,value FROM kv WHERE substr(key,1,?)=? ORDER BY updated_at ASC",
+                (len(prefix), prefix),
+            ).fetchall()
+        for key, raw in rows:
+            try:
+                value = json.loads(raw)
+            except (TypeError, ValueError):
+                continue
+            if isinstance(value, dict) and value.get("status") == "queued":
+                return str(value.get("id") or str(key)[len(prefix) :])
+        return None
+
+    def recover_stale_tasks(self, stale_after_seconds: float) -> list[str]:
+        """Fail tasks whose owning worker stopped refreshing its heartbeat."""
+        now = _now()
+        cutoff = now - max(60.0, stale_after_seconds)
+        recovered: list[str] = []
+        prefix = "inference_task:"
+        with _lock:
+            assert self._conn
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                rows = self._conn.execute(
+                    "SELECT key,value,updated_at FROM kv "
+                    "WHERE substr(key,1,?)=? AND updated_at < ?",
+                    (len(prefix), prefix, cutoff),
+                ).fetchall()
+                for key, raw, _updated_at in rows:
+                    try:
+                        job = json.loads(raw)
+                    except (TypeError, ValueError):
+                        continue
+                    if not isinstance(job, dict) or job.get("status") not in {
+                        "routing",
+                        "running",
+                    }:
+                        continue
+                    task_id = str(job.get("id") or str(key)[len(prefix) :])
+                    job["status"] = "failed"
+                    job["error"] = {
+                        "code": "WORKER_RESTARTED",
+                        "message": "Task worker stopped refreshing its heartbeat",
+                        "retryable": True,
+                    }
+                    job["completed_at"] = _now_str()
+                    self._conn.execute(
+                        "UPDATE kv SET value=?,updated_at=? WHERE key=?",
+                        (json.dumps(job), now, key),
+                    )
+                    self._conn.execute(
+                        "DELETE FROM kv WHERE key=?",
+                        (f"inference_task_input:{task_id}",),
+                    )
+                    recovered.append(task_id)
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+        return recovered
+
     def claim_task(self, task_id: str, worker_pid: int) -> dict[str, Any] | None:
         """Atomically claim a queued job so multiple gateway workers cannot execute it twice."""
         key = f"inference_task:{task_id}"
