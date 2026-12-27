@@ -82,6 +82,14 @@ a failure observed by one worker does not currently open the circuit in every
 other worker. Keep one gateway worker per provider/runtime when shared circuit
 state is a hard availability requirement.
 
+## Task callback security
+
+Callback URLs are HTTPS-only. Every DNS answer must be a globally routable IP
+address, and delivery connects directly to the validated IP while retaining the
+original hostname for TLS SNI and certificate verification. This prevents a
+second DNS lookup from rebinding a previously validated public hostname to a
+private or loopback address. Redirects are not followed.
+
 ## Numeric configuration
 
 Provider timeout/recovery values and runtime memory/time limits must be finite.
