@@ -37,6 +37,7 @@ def test_dashboard_shows_capabilities_and_audio_status():
     assert 'id="audioStatus"' in html
     assert "function renderCapabilities" in html
     assert "function renderAudioStatus" in html
+    assert "JSON.stringify(v)" in html  # workloads/model_roles can be objects
 
 
 def test_refresh_fetches_new_endpoints_and_conditional_runs():

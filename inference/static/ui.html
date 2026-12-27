@@ -447,14 +447,15 @@ function renderCapabilities(cap) {
   const lines = [];
   if (cap.protocol) lines.push('protocol ' + esc(cap.protocol.kind || '-') + ' v' + esc(cap.protocol.current ?? '-'));
   if (Array.isArray(cap.features) && cap.features.length) lines.push('features: ' + esc(cap.features.join(', ')));
+  const fmtVal = (v) => (v && typeof v === 'object') ? JSON.stringify(v) : String(v ?? '');
   if (cap.aliases && Object.keys(cap.aliases).length) {
-    lines.push('aliases: ' + esc(Object.entries(cap.aliases).map(([k, v]) => k + '→' + v).join(', ')));
+    lines.push('aliases: ' + esc(Object.entries(cap.aliases).map(([k, v]) => k + '→' + fmtVal(v)).join(', ')));
   }
   if (cap.model_roles && Object.keys(cap.model_roles).length) {
-    lines.push('model roles: ' + esc(Object.entries(cap.model_roles).map(([k, v]) => k + '=' + v).join(', ')));
+    lines.push('model roles: ' + esc(Object.entries(cap.model_roles).map(([k, v]) => k + '=' + fmtVal(v)).join(', ')));
   }
   if (cap.workloads && Object.keys(cap.workloads).length) {
-    lines.push('workloads: ' + esc(Object.entries(cap.workloads).map(([k, v]) => k + '=' + v).join(', ')));
+    lines.push('workloads: ' + esc(Object.entries(cap.workloads).map(([k, v]) => k + '=' + fmtVal(v)).join(', ')));
   }
   const lim = cap.limits || {};
   const lkeys = ['max_concurrent_requests','max_queue_size','queue_timeout_seconds','chat_timeout_seconds','stream_timeout_seconds','embedding_timeout_seconds','ocr_timeout_seconds','ocr_max_upload_mib','sd_timeout_seconds','tts_timeout_seconds','whisper_timeout_seconds'];
