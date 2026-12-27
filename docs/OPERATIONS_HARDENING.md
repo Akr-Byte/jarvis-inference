@@ -24,18 +24,21 @@ restarts; in-memory idempotency entries are also pruned.
 
 ## Recovery queue behavior
 
-Startup restores queued jobs only up to the configured bounded queue capacity.
-Jobs beyond that capacity are marked failed with TASK_RECOVERY_QUEUE_FULL rather
-than remaining queued forever without a worker able to discover them. Clients
-can resubmit with a fresh idempotency key after reviewing the failure.
+Startup restores queued jobs up to the configured bounded queue capacity.
+Additional durable queued jobs remain persisted and are discovered by idle
+workers through the shared task-table poller; they are not discarded merely
+because one process's local queue is full. Jobs with missing input payloads are
+failed with TASK_RECOVERY_INPUT_MISSING.
 
 When a shared store is enabled, idle workers also poll the durable task table.
 Task claims happen atomically before waiting for admission, so duplicate queue
 entries cannot reserve capacity while waiting to discover that another worker
 already owns the task. A worker startup does not fail a task whose heartbeat is
 still fresh; abandoned routing/running tasks are marked retryable after the
-queue-timeout window plus a safety margin. Orphaned task inputs are removed and
-budget reservations are settled during recovery.
+queue-timeout window plus a safety margin. Unique worker identities allow
+running tasks to observe cancellation or stale-recovery decisions made by
+another worker. Orphaned task inputs are removed and budget reservations are
+settled during recovery.
 
 ## Shared admission and modality weighting
 
@@ -61,6 +64,8 @@ reranking task adapters acquire through the scheduler exactly once. Image
 generation/editing tasks reserve two units; video generation reserves three;
 audio tasks reserve one. The reservation is clamped to the configured global
 capacity. This is weighted admission, not a prediction of exact RAM/VRAM use.
+Batch fan-out is reduced to one concurrent step under high CPU or low memory
+headroom, and to half the normal fan-out under moderate pressure.
 
 The authenticated runtime status includes `shared_admission.configured`,
 `available`, `global_units_in_use`, and per-provider
