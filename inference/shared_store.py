@@ -310,6 +310,20 @@ class SharedStore:
                     }:
                         terminal.append((str(key), updated))
                 terminal.sort(key=lambda item: item[1])
+                idempotency_rows = self._conn.execute(
+                    "SELECT key,value FROM kv WHERE key LIKE 'idempotency:%'"
+                ).fetchall()
+                idempotency_by_task: dict[str, list[str]] = {}
+                for idempotency_key, raw_idempotency in idempotency_rows:
+                    try:
+                        idempotency_value = json.loads(raw_idempotency)
+                    except (TypeError, ValueError):
+                        self._conn.execute("DELETE FROM kv WHERE key=?", (idempotency_key,))
+                        continue
+                    if isinstance(idempotency_value, dict) and idempotency_value.get("id"):
+                        idempotency_by_task.setdefault(
+                            str(idempotency_value["id"]), []
+                        ).append(str(idempotency_key))
                 cutoff = now - max(1, retention_seconds)
                 recent_count = sum(1 for _key, updated_at in terminal if updated_at >= cutoff)
                 excess = max(0, recent_count - max(1, max_terminal_records))
@@ -322,24 +336,8 @@ class SharedStore:
                         "DELETE FROM kv WHERE key=?",
                         (f"inference_task_input:{task_id}",),
                     )
-                    idempotency_rows = self._conn.execute(
-                        "SELECT key,value FROM kv WHERE key LIKE 'idempotency:%'"
-                    ).fetchall()
-                    for idempotency_key, raw_idempotency in idempotency_rows:
-                        try:
-                            idempotency_value = json.loads(raw_idempotency)
-                        except (TypeError, ValueError):
-                            self._conn.execute(
-                                "DELETE FROM kv WHERE key=?", (idempotency_key,)
-                            )
-                            continue
-                        if (
-                            isinstance(idempotency_value, dict)
-                            and idempotency_value.get("id") == task_id
-                        ):
-                            self._conn.execute(
-                                "DELETE FROM kv WHERE key=?", (idempotency_key,)
-                            )
+                    for idempotency_key in idempotency_by_task.get(task_id, []):
+                        self._conn.execute("DELETE FROM kv WHERE key=?", (idempotency_key,))
                     removed_tasks += 1
                     if updated_at >= cutoff:
                         excess -= 1
