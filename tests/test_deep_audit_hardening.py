@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import math
 
 import pytest
@@ -7,6 +8,7 @@ import pytest
 from inference.config import _validate_limits, settings
 from inference.provider_config import ProviderConfigError, parse_provider_document
 from inference.shared_store import SharedStore
+from inference.task_jobs import TaskManager
 
 
 def _provider_document(timeout: float) -> dict:
@@ -197,3 +199,33 @@ def test_runtime_limits_reject_invalid_service_settings(
     monkeypatch.setattr(settings, attribute, value)
     with pytest.raises(RuntimeError, match=message):
         _validate_limits()
+
+
+
+@pytest.mark.asyncio
+async def test_retention_loop_prunes_during_quiet_periods(monkeypatch) -> None:
+    class FakeStore:
+        def __init__(self):
+            self.calls = []
+
+        def prune_task_records(self, **kwargs):
+            self.calls.append(kwargs)
+            return {"tasks": 0, "idempotency_keys": 0}
+
+    store = FakeStore()
+    manager = TaskManager()
+    monkeypatch.setattr("inference.task_jobs._store", lambda: store)
+    monkeypatch.setattr(settings, "task_retention_seconds", 4)
+    sleep_calls = 0
+
+    async def stop_after_one_interval(_seconds):
+        nonlocal sleep_calls
+        sleep_calls += 1
+        if sleep_calls > 1:
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr("inference.task_jobs.asyncio.sleep", stop_after_one_interval)
+    with pytest.raises(asyncio.CancelledError):
+        await manager._retention_loop()
+    assert len(store.calls) == 1
+    assert store.calls[0]["retention_seconds"] == 4
