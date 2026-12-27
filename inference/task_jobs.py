@@ -978,12 +978,18 @@ class TaskManager:
         scope_limits: list[tuple[str, int, int]] = []
         if store is not None:
             scope_limits.append(
-                ("inference-global", settings.max_concurrent_requests, min(weight, settings.max_concurrent_requests))
+                (
+                    "inference-global",
+                    settings.max_concurrent_requests,
+                    min(weight, settings.max_concurrent_requests),
+                )
             )
             runtime = registry.provider(route.provider) if route is not None else None
             provider_limit = runtime.config.max_concurrency if runtime is not None else None
             if provider_limit is not None:
-                scope_limits.insert(0, (f"inference-provider:{route.provider}", provider_limit, 1))
+                scope_limits.insert(
+                    0, (f"inference-provider:{route.provider}", provider_limit, 1)
+                )
 
         acquired_scopes: list[str] = []
         try:
@@ -1051,9 +1057,11 @@ class TaskManager:
                     for acquired_scope in acquired_scopes:
                         store.release_admission_lease(acquired_scope, owner)
             finally:
-                controller.release(local_weight)
-                if provider_semaphore is not None:
-                    provider_semaphore.release()
+                try:
+                    controller.release(local_weight)
+                finally:
+                    if provider_semaphore is not None:
+                        provider_semaphore.release()
 
     async def _execute(self, job_id: str) -> None:
         async with self._execution_limit:
