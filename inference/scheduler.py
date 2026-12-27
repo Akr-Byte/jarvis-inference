@@ -317,7 +317,12 @@ class Scheduler:
         QUEUE.set(self._queue.qsize())
 
     async def _renew_shared_admission_lease(
-        self, store: Any, owner: str, ttl: float, scopes: tuple[str, ...]
+        self,
+        store: Any,
+        owner: str,
+        ttl: float,
+        scopes: tuple[str, ...],
+        request_task: asyncio.Task[Any] | None,
     ) -> None:
         """Keep global and provider leases alive for the lifetime of a request."""
         interval = max(5.0, ttl / 3.0)
@@ -327,9 +332,13 @@ class Scheduler:
                 for scope in scopes:
                     if not store.renew_admission_lease(scope, owner, ttl):
                         logger.error("shared admission lease expired before renewal: %s", scope)
+                        if request_task is not None and not request_task.done():
+                            request_task.cancel()
                         return
             except Exception:
                 logger.exception("failed to renew shared admission leases: %s", owner)
+                if request_task is not None and not request_task.done():
+                    request_task.cancel()
                 return
 
     async def _acquire_slot(
@@ -445,7 +454,11 @@ class Scheduler:
                 shared_lease_scopes = tuple(acquired_scopes)
                 shared_lease_task = asyncio.create_task(
                     self._renew_shared_admission_lease(
-                        shared_store, shared_lease_owner, shared_lease_ttl, shared_lease_scopes
+                        shared_store,
+                        shared_lease_owner,
+                        shared_lease_ttl,
+                        shared_lease_scopes,
+                        asyncio.current_task(),
                     ),
                     name=f"admission-lease-{shared_lease_owner}",
                 )
