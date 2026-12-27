@@ -76,3 +76,26 @@ def test_runtime_limits_reject_non_finite_memory_budget(monkeypatch) -> None:
     monkeypatch.setattr(settings, "memory_budget_gb", math.nan)
     with pytest.raises(RuntimeError, match="MEMORY_BUDGET_GB.*finite"):
         _validate_limits()
+
+def test_expired_jobs_do_not_consume_the_recent_record_cap(tmp_path) -> None:
+    store = SharedStore(str(tmp_path / "retention-mixed.sqlite"))
+    try:
+        store.kv_set("inference_task:expired", {"status": "succeeded", "id": "expired"})
+        store._conn.execute(
+            "UPDATE kv SET updated_at=? WHERE key=?", (1.0, "inference_task:expired")
+        )
+        for index in range(2):
+            key = f"inference_task:recent-{index}"
+            store.kv_set(key, {"status": "succeeded", "id": key})
+            store._conn.execute("UPDATE kv SET updated_at=? WHERE key=?", (900.0 + index, key))
+        store._conn.commit()
+        result = store.prune_task_records(
+            now=1000.0, retention_seconds=100,
+            idempotency_retention_seconds=1000, max_terminal_records=2,
+        )
+        assert result["tasks"] == 1
+        assert store.kv_get("inference_task:expired") is None
+        assert store.kv_get("inference_task:recent-0") is not None
+        assert store.kv_get("inference_task:recent-1") is not None
+    finally:
+        store.close()

@@ -114,7 +114,10 @@ class SharedStore:
                     terminal.append((str(key), float(updated_at)))
             terminal.sort(key=lambda item: item[1])
             cutoff = now - max(1, retention_seconds)
-            excess = max(0, len(terminal) - max(1, max_terminal_records))
+            excess = max(
+                0, sum(1 for _key, updated_at in terminal if updated_at >= cutoff)
+                - max(1, max_terminal_records)
+            )
             for key, updated_at in terminal:
                 if updated_at >= cutoff and excess <= 0:
                     continue
@@ -124,7 +127,7 @@ class SharedStore:
                     "DELETE FROM kv WHERE key=?", (f"inference_task_input:{task_id}",)
                 )
                 removed_tasks += 1
-                if updated_at >= cutoff and excess > 0:
+                if updated_at >= cutoff:
                     excess -= 1
             cursor = self._conn.execute(
                 "DELETE FROM kv WHERE key LIKE 'idempotency:%' AND updated_at < ?",

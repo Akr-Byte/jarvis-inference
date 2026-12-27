@@ -466,14 +466,17 @@ class TaskManager:
         store = _store()
         if store is not None:
             import time
-            pruned = store.prune_task_records(
-                now=time.time(),
-                retention_seconds=settings.task_retention_seconds,
-                idempotency_retention_seconds=settings.idempotency_retention_seconds,
-                max_terminal_records=settings.task_max_terminal_records,
-            )
-            if any(pruned.values()):
-                logger.info("task retention cleanup: %s", pruned)
+            try:
+                pruned = store.prune_task_records(
+                    now=time.time(),
+                    retention_seconds=settings.task_retention_seconds,
+                    idempotency_retention_seconds=settings.idempotency_retention_seconds,
+                    max_terminal_records=settings.task_max_terminal_records,
+                )
+                if any(pruned.values()):
+                    logger.info("task retention cleanup: %s", pruned)
+            except Exception:
+                logger.warning("startup task retention cleanup failed", exc_info=True)
         persisted_jobs = (
             store.kv_list("inference_task:")
             if store is not None
