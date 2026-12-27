@@ -43,6 +43,12 @@ generation/editing tasks reserve two units; video generation reserves three;
 audio tasks reserve one. The reservation is clamped to the configured global
 capacity. This is weighted admission, not a prediction of exact RAM/VRAM use.
 
+The authenticated runtime status includes `shared_admission.configured`,
+`available`, `global_units_in_use`, and per-provider
+`provider_units_in_use`. A configured but unavailable store is surfaced as
+unavailable and new admissions fail closed. If a live lease cannot be renewed,
+the owning request/task is cancelled rather than continuing without a reservation.
+
 Provider concurrency caps are also coordinated with provider-scoped leases for
 scheduler-routed requests and multimodal task workers. Circuit-breaker state,
 provider health observations and active-request gauges remain process-local;
