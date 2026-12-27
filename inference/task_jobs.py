@@ -1173,7 +1173,7 @@ class TaskManager:
         store = _store()
         if request_data is None and store is not None:
             request_data = store.kv_get(f"inference_task_input:{job_id}")
-        callback_url = job.metadata.get("callback_url")
+        callback_url = None
         if isinstance(request_data, dict):
             try:
                 callback_url = TaskRequest.model_validate(request_data).callback_url or callback_url
