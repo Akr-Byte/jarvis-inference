@@ -17,6 +17,8 @@ from typing import Any
 
 from jarvis_core import normalize_usage
 
+from inference.admission import get_local_admission_controller
+
 from inference.backends.llamacpp import LlamaCppBackend
 from inference.backends.ollama import OllamaBackend
 from inference.circuit import CircuitBreaker, CircuitOpenError, CircuitState
@@ -401,8 +403,33 @@ class Scheduler:
             if provider_semaphore is not None:
                 provider_semaphore.release()
             raise
+        local_admission = get_local_admission_controller(settings.max_concurrent_requests)
+        try:
+            local_admission_weight = await local_admission.acquire(
+                1,
+                timeout=max(0.0, deadline - asyncio.get_running_loop().time()),
+            )
+        except TimeoutError as exc:
+            if provider_semaphore is not None:
+                provider_semaphore.release()
+            self._semaphore.release()
+            QUEUE_WAIT.labels(model=model).observe(time.perf_counter() - enqueued)
+            QUEUE_TIMEOUTS.inc()
+            REQUESTS.labels(model=model, status="error").inc()
+            raise InferenceError(
+                "QUEUE_TIMEOUT",
+                f"Global admission wait exceeded {settings.queue_timeout_seconds:.1f}s",
+                True,
+                429,
+            ) from exc
+        except BaseException:
+            if provider_semaphore is not None:
+                provider_semaphore.release()
+            self._semaphore.release()
+            raise
         shared_store = get_shared_store()
         if shared_store_path() and shared_store is None:
+            local_admission.release(local_admission_weight)
             if provider_semaphore is not None:
                 provider_semaphore.release()
             self._semaphore.release()
@@ -465,6 +492,7 @@ class Scheduler:
             except TimeoutError as exc:
                 for acquired_scope in acquired_scopes:
                     shared_store.release_admission_lease(acquired_scope, shared_lease_owner)
+                local_admission.release(local_admission_weight)
                 if provider_semaphore is not None:
                     provider_semaphore.release()
                 self._semaphore.release()
@@ -508,6 +536,8 @@ class Scheduler:
             "backend": provider,
             "provider": provider,
             "provider_semaphore": provider_semaphore,
+            "local_admission": local_admission,
+            "local_admission_weight": local_admission_weight,
             "shared_lease_owner": shared_lease_owner,
             "shared_lease_task": shared_lease_task,
             "shared_lease_scopes": shared_lease_scopes,
@@ -597,6 +627,10 @@ class Scheduler:
 
     def _release_shared_admission(self, entry: dict[str, Any]) -> None:
         """Stop lease renewal and release every shared reservation for an entry."""
+        local_admission = entry.get("local_admission")
+        local_weight = entry.get("local_admission_weight")
+        if local_admission is not None and local_weight:
+            local_admission.release(local_weight)
         lease_task = entry.get("shared_lease_task")
         if lease_task is not None and not lease_task.done():
             lease_task.cancel()
