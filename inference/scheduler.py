@@ -76,7 +76,7 @@ from inference.scheduler_routing import (  # noqa: F401  (re-exported for caller
     _has_image_content,
     _require_capability,
 )
-from inference.shared_store import get_shared_store
+from inference.shared_store import get_shared_store, shared_store_path
 
 logger = logging.getLogger(__name__)
 
@@ -393,6 +393,16 @@ class Scheduler:
                 provider_semaphore.release()
             raise
         shared_store = get_shared_store()
+        if shared_store_path() and shared_store is None:
+            if provider_semaphore is not None:
+                provider_semaphore.release()
+            self._semaphore.release()
+            raise InferenceError(
+                "SHARED_STORE_UNAVAILABLE",
+                "Shared admission storage is configured but unavailable",
+                True,
+                503,
+            )
         shared_lease_owner: str | None = None
         shared_lease_task: asyncio.Task[None] | None = None
         shared_lease_scopes: tuple[str, ...] = ()
