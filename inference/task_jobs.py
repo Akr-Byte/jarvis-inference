@@ -742,37 +742,18 @@ class TaskManager:
                 self._queue.task_done()
 
     @asynccontextmanager
-    async def _shared_admission(self, job_id: str):
-        """Share the gateway's global capacity with async task workers."""
+    async def _shared_admission(
+        self, job_id: str, request: TaskRequest | None = None
+    ):
+        """Share global/provider capacity with standalone multimodal work."""
         queued_job = _load(job_id)
-        task_kind = queued_job.kind if queued_job is not None else "chat"
-        batch_weight: int | None = None
-        if task_kind == "batch":
-            store = get_shared_store()
-            batch_input = _INPUTS.get(job_id)
-            if batch_input is None and store is not None:
-                batch_input = store.kv_get(f"inference_task_input:{job_id}")
-            steps = (
-                batch_input.get("input", {}).get("steps", [])
-                if isinstance(batch_input, dict)
-                else []
-            )
-            batch_weight = sum(
-                3
-                if step.get("kind") in {"video_generation", "text_to_video", "image_to_video"}
-                else 2
-                if step.get("kind") in {"image_generation", "image_editing"}
-                else 1
-                if step.get("kind") in {"audio_speech", "audio_transcription"}
-                else 0
-                for step in steps
-                if isinstance(step, dict)
-            )
-            if batch_weight <= 0:
-                yield
-                return
+        task_kind = request.kind if request is not None else (
+            queued_job.kind if queued_job is not None else "chat"
+        )
+        model_id = request.model if request is not None else (
+            queued_job.model if queued_job is not None else None
+        )
         # Scheduler-backed text/understanding adapters acquire their own slot.
-        # Only standalone service tasks and media steps inside a batch reserve here.
         if task_kind not in {
             "image_generation",
             "image_editing",
@@ -781,7 +762,6 @@ class TaskManager:
             "image_to_video",
             "audio_speech",
             "audio_transcription",
-            "batch",
         }:
             yield
             return
@@ -808,9 +788,7 @@ class TaskManager:
         )
         owner = f"task:{job_id}:{os.getpid()}:{uuid.uuid4().hex}"
         weight = (
-            batch_weight
-            if batch_weight is not None
-            else 3
+            3
             if task_kind in {"video_generation", "text_to_video", "image_to_video"}
             else 2
             if task_kind in {"image_generation", "image_editing"}
@@ -820,8 +798,8 @@ class TaskManager:
         scope_limits = [("inference-global", settings.max_concurrent_requests, weight)]
         registry = getattr(scheduler, "registry", None)
         route = (
-            registry.route(queued_job.model)
-            if registry is not None and queued_job and queued_job.model
+            registry.route(model_id)
+            if registry is not None and model_id
             else None
         )
         runtime = registry.provider(route.provider) if route is not None else None
@@ -833,7 +811,9 @@ class TaskManager:
         try:
             while True:
                 for scope, limit, lease_weight in scope_limits:
-                    if store.acquire_admission_lease(scope, owner, limit, ttl, weight=lease_weight):
+                    if store.acquire_admission_lease(
+                        scope, owner, limit, ttl, weight=lease_weight
+                    ):
                         acquired_scopes.append(scope)
                     else:
                         break
@@ -1465,7 +1445,23 @@ async def _batch_adapter(request: TaskRequest, job_id: str, tenant: str | None) 
                 )
                 child = child.model_copy(update={"model": _route_task_model(child)})
                 await task_manager._admit_resources(child, task_manager._provider_for(child.model))
-                result = await _ADAPTERS[step["kind"]](child, f"{job_id}_{key}", tenant)
+                if child.kind in {
+                    "image_generation",
+                    "image_editing",
+                    "video_generation",
+                    "text_to_video",
+                    "image_to_video",
+                    "audio_speech",
+                    "audio_transcription",
+                }:
+                    async with task_manager._shared_admission(
+                        f"{job_id}_{key}", request=child
+                    ):
+                        result = await _ADAPTERS[step["kind"]](
+                            child, f"{job_id}_{key}", tenant
+                        )
+                else:
+                    result = await _ADAPTERS[step["kind"]](child, f"{job_id}_{key}", tenant)
                 from inference.billing import estimate_cost
 
                 cost = estimate_cost(child, child.model, result)
