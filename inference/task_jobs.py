@@ -1362,10 +1362,14 @@ class TaskManager:
         except asyncio.CancelledError:
             billing.settle(tenant, job_id, 0)
             current = _load(job_id)
-            if current and current.status not in _TERMINAL:
-                current.status = "cancelled"
-                current.completed_at = datetime.now(UTC)
-                _save(current)
+            if current is not None:
+                if current.status not in _TERMINAL:
+                    current.status = "cancelled"
+                    current.completed_at = datetime.now(UTC)
+                    _save(current)
+                # cancel() and cross-worker recovery may have persisted a terminal
+                # state before cancelling this coroutine. The owning worker still
+                # owns exactly-once run accounting and callback finalization.
                 await self._record_run(current)
             raise
         except InferenceError as exc:
