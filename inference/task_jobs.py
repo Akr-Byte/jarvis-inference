@@ -19,6 +19,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from inference.admission import get_local_admission_controller
 from inference.config import settings
 from inference.errors import InferenceError
 from inference.scheduler import scheduler
@@ -889,7 +890,7 @@ class TaskManager:
 
     @asynccontextmanager
     async def _shared_admission(self, job_id: str, request: TaskRequest | None = None):
-        """Share global/provider capacity with standalone multimodal work."""
+        """Share weighted process-local and optional cross-worker modality capacity."""
         queued_job = _load(job_id)
         task_kind = (
             request.kind
@@ -901,7 +902,7 @@ class TaskManager:
             if request is not None
             else (queued_job.model if queued_job is not None else None)
         )
-        # Scheduler-backed text/understanding adapters acquire their own slot.
+        # Scheduler-backed text/understanding adapters acquire through Scheduler.
         if task_kind not in {
             "image_generation",
             "image_editing",
@@ -914,16 +915,35 @@ class TaskManager:
             yield
             return
         store = get_shared_store()
-        if store is None:
-            if shared_store_path():
-                raise InferenceError(
-                    "SHARED_STORE_UNAVAILABLE",
-                    "Shared admission storage is configured but unavailable",
-                    True,
-                    503,
-                )
-            yield
-            return
+        if store is None and shared_store_path():
+            raise InferenceError(
+                "SHARED_STORE_UNAVAILABLE",
+                "Shared admission storage is configured but unavailable",
+                True,
+                503,
+            )
+        weight = (
+            3
+            if task_kind in {"video_generation", "text_to_video", "image_to_video"}
+            else 2
+            if task_kind in {"image_generation", "image_editing"}
+            else 1
+        )
+        controller = get_local_admission_controller(settings.max_concurrent_requests)
+        deadline = asyncio.get_running_loop().time() + settings.queue_timeout_seconds
+        try:
+            local_weight = await controller.acquire(
+                weight,
+                timeout=max(0.0, deadline - asyncio.get_running_loop().time()),
+            )
+        except TimeoutError as exc:
+            raise InferenceError(
+                "QUEUE_TIMEOUT",
+                "Local weighted inference capacity wait exceeded the queue timeout",
+                True,
+                429,
+            ) from exc
+
         ttl = (
             max(
                 settings.chat_timeout_seconds,
@@ -935,77 +955,83 @@ class TaskManager:
             + 300.0
         )
         owner = f"task:{job_id}:{os.getpid()}:{uuid.uuid4().hex}"
-        weight = (
-            3
-            if task_kind in {"video_generation", "text_to_video", "image_to_video"}
-            else 2
-            if task_kind in {"image_generation", "image_editing"}
-            else 1
-        )
-        weight = min(weight, settings.max_concurrent_requests)
-        scope_limits = [("inference-global", settings.max_concurrent_requests, weight)]
-        registry = getattr(scheduler, "registry", None)
-        route = registry.route(model_id) if registry is not None and model_id else None
-        runtime = registry.provider(route.provider) if route is not None else None
-        provider_limit = runtime.config.max_concurrency if runtime is not None else None
-        if provider_limit is not None:
-            scope_limits.insert(0, (f"inference-provider:{route.provider}", provider_limit, 1))
-        deadline = asyncio.get_running_loop().time() + settings.queue_timeout_seconds
+        scope_limits: list[tuple[str, int, int]] = []
+        if store is not None:
+            scope_limits.append(
+                ("inference-global", settings.max_concurrent_requests, min(weight, settings.max_concurrent_requests))
+            )
+            registry = getattr(scheduler, "registry", None)
+            route = registry.route(model_id) if registry is not None and model_id else None
+            runtime = registry.provider(route.provider) if route is not None else None
+            provider_limit = runtime.config.max_concurrency if runtime is not None else None
+            if provider_limit is not None:
+                scope_limits.insert(0, (f"inference-provider:{route.provider}", provider_limit, 1))
+
         acquired_scopes: list[str] = []
         try:
-            while True:
-                for scope, limit, lease_weight in scope_limits:
-                    if store.acquire_admission_lease(scope, owner, limit, ttl, weight=lease_weight):
-                        acquired_scopes.append(scope)
-                    else:
+            if store is not None:
+                while True:
+                    for scope, limit, lease_weight in scope_limits:
+                        if store.acquire_admission_lease(
+                            scope, owner, limit, ttl, weight=lease_weight
+                        ):
+                            acquired_scopes.append(scope)
+                        else:
+                            break
+                    if len(acquired_scopes) == len(scope_limits):
                         break
-                if len(acquired_scopes) == len(scope_limits):
-                    break
+                    for acquired_scope in acquired_scopes:
+                        store.release_admission_lease(acquired_scope, owner)
+                    acquired_scopes.clear()
+                    remaining = deadline - asyncio.get_running_loop().time()
+                    if remaining <= 0:
+                        raise InferenceError(
+                            "QUEUE_TIMEOUT",
+                            "Shared inference capacity wait exceeded the queue timeout",
+                            True,
+                            429,
+                        )
+                    await asyncio.sleep(min(0.1, remaining))
+
+                request_task = asyncio.current_task()
+
+                async def renew() -> None:
+                    while True:
+                        await asyncio.sleep(max(5.0, ttl / 3.0))
+                        try:
+                            for scope in acquired_scopes:
+                                if not store.renew_admission_lease(scope, owner, ttl):
+                                    logger.error(
+                                        "task admission lease expired before renewal: %s",
+                                        scope,
+                                    )
+                                    if request_task is not None and not request_task.done():
+                                        request_task.cancel()
+                                    return
+                        except Exception:
+                            logger.exception(
+                                "failed to renew task admission lease: %s", job_id
+                            )
+                            if request_task is not None and not request_task.done():
+                                request_task.cancel()
+                            return
+
+                heartbeat = asyncio.create_task(renew(), name=f"task-admission-{job_id}")
+                try:
+                    yield
+                finally:
+                    heartbeat.cancel()
+                    try:
+                        await heartbeat
+                    except asyncio.CancelledError:
+                        pass
+            else:
+                yield
+        finally:
+            if store is not None:
                 for acquired_scope in acquired_scopes:
                     store.release_admission_lease(acquired_scope, owner)
-                acquired_scopes.clear()
-                remaining = deadline - asyncio.get_running_loop().time()
-                if remaining <= 0:
-                    raise InferenceError(
-                        "QUEUE_TIMEOUT",
-                        "Shared inference capacity wait exceeded the queue timeout",
-                        True,
-                        429,
-                    )
-                await asyncio.sleep(min(0.1, remaining))
-
-            request_task = asyncio.current_task()
-
-            async def renew() -> None:
-                while True:
-                    await asyncio.sleep(max(5.0, ttl / 3.0))
-                    try:
-                        for scope in acquired_scopes:
-                            if not store.renew_admission_lease(scope, owner, ttl):
-                                logger.error(
-                                    "task admission lease expired before renewal: %s", scope
-                                )
-                                if request_task is not None and not request_task.done():
-                                    request_task.cancel()
-                                return
-                    except Exception:
-                        logger.exception("failed to renew task admission lease: %s", job_id)
-                        if request_task is not None and not request_task.done():
-                            request_task.cancel()
-                        return
-
-            heartbeat = asyncio.create_task(renew(), name=f"task-admission-{job_id}")
-            try:
-                yield
-            finally:
-                heartbeat.cancel()
-                try:
-                    await heartbeat
-                except asyncio.CancelledError:
-                    pass
-        finally:
-            for acquired_scope in acquired_scopes:
-                store.release_admission_lease(acquired_scope, owner)
+            controller.release(local_weight)
 
     async def _execute(self, job_id: str) -> None:
         async with self._execution_limit:
