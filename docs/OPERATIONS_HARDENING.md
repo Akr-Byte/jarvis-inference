@@ -43,7 +43,10 @@ Synchronous scheduler requests and standalone multimodal task workers
 always share a process-local weighted admission controller. Chat/understanding
 requests reserve one unit, image generation/editing reserve two, and video
 generation reserves three (clamped to configured capacity). This protects
-single-worker deployments even when the shared store is disabled.
+single-worker deployments even when the shared store is disabled. Standalone
+media tasks also acquire the same in-process provider semaphore as scheduler
+requests, so provider-specific concurrency limits are not bypassed by image,
+video, or audio jobs.
 
 When `INFERENCE_SHARED_STORE` is set to a local SQLite file shared by gateway
 workers on the same host, the same requests also acquire transactional
