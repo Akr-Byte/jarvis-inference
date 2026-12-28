@@ -322,9 +322,7 @@ async def test_durable_startup_backlog_is_drained_after_local_queue_fills(
     monkeypatch.setattr("inference.task_jobs._store", lambda: store)
     monkeypatch.setattr(settings, "max_queue_size", 1)
     monkeypatch.setattr(settings, "max_concurrent_requests", 1)
-    jobs = [
-        TaskJob(id=f"drain-{index}", kind="chat").model_dump(mode="json") for index in range(2)
-    ]
+    jobs = [TaskJob(id=f"drain-{index}", kind="chat").model_dump(mode="json") for index in range(2)]
     for job in jobs:
         store.kv_set(f"inference_task:{job['id']}", job)
         store.kv_set(
@@ -350,8 +348,7 @@ async def test_durable_startup_backlog_is_drained_after_local_queue_fills(
         await asyncio.wait_for(completed.wait(), timeout=5)
         assert set(processed) == {job["id"] for job in jobs}
         assert all(
-            store.kv_get(f"inference_task:{job['id']}")["status"] == "succeeded"
-            for job in jobs
+            store.kv_get(f"inference_task:{job['id']}")["status"] == "succeeded" for job in jobs
         )
     finally:
         await manager.close()
