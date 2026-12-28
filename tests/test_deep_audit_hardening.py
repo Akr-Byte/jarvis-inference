@@ -289,6 +289,12 @@ async def test_startup_keeps_durable_tasks_beyond_local_queue_capacity(
             f"inference_task_input:{job['id']}",
             {"kind": "chat", "input": {"messages": []}},
         )
+    async def idle_worker() -> None:
+        # Startup restoration is the subject of this test. Keep workers from
+        # consuming the queue so assertions observe the deterministic snapshot.
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(manager, "_work", idle_worker)
     try:
         manager.start()
         assert manager._queue.qsize() == 1
@@ -299,6 +305,83 @@ async def test_startup_keeps_durable_tasks_beyond_local_queue_capacity(
     finally:
         await manager.close()
         store.close()
+
+
+@pytest.mark.asyncio
+async def test_durable_startup_backlog_is_drained_after_local_queue_fills(
+    tmp_path, monkeypatch
+) -> None:
+    store = SharedStore(str(tmp_path / "startup-drain.sqlite"))
+    manager = TaskManager()
+    monkeypatch.setattr("inference.task_jobs._store", lambda: store)
+    monkeypatch.setattr(settings, "max_queue_size", 1)
+    monkeypatch.setattr(settings, "max_concurrent_requests", 1)
+    jobs = [
+        TaskJob(id=f"drain-{index}", kind="chat").model_dump(mode="json") for index in range(2)
+    ]
+    for job in jobs:
+        store.kv_set(f"inference_task:{job['id']}", job)
+        store.kv_set(
+            f"inference_task_input:{job['id']}",
+            {"kind": "chat", "input": {"messages": []}},
+        )
+    processed: list[str] = []
+    completed = asyncio.Event()
+
+    async def execute(job_id: str) -> None:
+        claimed = await asyncio.to_thread(store.claim_task, job_id, 1234, "drain-test-worker")
+        if claimed is None:
+            return
+        claimed["status"] = "succeeded"
+        store.kv_set(f"inference_task:{job_id}", claimed)
+        processed.append(job_id)
+        if len(processed) == len(jobs):
+            completed.set()
+
+    monkeypatch.setattr(manager, "_execute", execute)
+    try:
+        manager.start()
+        await asyncio.wait_for(completed.wait(), timeout=5)
+        assert set(processed) == {job["id"] for job in jobs}
+        assert all(
+            store.kv_get(f"inference_task:{job['id']}")["status"] == "succeeded"
+            for job in jobs
+        )
+    finally:
+        await manager.close()
+        store.close()
+
+
+def test_two_workers_cannot_claim_the_same_durable_task(tmp_path) -> None:
+    path = str(tmp_path / "two-worker-claim.sqlite")
+    first = SharedStore(path)
+    second = SharedStore(path)
+    try:
+        first.kv_set(
+            "inference_task:single-claim",
+            {"id": "single-claim", "status": "queued", "metadata": {}},
+        )
+        barrier = multiprocessing.Barrier(2)
+
+        def claim(store: SharedStore, worker_id: str):
+            barrier.wait(timeout=10)
+            return store.claim_task("single-claim", 1000, worker_id)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(
+                pool.map(
+                    lambda args: claim(*args),
+                    [(first, "worker-a"), (second, "worker-b")],
+                )
+            )
+
+        winners = [result for result in results if result is not None]
+        assert len(winners) == 1
+        assert winners[0]["status"] == "routing"
+        assert winners[0]["metadata"]["worker_id"] in {"worker-a", "worker-b"}
+    finally:
+        first.close()
+        second.close()
 
 
 def test_durable_queue_poll_finds_queued_tasks_and_ignores_claimed_tasks(tmp_path) -> None:
