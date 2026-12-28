@@ -94,14 +94,18 @@ async def test_recovery_does_not_trust_pid(monkeypatch):
         def kv_delete(self, key):
             _MEMORY.pop(key, None)
 
+        def prune_task_records(self, **kwargs):
+            return {"tasks": 0, "idempotency_keys": 0}
+
     import inference.task_jobs as tj
 
     monkeypatch.setattr(tj, "_store", lambda: _Store())
     tm.start()
     try:
         job = _MEMORY["job-stale"]
-        assert job["status"] == "failed"
-        assert job["error"]["code"] == "WORKER_RESTARTED"
+        # Shared-store mode defers stale recovery to the sweeper so settlement/callbacks
+        # use one path. Startup must not resurrect or silently drop the job.
+        assert job["status"] == "running"
     finally:
         await tm.close()
 
@@ -142,15 +146,18 @@ async def test_recovery_marks_running_jobs_failed_on_restart(monkeypatch):
         def kv_delete(self, key):
             _MEMORY.pop(key, None)
 
+        def prune_task_records(self, **kwargs):
+            return {"tasks": 0, "idempotency_keys": 0}
+
     import inference.task_jobs as tj
 
     monkeypatch.setattr(tj, "_store", lambda: _Store())
     tm.start()
     try:
         job = _MEMORY["job-fresh"]
-        # A fresh process cannot own in-process asyncio jobs from a previous run.
-        assert job["status"] == "failed"
-        assert job["error"]["code"] == "WORKER_RESTARTED"
+        # Shared-store mode defers stale recovery to the sweeper; startup must not
+        # mark a possibly-live worker's job failed based on PID heuristics.
+        assert job["status"] == "running"
     finally:
         await tm.close()
 

@@ -504,6 +504,50 @@ async def test_sweep_stale_reclaims_abandoned_slot(scheduler: Scheduler) -> None
 
 
 @pytest.mark.asyncio
+async def test_sweep_stale_releases_shared_admission_and_stops_heartbeat(
+    scheduler: Scheduler, monkeypatch
+) -> None:
+    class FakeStore:
+        def __init__(self):
+            self.released = []
+
+        def release_admission_lease(self, scope, owner):
+            self.released.append((scope, owner))
+
+    class FakeLocalAdmission:
+        def __init__(self):
+            self.released = []
+
+        def release(self, weight):
+            self.released.append(weight)
+
+    store = FakeStore()
+    local_admission = FakeLocalAdmission()
+    monkeypatch.setattr("inference.scheduler.get_shared_store", lambda: store)
+    heartbeat = asyncio.create_task(asyncio.sleep(3600))
+    stale_age = 1.5 * max(settings.chat_timeout_seconds, settings.stream_timeout_seconds) + 10
+    await scheduler._semaphore.acquire()
+    entry = _active_entry("inf-shared", stale_age)
+    entry.update(
+        local_admission=local_admission,
+        local_admission_weight=1,
+        shared_lease_owner="worker:request",
+        shared_lease_scopes=("inference-provider:local", "inference-global"),
+        shared_lease_task=heartbeat,
+    )
+    scheduler._active["inf-shared"] = entry
+
+    assert scheduler.sweep_stale() == ["inf-shared"]
+    await asyncio.sleep(0)
+    assert heartbeat.cancelled()
+    assert local_admission.released == [1]
+    assert store.released == [
+        ("inference-provider:local", "worker:request"),
+        ("inference-global", "worker:request"),
+    ]
+
+
+@pytest.mark.asyncio
 async def test_sweep_stale_leaves_running_requests(scheduler: Scheduler) -> None:
     """GW-15: entries younger than the stale threshold are untouched."""
     await scheduler._semaphore.acquire()

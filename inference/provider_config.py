@@ -11,6 +11,7 @@ an environment variable or a mounted secret file at provider construction time.
 
 from __future__ import annotations
 
+import math
 import re
 import threading
 from collections.abc import Mapping
@@ -258,9 +259,15 @@ def _positive_int(value: Any, label: str, source: str | None) -> int | None:
 def _positive_float(value: Any, label: str, source: str | None) -> float | None:
     if value is None:
         return None
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise _error(source, f"{label} must be a positive number")
-    return float(value)
+    try:
+        number = float(value)
+    except (OverflowError, ValueError):
+        raise _error(source, f"{label} must be a finite positive number") from None
+    if not math.isfinite(number) or number <= 0:
+        raise _error(source, f"{label} must be a finite positive number")
+    return number
 
 
 def _boolean(value: Any, label: str, source: str | None, *, default: bool = True) -> bool:
@@ -441,7 +448,12 @@ def _parse_sampling(value: Any, label: str, source: str | None) -> tuple[tuple[s
     for key, raw in data.items():
         if isinstance(raw, bool) or not isinstance(raw, (int, float)):
             raise _error(source, f"{label}.{key} must be a number")
-        number = float(raw)
+        try:
+            number = float(raw)
+        except (OverflowError, ValueError):
+            raise _error(source, f"{label}.{key} must be finite") from None
+        if not math.isfinite(number):
+            raise _error(source, f"{label}.{key} must be finite")
         low, high = _SAMPLING_RANGES[key]
         if not (low <= number <= high):
             raise _error(source, f"{label}.{key} must be between {low:g} and {high:g}")
@@ -476,9 +488,17 @@ def _parse_model(model_id: str, raw: Any, source: str | None) -> ModelRoute:
         value = data.get(field)
         if value is None:
             return None
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
-            raise _error(source, f"models.{model_id}.{field} must be a non-negative number")
-        return float(value)
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise _error(source, f"models.{model_id}.{field} must be a finite non-negative number")
+        try:
+            number = float(value)
+        except (OverflowError, ValueError):
+            raise _error(
+                source, f"models.{model_id}.{field} must be a finite non-negative number"
+            ) from None
+        if not math.isfinite(number) or number < 0:
+            raise _error(source, f"models.{model_id}.{field} must be a finite non-negative number")
+        return number
 
     if "context_length" in data and context_length is None:
         raise _error(source, f"models.{model_id}.context_length must be a positive integer")

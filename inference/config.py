@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import os
 import re
 from dataclasses import dataclass, field
@@ -298,6 +299,15 @@ class Settings:
         default_factory=lambda: _env_int("MAX_CONCURRENT_REQUESTS", MAX_CONCURRENT_REQUESTS)
     )
     max_queue_size: int = field(default_factory=lambda: _env_int("MAX_QUEUE_SIZE", MAX_QUEUE_SIZE))
+    task_retention_seconds: int = field(
+        default_factory=lambda: _env_int("TASK_RETENTION_SECONDS", 604800)
+    )
+    idempotency_retention_seconds: int = field(
+        default_factory=lambda: _env_int("IDEMPOTENCY_RETENTION_SECONDS", 86400)
+    )
+    task_max_terminal_records: int = field(
+        default_factory=lambda: _env_int("TASK_MAX_TERMINAL_RECORDS", 5000)
+    )
     max_request_body_mib: float = field(
         default_factory=lambda: _env_float("MAX_REQUEST_BODY_MIB", MAX_REQUEST_BODY_MIB)
     )
@@ -626,12 +636,10 @@ def _validate_limits() -> None:
         raise RuntimeError(
             f"MAX_QUEUE_SIZE ({settings.max_queue_size}) must be >= 1 (0 means unbounded)"
         )
-    if (
-        not (settings.max_request_body_mib > 0)
-        or settings.max_request_body_mib != settings.max_request_body_mib
-    ):
+    if not math.isfinite(settings.max_request_body_mib) or settings.max_request_body_mib <= 0:
         raise RuntimeError(f"MAX_REQUEST_BODY_MIB ({settings.max_request_body_mib}) must be > 0")
     for name, value in (
+        ("MEMORY_BUDGET_GB", settings.memory_budget_gb),
         ("BACKEND_HTTP_TIMEOUT_SECONDS", settings.backend_http_timeout_seconds),
         ("CHAT_TIMEOUT_SECONDS", settings.chat_timeout_seconds),
         ("STREAM_TIMEOUT_SECONDS", settings.stream_timeout_seconds),
@@ -639,8 +647,58 @@ def _validate_limits() -> None:
         ("OCR_TIMEOUT_SECONDS", settings.ocr_timeout_seconds),
         ("SHUTDOWN_TIMEOUT_SECONDS", settings.shutdown_timeout_seconds),
     ):
-        if value is None or value <= 0:
-            raise RuntimeError(f"{name} must be > 0 (got {value})")
+        if value is None or not math.isfinite(value) or value <= 0:
+            raise RuntimeError(f"{name} must be a finite number > 0 (got {value})")
+    if not math.isfinite(settings.memory_headroom_gb) or settings.memory_headroom_gb < 0:
+        raise RuntimeError(
+            f"MEMORY_HEADROOM_GB must be a finite number >= 0 (got {settings.memory_headroom_gb})"
+        )
+    if (
+        not math.isfinite(settings.tenant_quota_period_seconds)
+        or settings.tenant_quota_period_seconds < 0
+    ):
+        raise RuntimeError("INFERENCE_TENANT_QUOTA_PERIOD_SECONDS must be finite and >= 0")
+    for name, value in (
+        ("RATE_LIMIT_WINDOW_SECONDS", settings.rate_limit_window_seconds),
+        ("SD_TIMEOUT_SECONDS", settings.sd_timeout_seconds),
+        ("TTS_TIMEOUT_SECONDS", settings.tts_timeout_seconds),
+        ("WHISPER_TIMEOUT_SECONDS", settings.whisper_timeout_seconds),
+        ("QUEUE_TIMEOUT_SECONDS", settings.queue_timeout_seconds),
+        ("MODEL_REFRESH_SECONDS", settings.model_refresh_seconds),
+        ("CIRCUIT_RECOVERY_SECONDS", settings.circuit_recovery_seconds),
+        ("CIRCUIT_TRIAL_TIMEOUT_SECONDS", settings.circuit_trial_timeout_seconds),
+        ("LLAMACPP_RESTART_DELAY_SECONDS", settings.llamacpp_restart_delay_seconds),
+        ("LLAMACPP_STARTUP_TIMEOUT_SECONDS", settings.llamacpp_startup_timeout_seconds),
+    ):
+        if not math.isfinite(value) or value <= 0:
+            raise RuntimeError(f"{name} must be a finite number > 0 (got {value})")
+    for name, value in (
+        ("LLAMACPP_ROPE_SCALE", settings.llamacpp_rope_scale),
+        ("MODEL_MEMORY_ESTIMATE_GB", settings.model_memory_estimate_gb),
+    ):
+        if not math.isfinite(value) or value < 0:
+            raise RuntimeError(f"{name} must be a finite number >= 0 (got {value})")
+    if not math.isfinite(settings.ready_cache_seconds) or settings.ready_cache_seconds < 0:
+        raise RuntimeError("READY_CACHE_SECONDS must be finite and >= 0")
+    if settings.rate_limit_requests < 0:
+        raise RuntimeError("RATE_LIMIT_REQUESTS must be >= 0 (0 disables rate limiting)")
+    for name, value in (
+        ("MAX_LOADED_MODELS", settings.max_loaded_models),
+        ("CIRCUIT_FAILURE_THRESHOLD", settings.circuit_failure_threshold),
+        ("OCR_MAX_UPLOAD_MIB", settings.ocr_max_upload_mib),
+        ("MAX_CONTEXT_LENGTH", settings.max_context_length),
+        ("MAX_OUTPUT_TOKENS", settings.max_output_tokens),
+        ("MAX_EMBEDDING_BATCH_SIZE", settings.max_embedding_batch_size),
+    ):
+        if value < 1:
+            raise RuntimeError(f"{name} must be >= 1 (got {value})")
+    for name, value in (
+        ("TASK_RETENTION_SECONDS", settings.task_retention_seconds),
+        ("IDEMPOTENCY_RETENTION_SECONDS", settings.idempotency_retention_seconds),
+        ("TASK_MAX_TERMINAL_RECORDS", settings.task_max_terminal_records),
+    ):
+        if value < 1:
+            raise RuntimeError(f"{name} must be >= 1 (got {value})")
 
 
 def validate_security_config() -> None:
