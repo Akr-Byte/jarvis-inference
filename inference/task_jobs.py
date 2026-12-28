@@ -900,6 +900,7 @@ class TaskManager:
                 store = _store()
                 if store is None:
                     if shared_store_path():
+                        await asyncio.sleep(0.1)
                         continue
                     job_id = next(
                         (
@@ -913,6 +914,7 @@ class TaskManager:
                         None,
                     )
                     if job_id is None:
+                        await asyncio.sleep(0.1)
                         continue
                 else:
                     now = asyncio.get_running_loop().time()
@@ -937,6 +939,7 @@ class TaskManager:
                         except Exception:
                             logger.warning("stale task recovery scan failed", exc_info=True)
                     if now - self._last_shared_poll < 1.0:
+                        await asyncio.sleep(0.1)
                         continue
                     self._last_shared_poll = now
                     try:
@@ -945,6 +948,7 @@ class TaskManager:
                         )
                     except Exception:
                         logger.warning("terminal task finalization poll failed", exc_info=True)
+                        await asyncio.sleep(0.1)
                         continue
                     if pending_finalization is not None:
                         try:
@@ -967,8 +971,10 @@ class TaskManager:
                         job_id = await asyncio.to_thread(store.next_queued_task_id)
                     except Exception:
                         logger.warning("durable task queue poll failed", exc_info=True)
+                        await asyncio.sleep(0.1)
                         continue
                     if job_id is None:
+                        await asyncio.sleep(0.1)
                         continue
             try:
                 task = asyncio.create_task(self._execute(job_id), name=f"task-{job_id}")
