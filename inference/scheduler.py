@@ -808,7 +808,14 @@ class Scheduler:
             # success: repeated incomplete streams must trip the circuit.
             "STREAM_INCOMPLETE",
         }:
-            circuit.failure()
+            # Only trip the circuit for provider-side failures. Non-retryable
+            # 4xx errors (bad input/oversized prompt, schema/validation) are
+            # caller faults and must not open the circuit for healthy traffic.
+            if exc.retryable or exc.status_code >= 500 or exc.code == "STREAM_INCOMPLETE":
+                circuit.failure()
+            else:
+                # No health verdict: release any half-open trial so probes don't stick.
+                circuit.abandon_trial()
             BACKEND_ERRORS.labels(backend=provider, code=exc.code).inc()
             PROVIDER_ERRORS.labels(provider=provider, code=exc.code).inc()
         self._record_circuit(circuit, provider)
@@ -985,9 +992,15 @@ class Scheduler:
                 flat.extend(chunks)
                 spans.append((idx, [float(rough_token_estimate(c)) for c in chunks]))
             vectors: list[list[float]] = []
-            for _off in range(0, len(flat), 32):
+            # Normal short inputs: batch like before. Chunked long inputs: send one
+            # piece at a time so total tokens stay within server batch/ubatch limits.
+            chunked = any(len(chunks) > 1 for chunks in pending.values())
+            embed_batch = 1 if chunked else 32
+            for _off in range(0, len(flat), embed_batch):
                 vectors.extend(
-                    await route.backend.embeddings(route.upstream_model, flat[_off : _off + 32])
+                    await route.backend.embeddings(
+                        route.upstream_model, flat[_off : _off + embed_batch]
+                    )
                 )
             if len(vectors) != len(flat):
                 raise InferenceError(

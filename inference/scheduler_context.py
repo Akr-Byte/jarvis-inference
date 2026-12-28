@@ -298,7 +298,10 @@ async def _admit_context_window(
     )
 
 
-EMBEDDING_CHUNK_TOKEN_BUDGET = 1500
+# Conservative budget: real tokenizers can exceed the bytes/3 rough estimate,
+# and llama.cpp embedding rejects inputs larger than the physical batch
+# (ubatch-size). 256 keeps chunks safely under common ubatch limits (512).
+EMBEDDING_CHUNK_TOKEN_BUDGET = 256
 
 
 def rough_token_estimate(text: str) -> int:

@@ -114,7 +114,9 @@ services:
       LLAMACPP_SLEEP_IDLE_SECONDS: ${EMBEDDING_SLEEP_IDLE_SECONDS:-0}
       LLAMA_ALIAS: nomic-embed-text
       LLAMA_CTX_SIZE: "8192"
-      LLAMA_EXTRA_ARGS: --embedding --pooling mean --batch-size 512 --ubatch-size 128
+      # ubatch must be >= max input tokens; keep equal to batch to avoid
+      # "input too large ... increase physical batch size" runtime errors.
+      LLAMA_EXTRA_ARGS: --embedding --pooling mean --batch-size 512 --ubatch-size 512
     healthcheck:
       test: ["CMD-SHELL", "curl -f http://127.0.0.1:8080/health || exit 1"]
       interval: 10s

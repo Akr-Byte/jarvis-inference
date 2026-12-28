@@ -1065,7 +1065,8 @@ async def test_embeddings_chunk_long_inputs_and_cache_repeats(
 
     first = await scheduler.embeddings("nomic-embed-text", [long_text])
     assert len(first) == 1 and len(first[0]) == 2
-    assert backend.calls == 1
+    calls_after_first = backend.calls
+    assert calls_after_first >= 1
     assert len(backend.seen) > 1  # chunked into multiple backend inputs
     # Pooled vector is renormalized to unit length.
     norm = sum(v * v for v in first[0]) ** 0.5
@@ -1073,7 +1074,7 @@ async def test_embeddings_chunk_long_inputs_and_cache_repeats(
 
     second = await scheduler.embeddings("nomic-embed-text", [long_text])
     assert second == first
-    assert backend.calls == 1  # cache hit: no new backend call
+    assert backend.calls == calls_after_first  # cache hit: no new backend call
 
 
 def test_apply_sampling_defaults_client_wins() -> None:
