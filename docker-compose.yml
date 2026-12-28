@@ -119,9 +119,11 @@ services:
       retries: 15
       start_period: 120s
 
-  # Optional MoE quality route (profile-gated, OFF by default on personal
+  # Optional MoE/secondary chat route (profile-gated, OFF by default on personal
   # hosts): start with `docker compose --profile moe up -d llama-moe-server`.
-  # 18.9GB Q4_0 weights + KV; cpus/threads deliberately capped at 12.
+  # Qwen3-8B Q4_K_M (~5GB) replaces Mellum 12B as the default coding/review
+  # model (lower RAM, better review accuracy in newsroom benchmarks).
+  # Mellum GGUF can stay in ~/models for future use; swap LLAMA_MODEL to re-enable.
   llama-moe-server:
     profiles: ["moe"]
     image: ${JARVIS_LLAMA_IMAGE:-ghcr.io/akr-byte/jarvis-llama:main}
@@ -133,26 +135,22 @@ services:
       - "127.0.0.1:8083:8080"
     volumes:
       - ${MODEL_DIRECTORY:?Set MODEL_DIRECTORY to an absolute host path}:/models:ro
-    # Observed: ~13.7GiB RSS loaded (Qwen3-Coder-30B-A3B Q4, 128k ctx). 32g gives KV/context headroom.
-    # Benchmark (coding): 12 CPUs 33.1 tok/s / TTFT 0.12s, 10 CPUs 32.5/0.13s, 8 CPUs 31.2/0.13s (accuracy unchanged).
+    # Qwen3-8B Q4_K_M: ~5GB weights; 12g gives comfortable KV headroom.
+    # (Previous Mellum 12B Q4 needed ~32g.)
     cpus: ${MOE_CPUS:-12}
-    mem_limit: ${MOE_MEMORY:-32g}
+    mem_limit: ${MOE_MEMORY:-12g}
     pids_limit: 256
     security_opt:
       - no-new-privileges:true
     environment:
       - LLAMACPP_SLEEP_IDLE_SECONDS=${LLAMACPP_SLEEP_IDLE_SECONDS:-0}
       - LLAMA_MODEL_PATH=/models
-      - LLAMA_MODEL=/models/mellum-2.1-thinking/Mellum2.1-12B-A2.5B-Thinking-Q4_K_M.gguf
-      - LLAMA_ALIAS=mellum-2.1-thinking
-      # Per-slot context: entrypoint passes --ctx-size = CTX_SIZE x PARALLEL,
-      # so 65536 x 4 keeps total KV at the previous single-slot budget
-      # (262144 tokens) while giving coding subagents 4 parallel slots.
-      # 262144 x 4 (~1M KV tokens) OOMs against the 48g limit at load.
-      # KV-unified shares that 262144 pool dynamically: the main coding
-      # thread can grow to the full pool when subagents are idle, and
-      # parallel subagent slots share it (same total KV memory).
-      - LLAMA_CTX_SIZE=65536
+      - LLAMA_MODEL=/models/Qwen_Qwen3-8B-Q4_K_M.gguf
+      # Future: - LLAMA_MODEL=/models/mellum-2.1-thinking/Mellum2.1-12B-A2.5B-Thinking-Q4_K_M.gguf
+      - LLAMA_ALIAS=qwen3-8b
+      # Per-slot context: entrypoint passes --ctx-size = CTX_SIZE x PARALLEL.
+      # 32768 x 4 = 131072 total KV tokens; fits comfortably in 12g for 8B Q4.
+      - LLAMA_CTX_SIZE=32768
       - LLAMACPP_PARALLEL=4
       - LLAMACPP_KV_UNIFIED=true
       - LLAMACPP_THREADS=12
@@ -161,7 +159,7 @@ services:
       - LLAMACPP_UBATCH_SIZE=1024
       - LLAMACPP_GPU_LAYERS=0
       - LLAMACPP_CACHE_PROMPT=true
-      - LLAMACPP_CACHE_RAM_MIB=8192
+      - LLAMACPP_CACHE_RAM_MIB=4096
       - LLAMACPP_CACHE_REUSE=256
       - LLAMACPP_CACHE_TYPE_K=q8_0
       - LLAMACPP_CACHE_TYPE_V=q8_0
