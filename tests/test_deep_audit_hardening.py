@@ -518,6 +518,27 @@ def test_shared_admission_provider_scopes_are_independent(tmp_path) -> None:
         store.close()
 
 
+@pytest.mark.asyncio
+async def test_multi_worker_failure_injection_reclaims_crashed_lease(tmp_path) -> None:
+    """Worker crash (no release) must not permanently block other workers."""
+    store = SharedStore(str(tmp_path / "admission.sqlite"))
+    try:
+        # worker A "crashes" while holding the only global slot
+        assert store.acquire_admission_lease("inference-global", "worker-a", 1, 1)
+        assert not store.acquire_admission_lease("inference-global", "worker-b", 1, 1)
+        # expire crashed worker lease
+        store._conn.execute(
+            "UPDATE admission_leases SET expires_at=0 WHERE scope=? AND owner=?",
+            ("inference-global", "worker-a"),
+        )
+        store._conn.commit()
+        # worker B can recover capacity
+        assert store.acquire_admission_lease("inference-global", "worker-b", 1, 60)
+        assert store.admission_lease_count("inference-global") == 1
+    finally:
+        store.close()
+
+
 @pytest.mark.parametrize("value", [math.nan, math.inf, -math.inf])
 def test_provider_prices_reject_non_finite_values(value: float) -> None:
     document = _provider_document(60.0)

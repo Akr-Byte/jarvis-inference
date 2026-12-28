@@ -52,6 +52,8 @@ class SharedStore:
     """SQLite-backed shared key/value + counters + sliding-window hits."""
 
     def __init__(self, path: str) -> None:
+        if not os.path.isabs(path):
+            raise ValueError("shared store path must be absolute (same-host local filesystem)")
         self._path = path
         self._conn: sqlite3.Connection | None = None
         with _lock:

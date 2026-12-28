@@ -2051,6 +2051,24 @@ class Scheduler:
         if self._registry is not None:
             body["providers"] = self.providers_status()
         shared_store = get_shared_store()
+        # Publish local circuit/health snapshots for cross-worker visibility.
+        shared_circuits: dict[str, Any] = {}
+        if shared_store is not None:
+            try:
+                local_circuits = {}
+                if self._registry is not None:
+                    for name, runtime in self._registry.providers.items():
+                        local_circuits[name] = runtime.circuit.status()
+                else:
+                    local_circuits[self.backend.name] = self.circuit.status()
+                for name, state in local_circuits.items():
+                    shared_store.kv_set(
+                        f"circuit:{name}", {**state, "updated_at": time.time(), "pid": os.getpid()}
+                    )
+                shared_circuits = shared_store.kv_list("circuit:")
+            except Exception:
+                logger.warning("failed to publish/read shared circuit state", exc_info=True)
+        body["shared_circuits"] = shared_circuits
         body["shared_admission"] = {
             "configured": bool(shared_store_path()),
             "available": shared_store is not None,
