@@ -129,13 +129,18 @@ def test_prune_task_records_removes_malformed_json_rows(tmp_path) -> None:
         )
         store.kv_set("inference_task_input:broken", {"payload": "orphan"})
         store.kv_set("idempotency:tenant:broken", {"id": "broken"})
+        store._conn.execute(
+            "INSERT INTO kv(key,value,updated_at) VALUES(?,?,?)",
+            ("idempotency:malformed", "{not-json", 1.0),
+        )
         store._conn.commit()
-        store.prune_task_records(
+        result = store.prune_task_records(
             now=1000,
             retention_seconds=100,
             idempotency_retention_seconds=5000,
             max_terminal_records=10,
         )
+        assert result == {"tasks": 0, "idempotency_keys": 2}
         assert store.kv_get("inference_task:broken") is None
         assert store.kv_get("inference_task_input:broken") is None
         assert store.kv_get("idempotency:tenant:broken") is None
@@ -289,6 +294,7 @@ async def test_startup_keeps_durable_tasks_beyond_local_queue_capacity(
             f"inference_task_input:{job['id']}",
             {"kind": "chat", "input": {"messages": []}},
         )
+
     async def idle_worker() -> None:
         # Startup restoration is the subject of this test. Keep workers from
         # consuming the queue so assertions observe the deterministic snapshot.
