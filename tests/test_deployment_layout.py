@@ -204,8 +204,8 @@ def test_sd_server_publish_is_reachable_by_containers_and_vm_peers() -> None:
 
 def test_two_chat_engine_topology_small_plus_coding() -> None:
     """Exactly two chat engines: always-on gemma3-4b (automation/Newsroom)
-    and profile-gated Qwen3-Coder-30B coding (moe). The former 9B default engine
-    and the evaluated Qwen4 coding candidate are not deployed services."""
+    and profile-gated Qwen3-8B coding/review (moe). Mellum remains available
+    on disk for future use but is not the active moe model."""
     compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf-8"))
     services = compose["services"]
     assert "llama-server" not in services
@@ -228,18 +228,12 @@ def test_two_chat_engine_topology_small_plus_coding() -> None:
     # discipline lives in client harnesses (instructions/compaction).
     assert "LLAMACPP_REASONING=off" in moe["environment"]
     assert "LLAMACPP_REASONING_FORMAT=none" in moe["environment"]
-    assert "LLAMACPP_CACHE_RAM_MIB=8192" in moe["environment"]
-    assert _compose_default(moe["mem_limit"]) == "32g"
-    # Per-slot context with parallel=4: entrypoint passes
-    # --ctx-size = CTX_SIZE x PARALLEL, so 65536 x 4 keeps total KV at the
-    # previous single-slot budget (262144 tokens) while giving coding
-    # subagents 4 parallel slots. 262144 x 4 (~1M KV tokens) OOMs the 48g
-    # limit at load. Speculative decoding is off for both engines
-    # (ngram-cache forces single-slot in the entrypoint).
-    assert "LLAMA_CTX_SIZE=65536" in moe["environment"]
+    assert "LLAMACPP_CACHE_RAM_MIB=4096" in moe["environment"]
+    assert _compose_default(moe["mem_limit"]) == "12g"
+    # Qwen3-8B Q4 (~5GB) with 4 parallel slots for coding/review workloads.
+    assert "LLAMA_CTX_SIZE=32768" in moe["environment"]
     assert "LLAMACPP_PARALLEL=4" in moe["environment"]
-    # Unified KV pool: main thread can use the full 262144 pool when
-    # subagent slots are idle (same total KV budget, shared dynamically).
+    # Unified KV pool: slots share the total KV budget dynamically.
     assert "LLAMACPP_KV_UNIFIED=true" in moe["environment"]
     assert not any("LLAMACPP_SPEC_TYPE" in e for e in moe["environment"])
     assert not any("LLAMACPP_SPEC_TYPE" in e for e in small["environment"])
@@ -252,7 +246,8 @@ def test_two_chat_engine_topology_small_plus_coding() -> None:
     assert _compose_default(small_parallel) == "2"
     assert _compose_default(small_cache) == "2048"  # small/newsroom role: reduced from 8GiB
     assert "LLAMACPP_REASONING=off" in small["environment"]
-    assert "mellum-2.1-thinking" in str(moe["environment"])
+    assert "qwen3-8b" in str(moe["environment"])
+    assert "mellum-2.1-thinking" not in str(moe["environment"])
 
     # config/providers.yaml is gitignored deployment config (host-mounted);
     # the tracked example carries the same topology for fresh checkouts.
