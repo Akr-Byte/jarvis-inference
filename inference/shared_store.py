@@ -342,7 +342,10 @@ class SharedStore:
                             (f"inference_task_input:{task_id}",),
                         )
                         for idempotency_key in idempotency_by_task.get(task_id, []):
-                            self._conn.execute("DELETE FROM kv WHERE key=?", (idempotency_key,))
+                            cursor = self._conn.execute(
+                                "DELETE FROM kv WHERE key=?", (idempotency_key,)
+                            )
+                            removed_keys += max(0, cursor.rowcount)
                         continue
                     if job.get("status") in {
                         "succeeded",
