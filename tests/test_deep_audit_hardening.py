@@ -929,3 +929,60 @@ def test_submit_fails_closed_when_shared_store_is_unavailable(monkeypatch) -> No
     with pytest.raises(InferenceError) as exc:
         manager.submit(request, "tenant-a", "test")
     assert exc.value.code == "SHARED_STORE_UNAVAILABLE"
+
+
+def test_backend_failure_does_not_trip_circuit_on_non_retryable_4xx() -> None:
+    from inference.circuit import CircuitBreaker
+    from inference.errors import InferenceError
+    from inference.scheduler import Scheduler
+
+    scheduler = Scheduler.__new__(Scheduler)
+    route = type(
+        "R",
+        (),
+        {
+            "provider": "embed",
+            "circuit": CircuitBreaker(failure_threshold=1, recovery_seconds=60, trial_timeout=30),
+        },
+    )()
+    # Simulate a half-open trial that produced a client/input error.
+    route.circuit._opened_at = 1.0
+    route.circuit._trial_in_progress = True
+    exc = InferenceError("BACKEND_ERROR", "input too large", False, 400)
+    scheduler._backend_failure(exc, route)
+    status = route.circuit.status()
+    # No failure verdict and probe released; circuit remains open until a real success.
+    assert status["failures"] == 0
+    assert status["half_open"] is False
+    assert status["state"] == "open"
+
+
+def test_backend_failure_trips_circuit_on_retryable_backend_error() -> None:
+    from inference.circuit import CircuitBreaker
+    from inference.errors import InferenceError
+    from inference.scheduler import Scheduler
+
+    scheduler = Scheduler.__new__(Scheduler)
+    route = type(
+        "R",
+        (),
+        {
+            "provider": "local",
+            "circuit": CircuitBreaker(failure_threshold=1, recovery_seconds=60, trial_timeout=30),
+        },
+    )()
+    exc = InferenceError("BACKEND_ERROR", "upstream 503", True, 503)
+    scheduler._backend_failure(exc, route)
+    status = route.circuit.status()
+    assert status["state"] == "open"
+    assert status["failures"] == 1
+
+
+def test_split_embedding_chunks_respects_small_budget() -> None:
+    from inference.scheduler_context import split_embedding_chunks
+
+    text = "word " * 2000
+    chunks = split_embedding_chunks(text, budget=64)
+    assert len(chunks) > 1
+    # rough estimator is bytes/3; allow generous bound but ensure chunks are bounded.
+    assert all(len(chunk.encode("utf-8")) <= 400 for chunk in chunks)
