@@ -27,14 +27,14 @@ dev = [
   "pytest-cov>=5,<8",
   "ruff>=0.16,<1",
   "build>=1.2,<2",
-  "pillow>=10,<13",
+  "pillow>=10,<14",
 ]
 video = [
   "accelerate>=1.2,<2",
   "diffusers>=0.35,<1",
   "imageio>=2.36,<3",
   "imageio-ffmpeg>=0.5,<1",
-  "pillow>=10,<13",
+  "pillow>=10,<14",
   "torch>=2.5,<3",
   "transformers>=4.47,<5",
 ]
