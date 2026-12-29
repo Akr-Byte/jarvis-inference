@@ -36,7 +36,7 @@ video = [
   "imageio-ffmpeg>=0.5,<1",
   "pillow>=10,<14",
   "torch>=2.5,<3",
-  "transformers>=4.47,<5",
+  "transformers>=4.47,<6",
 ]
 
 [tool.setuptools.packages.find]
