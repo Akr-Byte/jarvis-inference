@@ -53,6 +53,7 @@ aliases:
   default: gemma3-4b
   automation: gemma3-4b
   coding: gemma3-4b
+  review: gemma3-4b
   embeddings: nomic-embed-text
   image: sdxl-turbo
 
