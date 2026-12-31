@@ -216,7 +216,7 @@ services:
     tmpfs:
       - /tmp:size=128m,noexec,nosuid
     volumes:
-      - ${INFERENCE_PROVIDERS_CONFIG_HOST:-./config/providers.yaml}:/etc/jarvis/providers.yaml:ro
+      - ${INFERENCE_PROVIDERS_CONFIG_HOST:-./config/providers.lightweight.yaml}:/etc/jarvis/providers.yaml:ro
     logging:
       driver: json-file
       options:

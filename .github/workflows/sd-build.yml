@@ -56,7 +56,6 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max,ignore-error=true
       - name: Verify sd-server binary present
-        if: github.event_name != 'push' || github.ref != 'refs/heads/main'
         run: |
           docker buildx build --load -t jarvis-sd-server:ci -f modules/stable-diffusion/Dockerfile modules/stable-diffusion
           docker run --rm --entrypoint /usr/local/bin/sd-server jarvis-sd-server:ci --help >/dev/null

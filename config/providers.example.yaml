@@ -41,6 +41,37 @@ providers:
     # the provider shows unhealthy forever in /ready and the UI.
     api_key_env: SD_SERVER_API_KEY
 
+  # On-demand coding engine (compose profile "moe"): Qwen3-8B.
+  moe:
+    type: llamacpp
+    base_url: http://llama-moe-server:8080
+    required: false
+    max_concurrency: 2
+
+  # Big-coding engine (compose profile "coder"): Qwen3-Coder-30B-A3B,
+  # single-slot with ngram speculative decoding.
+  coder:
+    type: llamacpp
+    base_url: http://llama-coder-server:8080
+    required: false
+    max_concurrency: 1
+
+  # Qwen4 engine (compose profile "qwen4"): 35B-A3B MoE, lazy n-gram
+  # embeddings on SSD + MTP speculative decoding.
+  qwen4:
+    type: llamacpp
+    base_url: http://llama-qwen4-server:8080
+    required: false
+    max_concurrency: 1
+
+  # ik_llama.cpp engine (compose profile "ik"): forked llama.cpp kernels
+  # serving the same GGUFs as the llamacpp type.
+  ik:
+    type: ik_llamacpp
+    base_url: http://llama-ik-server:8080
+    required: false
+    max_concurrency: 1
+
   # Optional speech/transcription engines (see modules/tts-server and
   # modules/whisper-server). They are plain HTTP services with /health.
   tts:
@@ -159,6 +190,40 @@ models:
     # Capability enforcement is honored: declare what the upstream supports.
     capabilities: [chat, streaming, structured_output, tools, reasoning, vision, ocr, reranking]
 
+  qwen3-8b:
+    provider: moe
+    upstream_model: qwen3-8b
+    capabilities: [chat, streaming, tools, structured_output]
+    sampling:
+      temperature: 0.1
+    context_length: 16384
+
+  qwen3-coder-30b-a3b:
+    provider: coder
+    upstream_model: qwen3-coder-30b-a3b
+    capabilities: [chat, streaming, tools, structured_output]
+    sampling:
+      temperature: 0.1
+    context_length: 32768
+
+  qwen4-35b-a3b:
+    provider: qwen4
+    upstream_model: qwen4-35b-a3b
+    capabilities: [chat, streaming, tools, structured_output]
+    sampling:
+      temperature: 0.1
+      min_p: 0.01
+      presence_penalty: 1.5
+    context_length: 32768
+
+  qwen3-coder-30b-a3b-ik:
+    provider: ik
+    upstream_model: qwen3-coder-30b-a3b-ik
+    capabilities: [chat, streaming, tools, structured_output]
+    sampling:
+      temperature: 0.1
+    context_length: 32768
+
   nomic-embed-text:
     provider: embed
     upstream_model: nomic-embed-text
@@ -235,7 +300,11 @@ models:
 aliases:
   default: local-chat
   automation: local-chat
-  coding: local-chat
+  coding: qwen3-8b
+  review: qwen3-8b
+  big_coding: qwen3-coder-30b-a3b
+  big_coding_ik: qwen3-coder-30b-a3b-ik
+  frontier_local: qwen4-35b-a3b
   embeddings: nomic-embed-text
   image: sd-image
   video: kling-text-to-video
@@ -246,7 +315,7 @@ aliases:
 # default; remote is opt-in and must never replace local roles.
 model_roles:
   smaller: local-chat
-  coding: local-chat
+  coding: qwen3-8b
   # remote: gemini-chat   # uncomment when a hosted remote role is configured
 
 # Workload defaults (scheduled/background remain local-only).

@@ -35,16 +35,21 @@ def _summarize_samples(
         for row in successful
         if row.get("billed_cost_usd") is not None
     ]
+    median_rate: float | None = median(rates) if rates else None
+    median_latency: float | None = median(latencies) if latencies else None
+    median_wall: float | None = median(wall) if wall else None
+    median_cost: float | None = median(costs) if costs else None
+    p95_latency = _percentile(latencies, 95)
     return {
         "model": model,
         "kind": kind,
         "samples": len(samples),
         "success_rate": round(len(successful) / len(samples), 4) if samples else 0.0,
-        "median_latency_ms": round(median(latencies), 2) if latencies else None,
-        "p95_latency_ms": round(_percentile(latencies, 95), 2) if latencies else None,
-        "median_tokens_per_second": round(median(rates), 2) if rates else None,
-        "median_wall_seconds": round(median(wall), 3) if wall else None,
-        "median_billed_cost_usd": round(median(costs), 6) if costs else None,
+        "median_latency_ms": round(median_latency, 2) if median_latency is not None else None,
+        "p95_latency_ms": round(p95_latency, 2) if p95_latency is not None else None,
+        "median_tokens_per_second": round(median_rate, 2) if median_rate is not None else None,
+        "median_wall_seconds": round(median_wall, 3) if median_wall is not None else None,
+        "median_billed_cost_usd": round(median_cost, 6) if median_cost is not None else None,
     }
 
 
@@ -78,7 +83,16 @@ def select_model(capability: str, policy: str = "prefer_local", tenant: str | No
         return settings.default_model
     stats = {row["model"]: row for row in benchmark_summary(tenant=tenant)}
     candidates = []
-    local_types = {"llamacpp", "ollama", "local", "sd", "tts", "whisper", "local_video"}
+    local_types = {
+        "llamacpp",
+        "ik_llamacpp",
+        "ollama",
+        "local",
+        "sd",
+        "tts",
+        "whisper",
+        "local_video",
+    }
     for route in registry.routes.values():
         if not route.supports(capability):
             continue

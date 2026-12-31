@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 import time
+from typing import Any
 
 from inference import frontier
 
@@ -31,8 +32,15 @@ class _EmptyThinkFilter:
             if not self._in_think:
                 index = self._buffer.find(_THINK_OPEN)
                 if index < 0:
-                    # Keep a possible partial opening tag for the next chunk.
-                    safe = len(self._buffer) - (len(_THINK_OPEN) - 1)
+                    # Keep only a trailing partial opening tag (a suffix
+                    # that is a prefix of `<think>`) for the next chunk;
+                    # holding a fixed tail delayed every chunk by 6 chars.
+                    hold = 0
+                    for k in range(min(len(_THINK_OPEN) - 1, len(self._buffer)), 0, -1):
+                        if self._buffer.endswith(_THINK_OPEN[:k]):
+                            hold = k
+                            break
+                    safe = len(self._buffer) - hold
                     if safe > 0:
                         emitted.append(self._buffer[:safe])
                         self._buffer = self._buffer[safe:]
@@ -131,10 +139,13 @@ async def _chat_frontier(
     tenant: str | None = None,
     actor: str | None = None,
     source: str | None = None,
+    allow_fallback: bool = True,
 ) -> dict[str, object]:
     """Scheduler chat + frontier structured-output/tool-call validation + one repair retry."""
     chat_fn = scheduler.chat
     kwargs: dict[str, object] = {"request_id": request_id}
+    if _accepts_kwarg(chat_fn, "allow_fallback"):
+        kwargs["allow_fallback"] = allow_fallback
     if _accepts_kwarg(chat_fn, "tenant"):
         kwargs["tenant"] = tenant
     if _accepts_kwarg(chat_fn, "actor"):
@@ -169,11 +180,14 @@ async def _chat_frontier(
         repair_body["messages"] = msgs
         repair_body["request_id"] = request_id
         try:
+            _repair_kwargs: dict[str, Any] = (
+                {"source": source} if _accepts_kwarg(scheduler.chat, "source") else {}
+            )
             retried = await scheduler.chat(
                 repair_body,
                 request_id=f"{request_id}-repair",
-                **({"source": source} if _accepts_kwarg(scheduler.chat, "source") else {}),
-            )  # type: ignore[arg-type]
+                **_repair_kwargs,
+            )
             _apply_think_strip(retried)
             _sanitize_structured_output(body, retried)
             # Re-validate the self-repair; only return it if it's actually clean.

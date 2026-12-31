@@ -1,0 +1,36 @@
+# ik_llama.cpp engine image (optional profile "ik").
+# ik_llama is a llama.cpp fork with alternative CPU kernels; it serves the
+# same OpenAI-compatible API, so the shared modules/llama entrypoint drives
+# it. Built from a pinned upstream commit — bump IK_LLAMA_REF deliberately
+# after re-running scripts/bench_engines.py on the target host.
+FROM debian:bookworm-slim AS build
+
+ARG IK_LLAMA_REF=621fadbc2fcc68451879d47a5f3073029b78351b
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends git cmake g++ make \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN git clone https://github.com/ikawrakow/ik_llama.cpp /src \
+    && cd /src && git checkout "$IK_LLAMA_REF" \
+    && cmake -B build -DCMAKE_BUILD_TYPE=Release -DLLAMA_CURL=OFF -DGGML_NATIVE=ON \
+    && cmake --build build -j "$(nproc)" --target llama-server llama-bench
+
+FROM debian:bookworm-slim
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends curl ca-certificates libgomp1 \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=build /src/build/bin/llama-server /src/build/bin/llama-bench /usr/local/bin/
+COPY --from=build /src/build/src/libllama.so /opt/ik-llama/lib/
+COPY --from=build /src/build/ggml/src/libggml.so /opt/ik-llama/lib/
+COPY --from=build /src/build/examples/mtmd/libmtmd.so /opt/ik-llama/lib/
+
+ENV LD_LIBRARY_PATH=/opt/ik-llama/lib
+
+COPY entrypoint.sh /usr/local/bin/entrypoint.sh
+RUN chmod +x /usr/local/bin/entrypoint.sh \
+    && useradd --create-home --uid 10001 appuser
+USER appuser
+ENTRYPOINT ["entrypoint.sh"]

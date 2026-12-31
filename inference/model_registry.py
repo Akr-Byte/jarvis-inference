@@ -42,7 +42,12 @@ def discover_gguf(directory: Path | None = None) -> list[DiscoveredModel]:
     if not root.is_dir():
         _discovery_cache[root] = (now, [])
         return []
-    files = sorted(path for path in root.rglob("*.gguf") if path.is_file())
+    try:
+        files = sorted(path for path in root.rglob("*.gguf") if path.is_file())
+    except PermissionError:
+        # An unreadable subdirectory must degrade discovery, not 500 every
+        # registry/status endpoint.
+        files = []
     grouped: dict[str, list[tuple[Path, int, int]]] = {}
     ordinary: list[Path] = []
     for path in files:
@@ -152,19 +157,26 @@ def model_details(model_id: str) -> dict[str, object] | None:
     architecture = str(metadata.get("general.architecture") or "llama")
     context_capability = metadata.get(f"{architecture}.context_length")
     runtime_state = runtime.status()
+    route = settings.model_routes.get(model_id)
+    route_ctx = route.context_length if route is not None else None
+    effective_context = (
+        min(settings.max_context_length, route_ctx) if route_ctx else settings.max_context_length
+    )
+    from pathlib import Path as _Path
+
     return {
         "id": model_id,
         "display_name": str(metadata.get("general.name") or model_id),
-        "path": disk_model.path if disk_model else None,
+        # Basename only: absolute host paths disclose the deployment layout
+        # to any authenticated tenant.
+        "path": _Path(disk_model.path).name if disk_model else None,
         "architecture": metadata.get("general.architecture"),
         "quantization": quant_match.group(0) if quant_match else None,
         "file_size_bytes": disk_model.size_bytes if disk_model else None,
-        "split_shards": list(disk_model.shards) if disk_model else [],
+        "split_shards": [_Path(s).name for s in disk_model.shards] if disk_model else [],
         "context_capability": context_capability,
-        "effective_context_limit": settings.max_context_length,
-        "recommended_context": _recommended_context(
-            context_capability, settings.max_context_length
-        ),
+        "effective_context_limit": effective_context,
+        "recommended_context": _recommended_context(context_capability, effective_context),
         "backend": "llama.cpp" if settings.llamacpp_base_url else "ollama",
         "runtime_profile": "workstation" if settings.llamacpp_managed else "default",
         "runtime_cache": {

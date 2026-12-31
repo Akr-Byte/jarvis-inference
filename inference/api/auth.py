@@ -83,8 +83,13 @@ def _require_admin(request: Request | None) -> None:
     `INFERENCE_ADMIN_API_KEY`, or insecure mode. Non-admin tenant keys are
     rejected. The admin capability is separate from inference capability.
     """
-    if not settings.admin_api_key and not settings.api_key and settings.allow_insecure_no_auth:
-        return  # fully insecure mode has no key separation
+    if (
+        not settings.admin_api_key
+        and not settings.api_key
+        and not _tenant_keys()
+        and settings.allow_insecure_no_auth
+    ):
+        return  # fully insecure mode has no key separation at all
     # Determine which key authenticated (caller re-presents it).
     # `_auth` has already validated it; check admin match explicitly.
     authorization = None
@@ -92,7 +97,11 @@ def _require_admin(request: Request | None) -> None:
         authorization = request.headers.get("authorization")
     token = _bearer(authorization)
     try:
-        if settings.api_key and keys_equal(token, settings.api_key):
+        if (
+            settings.api_key
+            and getattr(settings, "shared_key_is_admin", True)
+            and keys_equal(token, settings.api_key)
+        ):
             return
     except TypeError:
         pass

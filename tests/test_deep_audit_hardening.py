@@ -949,7 +949,9 @@ def test_backend_failure_does_not_trip_circuit_on_non_retryable_4xx() -> None:
     route.circuit._opened_at = 1.0
     route.circuit._trial_in_progress = True
     exc = InferenceError("BACKEND_ERROR", "input too large", False, 400)
-    scheduler._backend_failure(exc, route)
+    # owns_trial=True: this caller started the half-open trial, so the
+    # no-verdict path releases it (other callers must not abandon blindly).
+    scheduler._backend_failure(exc, route, owns_trial=True)
     status = route.circuit.status()
     # No failure verdict and probe released; circuit remains open until a real success.
     assert status["failures"] == 0

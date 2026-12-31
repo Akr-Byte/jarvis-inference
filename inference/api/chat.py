@@ -4,6 +4,7 @@ import asyncio
 import json
 import time
 from collections.abc import AsyncIterator
+from typing import Any
 
 from fastapi import Header, Request
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -262,6 +263,13 @@ async def chat(
             }
             if _accepts_kwarg(scheduler.prepare_stream, "source"):
                 _stream_kwargs["source"] = _request_source(request)
+            if _accepts_kwarg(scheduler.prepare_stream, "allow_fallback"):
+                # local_only/hosted_only must hold for the whole request,
+                # including fallback replay — not just the primary route.
+                _stream_kwargs["allow_fallback"] = routing_policy not in {
+                    "local_only",
+                    "hosted_only",
+                }
             lease = await _await_until_disconnect(
                 request,
                 scheduler.prepare_stream(
@@ -362,6 +370,7 @@ async def chat(
                 tenant=_safe_attribution(getattr(request.state, "tenant", None)) or tenant,
                 actor=actor,
                 source=source,
+                allow_fallback=routing_policy not in {"local_only", "hosted_only"},
             ),
         )
     except _ClientDisconnected:
@@ -567,8 +576,10 @@ async def _stream_structured_buffered(
     out_content = full_content
     out_tool_calls = tool_calls
     out_finish = finish_reason or "stop"
-    if problems and not include_usage:
+    if problems:
         # Single self-retry for structured output (buffered streaming).
+        # NOT gated on include_usage: SDK clients routinely request usage,
+        # and skipping repair shipped invalid JSON to exactly those clients.
         repair_body = dict(body)
         msgs_obj = repair_body.get("messages") or []
         msgs = list(msgs_obj) if isinstance(msgs_obj, (list, tuple)) else []
@@ -578,13 +589,14 @@ async def _stream_structured_buffered(
             repair_body["messages"] = msgs
             repair_body["request_id"] = request_id
             try:
+                _repair_kwargs: dict[str, Any] = (
+                    {"source": lease.source} if _accepts_kwarg(scheduler.chat, "source") else {}
+                )
                 retried = await scheduler.chat(
                     repair_body,
                     request_id=f"{request_id}-repair",
-                    **(
-                        {"source": lease.source} if _accepts_kwarg(scheduler.chat, "source") else {}
-                    ),
-                )  # type: ignore[arg-type]
+                    **_repair_kwargs,
+                )
                 _apply_think_strip(retried)
                 _sanitize_structured_output(body, retried)
                 retried_problems = _frontier_output_problems(body, retried)  # type: ignore[arg-type]
@@ -717,7 +729,15 @@ async def _stream(
                         )
                         continue
                 message = data.get("message") or {}
-                delta: dict[str, object] = {"content": message.get("content", "")}
+                # Same empty-think stripping as the OpenAI branch: Ollama
+                # streams leaked verbatim `<think></think>` prefixes.
+                _raw_content = message.get("content", "")
+                _filtered_content = (
+                    think_filter.feed(_raw_content)
+                    if isinstance(_raw_content, str)
+                    else _raw_content
+                )
+                delta: dict[str, object] = {"content": _filtered_content}
                 if message.get("role"):
                     delta["role"] = message["role"]
                 if message.get("thinking"):
@@ -753,6 +773,10 @@ async def _stream(
                 finish_reason: str | None = None
                 usage = None
                 if data.get("done"):
+                    tail = think_filter.flush()
+                    if tail:
+                        delta["content"] = str(delta.get("content") or "") + tail
+                        accumulated_content.append(tail)
                     # Map Ollama's done_reason exactly like the non-streaming
                     # response path, so tool calls finish as tool_calls.
                     finish_reason = (
@@ -913,7 +937,7 @@ async def _stream(
             body,
             {"choices": [{"message": {"content": "".join(accumulated_content)}}]},
         )
-        if problems and not include_usage:
+        if problems:
             # Single self-retry for structured output (streaming).
             repair_body = dict(body)
             msgs_obj = repair_body.get("messages") or []
@@ -924,30 +948,30 @@ async def _stream(
                 repair_body["messages"] = msgs
                 repair_body["request_id"] = request_id
                 try:
+                    _repair_kwargs: dict[str, Any] = (
+                        {"source": lease.source} if _accepts_kwarg(scheduler.chat, "source") else {}
+                    )
                     retried = await scheduler.chat(
                         repair_body,
                         request_id=f"{request_id}-repair",
-                        **(
-                            {"source": lease.source}
-                            if _accepts_kwarg(scheduler.chat, "source")
-                            else {}
-                        ),
-                    )  # type: ignore[arg-type]
+                        **_repair_kwargs,
+                    )
                     _apply_think_strip(retried)
                     _sanitize_structured_output(body, retried)
                     retried_problems = _frontier_output_problems(body, retried)
                     if not retried_problems or len(retried_problems) < len(problems):
                         # Stream the repaired response
+                        _stream_kwargs2: dict[str, Any] = (
+                            {"source": lease.source}
+                            if _accepts_kwarg(scheduler.stream, "source")
+                            else {}
+                        )
                         retried_stream = await scheduler.stream(
                             repair_body,
                             request_id=f"{request_id}-repair",
                             tenant=lease.tenant,
                             actor=lease.actor,
-                            **(
-                                {"source": lease.source}
-                                if _accepts_kwarg(scheduler.stream, "source")
-                                else {}
-                            ),
+                            **_stream_kwargs2,
                         )
                         try:
                             async for rline in retried_stream:

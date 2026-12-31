@@ -37,7 +37,16 @@ _POLICY_ALIASES = {
     "hybrid": "automatic",
 }
 
-LOCAL_PROVIDER_TYPES = {"llamacpp", "ollama", "local", "sd", "tts", "whisper", "local_video"}
+LOCAL_PROVIDER_TYPES = {
+    "llamacpp",
+    "ik_llamacpp",
+    "ollama",
+    "local",
+    "sd",
+    "tts",
+    "whisper",
+    "local_video",
+}
 
 
 def normalize_policy(policy: str | None) -> str:

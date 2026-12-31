@@ -783,10 +783,18 @@ def test_context_heuristic_handles_multilingual_and_code_as_estimates(monkeypatc
     ) > estimate_prompt_tokens({"messages": []})
     # A tokenizer result, when provided, is used as an actual count and named
     # separately from the byte-length fallback in admission diagnostics.
+    # Prompt fits (90 < 100) but prompt+output overflows: the output budget
+    # is clamped to the remaining window instead of rejecting the turn.
+    clamped = _check_context_window(
+        {"messages": code, "num_ctx": 100, "max_tokens": 20},
+        actual_prompt_tokens=90,
+    )
+    assert clamped["max_tokens"] == 10
+    # A prompt that itself exceeds the window is still rejected by name.
     with pytest.raises(InferenceError, match="tokenizer-counted prompt"):
         _check_context_window(
             {"messages": code, "num_ctx": 100, "max_tokens": 20},
-            actual_prompt_tokens=90,
+            actual_prompt_tokens=110,
         )
 
 

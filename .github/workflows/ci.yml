@@ -47,7 +47,6 @@ jobs:
       # non-root/read-only runtime contract on every PR. Full compose builds
       # remain post-merge/manual; sd-server has its own path-triggered build.
       - name: Build container images (sd-server builds in sd-build.yml when its module changes)
-        if: github.event_name != 'pull_request'
         env:
           MODEL_DIRECTORY: /tmp/models
         run: docker compose build jarvis-inference ocr-server

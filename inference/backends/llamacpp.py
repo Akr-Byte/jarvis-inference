@@ -197,6 +197,16 @@ class LlamaCppBackend:
             )
             response.raise_for_status()
         except httpx.TimeoutException as exc:
+            if isinstance(exc, (httpx.ConnectTimeout, httpx.PoolTimeout)):
+                # Connect/pool timeouts happen before generation starts:
+                # safe to replay on a fallback route.
+                raise InferenceError(
+                    "PROVIDER_UNAVAILABLE",
+                    "backend connection timed out",
+                    True,
+                    503,
+                    safe_to_retry=True,
+                ) from exc
             raise InferenceError(
                 "EMBEDDING_TIMEOUT", "Embedding request timed out", True, 504
             ) from exc
@@ -256,6 +266,16 @@ class LlamaCppBackend:
             response = await self._client.post(f"{self.base_url}/v1/chat/completions", json=body)
             response.raise_for_status()
         except httpx.TimeoutException as exc:
+            if isinstance(exc, (httpx.ConnectTimeout, httpx.PoolTimeout)):
+                # Connect/pool timeouts happen before generation starts:
+                # safe to replay on a fallback route.
+                raise InferenceError(
+                    "PROVIDER_UNAVAILABLE",
+                    "backend connection timed out",
+                    True,
+                    503,
+                    safe_to_retry=True,
+                ) from exc
             raise InferenceError("MODEL_TIMEOUT", "Inference request timed out", True, 504) from exc
         except httpx.HTTPStatusError as exc:
             await exc.response.aread()
@@ -303,7 +323,22 @@ class LlamaCppBackend:
                     stripped = line.strip()
                     if stripped.startswith("data:"):
                         yield stripped[5:].strip()
+                    elif stripped.startswith("{"):
+                        # Some OpenAI-compatible builds stream bare-JSON
+                        # lines instead of SSE frames; dropping them yielded
+                        # an empty stream (STREAM_INCOMPLETE) downstream.
+                        yield stripped
         except httpx.TimeoutException as exc:
+            if isinstance(exc, (httpx.ConnectTimeout, httpx.PoolTimeout)):
+                # Connect/pool timeouts happen before generation starts:
+                # safe to replay on a fallback route.
+                raise InferenceError(
+                    "PROVIDER_UNAVAILABLE",
+                    "backend connection timed out",
+                    True,
+                    503,
+                    safe_to_retry=True,
+                ) from exc
             raise InferenceError("MODEL_TIMEOUT", "Inference request timed out", True, 504) from exc
         except httpx.HTTPStatusError as exc:
             await exc.response.aread()

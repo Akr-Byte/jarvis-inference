@@ -185,17 +185,29 @@ MODEL_REGISTRY = env_text("MODEL_REGISTRY")
 OLLAMA_MODELS = env_text("OLLAMA_MODELS")
 
 
+def _read_api_key() -> str:
+    """Shared API key from INFERENCE_API_KEY_FILE (preferred) or the env var.
+
+    A missing/unreadable key file must not crash import-time Settings
+    construction when a valid INFERENCE_API_KEY is also set; fall back to
+    the env var instead of raising a raw FileNotFoundError.
+    """
+    key_file = os.getenv("INFERENCE_API_KEY_FILE", "").strip()
+    if key_file:
+        try:
+            value = Path(key_file).expanduser().read_text().strip()
+        except OSError:
+            value = ""
+        if value:
+            return value
+    return os.getenv("INFERENCE_API_KEY", "").strip()
+
+
 @dataclass
 class Settings:
     host: str = INFERENCE_HOST
     port: int = INFERENCE_PORT
-    api_key: str = field(
-        default_factory=lambda: (
-            Path(os.getenv("INFERENCE_API_KEY_FILE", "")).expanduser().read_text().strip()
-            if os.getenv("INFERENCE_API_KEY_FILE")
-            else os.getenv("INFERENCE_API_KEY", "").strip()
-        )
-    )
+    api_key: str = field(default_factory=_read_api_key)
     rate_limit_requests: int = field(
         default_factory=lambda: _env_int("RATE_LIMIT_REQUESTS", RATE_LIMIT_REQUESTS)
     )
@@ -285,6 +297,17 @@ class Settings:
     )
     tenant_api_keys_raw: str = field(
         default_factory=lambda: os.getenv("INFERENCE_TENANT_API_KEYS", "").strip()
+    )
+    # The shared global key doubles as the admin credential by default
+    # (backward compatible single-key deployments). Set
+    # INFERENCE_SHARED_KEY_ADMIN=false to restrict admin to
+    # INFERENCE_ADMIN_API_KEY so the shared inference key cannot
+    # load/unload models or read every tenant's runs.
+    shared_key_is_admin: bool = field(
+        default_factory=lambda: (
+            os.getenv("INFERENCE_SHARED_KEY_ADMIN", "true").strip().lower()
+            not in {"0", "false", "no"}
+        )
     )
     # Deployment security switch: explicit opt-in for isolated local dev.
     # This is NOT a tunable policy default; it only relaxes key requirement
@@ -392,6 +415,12 @@ class Settings:
     llamacpp_draft_min_len: int = LLAMACPP_DRAFT_MIN_LEN
     llamacpp_draft_ctx_size: int = LLAMACPP_DRAFT_CTX_SIZE
     llamacpp_spec_type: str = LLAMACPP_SPEC_TYPE
+    llamacpp_lazy_mode: str = field(
+        default_factory=lambda: os.getenv("LLAMACPP_LAZY_MODE", "").strip()
+    )
+    llamacpp_spec_draft_p_min: float = field(
+        default_factory=lambda: _optional_float("LLAMACPP_SPEC_DRAFT_P_MIN", 0.0)
+    )
     llamacpp_cache_reuse: int = LLAMACPP_CACHE_REUSE
     llamacpp_embeddings: bool = LLAMACPP_EMBEDDINGS
     llamacpp_cache_prompt: bool = LLAMACPP_CACHE_PROMPT
@@ -713,6 +742,11 @@ def validate_security_config() -> None:
     if settings.api_key:
         if not settings.api_key.isascii():
             raise RuntimeError("INFERENCE_API_KEY must be ASCII")
+        if settings.api_key.startswith("<"):
+            raise RuntimeError(
+                "INFERENCE_API_KEY still contains the <long-random-secret> placeholder "
+                "from .env.example; set a real random secret before deploying"
+            )
         if len(settings.api_key) < _MIN_API_KEY_LENGTH:
             raise RuntimeError(
                 f"INFERENCE_API_KEY must be at least {_MIN_API_KEY_LENGTH} characters"

@@ -111,6 +111,16 @@ class OllamaBackend:
                 )
             return [[float(value) for value in vector] for vector in embeddings]
         except httpx.TimeoutException as exc:
+            if isinstance(exc, (httpx.ConnectTimeout, httpx.PoolTimeout)):
+                # Connect/pool timeouts happen before generation starts:
+                # safe to replay on a fallback route.
+                raise InferenceError(
+                    "PROVIDER_UNAVAILABLE",
+                    "backend connection timed out",
+                    True,
+                    503,
+                    safe_to_retry=True,
+                ) from exc
             raise InferenceError(
                 "EMBEDDING_TIMEOUT", "Embedding request timed out", True, 504
             ) from exc
@@ -140,6 +150,16 @@ class OllamaBackend:
             )
             response.raise_for_status()
         except httpx.TimeoutException as exc:
+            if isinstance(exc, (httpx.ConnectTimeout, httpx.PoolTimeout)):
+                # Connect/pool timeouts happen before generation starts:
+                # safe to replay on a fallback route.
+                raise InferenceError(
+                    "PROVIDER_UNAVAILABLE",
+                    "backend connection timed out",
+                    True,
+                    503,
+                    safe_to_retry=True,
+                ) from exc
             raise InferenceError("MODEL_TIMEOUT", "Inference request timed out", True, 504) from exc
         except httpx.HTTPStatusError as exc:
             await exc.response.aread()
@@ -170,6 +190,16 @@ class OllamaBackend:
                     if line:
                         yield line
         except httpx.TimeoutException as exc:
+            if isinstance(exc, (httpx.ConnectTimeout, httpx.PoolTimeout)):
+                # Connect/pool timeouts happen before generation starts:
+                # safe to replay on a fallback route.
+                raise InferenceError(
+                    "PROVIDER_UNAVAILABLE",
+                    "backend connection timed out",
+                    True,
+                    503,
+                    safe_to_retry=True,
+                ) from exc
             raise InferenceError("MODEL_TIMEOUT", "Inference request timed out", True, 504) from exc
         except httpx.HTTPStatusError as exc:
             await exc.response.aread()

@@ -1,0 +1,59 @@
+# Lightweight-profile provider topology (2 vCPU / 8 GiB class hosts).
+#
+# Deployed by docker-compose.lightweight.yml (default mount) and
+# deploy-lightweight.sh. Context lengths here MUST stay in sync with the
+# lightweight compose file: gateway MAX_CONTEXT_LENGTH=8192 and
+# llama-small-server LLAMA_CTX_SIZE=8192. The full-profile
+# config/providers.yaml declares 32768-token routes that crash this
+# profile at startup (route context > MAX_CONTEXT_LENGTH) and point at
+# services (llama-moe-server, tts, whisper, wan) that do not exist here.
+
+providers:
+  local:
+    type: llamacpp
+    base_url: http://llama-small-server:8080
+    required: true
+    max_concurrency: 1
+
+  embed:
+    type: llamacpp
+    base_url: http://llama-embed-server:8080
+    required: false
+    max_concurrency: 2
+
+  sd:
+    type: llamacpp
+    base_url: http://sd-server:8080
+    required: false
+    max_concurrency: 1
+    api_key_env: SD_SERVER_API_KEY
+
+models:
+  gemma3-4b:
+    provider: local
+    upstream_model: gemma3-4b
+    capabilities: [chat, streaming, structured_output, tools]
+    context_length: 8192
+    sampling:
+      temperature: 0.6
+      top_p: 0.95
+
+  nomic-embed-text:
+    provider: embed
+    upstream_model: nomic-embed-text
+    capabilities: [embeddings]
+    context_length: 8192
+
+  sdxl-turbo:
+    provider: sd
+    upstream_model: sdxl-turbo
+    capabilities: [image_generation]
+
+aliases:
+  default: gemma3-4b
+  automation: gemma3-4b
+  coding: gemma3-4b
+  embeddings: nomic-embed-text
+  image: sdxl-turbo
+
+embedding_model: nomic-embed-text

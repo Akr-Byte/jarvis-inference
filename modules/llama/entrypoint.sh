@@ -167,9 +167,23 @@ fi
 if is_true "${LLAMACPP_METRICS:-true}"; then
     add_switch --metrics
 fi
-if is_true "${LLAMACPP_MLOCK:-false}"; then
+load_mode="${LLAMACPP_LOAD_MODE:-}"
+case "$load_mode" in
+    auto | none | mmap | mlock) add_valued --load-mode "$load_mode" ;;
+    '') ;;
+    *) echo "warning: ignoring unsupported LLAMACPP_LOAD_MODE=$load_mode" >&2 ;;
+esac
+if [ -z "$load_mode" ] && is_true "${LLAMACPP_MLOCK:-false}"; then
     add_valued --load-mode mlock
 fi
+# Lazy tensor loading (e.g. Qwen4's on-SSD n-gram embedding table): keeps
+# rarely-touched tensors out of RAM until a token actually reads them.
+lazy_mode="${LLAMACPP_LAZY_MODE:-}"
+case "$lazy_mode" in
+    auto | on | off) add_valued --lazy-mode "$lazy_mode" ;;
+    '') ;;
+    *) echo "warning: ignoring unsupported LLAMACPP_LAZY_MODE=$lazy_mode" >&2 ;;
+esac
 # Unified KV: one shared KV pool across slots (total governed by
 # --ctx-size = CTX_SIZE x PARALLEL below). A lone long-context request
 # (main coding thread) can grow into the whole pool while parallel
@@ -209,10 +223,17 @@ fi
 # runs single-slot when a speculative mode is selected.
 spec_type="${LLAMACPP_SPEC_TYPE:-}"
 if [ -n "$spec_type" ]; then
-    case "$spec_type" in '' | *[!a-z-]*) spec_type=off ;; esac
+    case "$spec_type" in '' | *[!a-z0-9-]*) spec_type=off ;; esac
     if [ "$spec_type" != off ]; then
         add_valued --spec-type "$spec_type"
     fi
+    # Greedy draft acceptance floor (0.2-0.3 measured best on CPU MoE);
+    # validated as a plain decimal so it can never inject extra flags.
+    draft_p_min="${LLAMACPP_SPEC_DRAFT_P_MIN:-}"
+    case "$draft_p_min" in
+        '' | *[!0-9.]*) ;;
+        *) add_valued --spec-draft-p-min "$draft_p_min" ;;
+    esac
     # Speculative draft depth applies to any speculative mode (a separate draft
     # model or an embedded MTP drafter); mirrors the upstream draft-mtp recipe.
     if [ -z "$draft_model" ]; then

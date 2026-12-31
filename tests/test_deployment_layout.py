@@ -18,6 +18,7 @@ def _compose_default(value: str) -> str:
 def test_production_deployment_layout_is_minimal() -> None:
     assert (ROOT / "docker-compose.yml").is_file()
     assert sorted(p.name for p in ROOT.glob("docker-compose*.yml")) == [
+        "docker-compose.i7-14700.example.yml",
         "docker-compose.lightweight.yml",
         "docker-compose.yml",
     ]
@@ -178,8 +179,8 @@ def test_remote_gateway_configuration_is_documented() -> None:
     )
     assert "LLAMACPP_URL: http://llama-small-server:8080" in compose_text
     assert any(port.startswith("127.0.0.1:8085:8080") for port in llama["ports"])
-    assert "LLAMACPP_THREADS=8" in llama["environment"]
-    assert "LLAMACPP_BATCH_THREADS=8" in llama["environment"]
+    assert "LLAMACPP_THREADS=${SMALL_THREADS:-8}" in llama["environment"]
+    assert "LLAMACPP_BATCH_THREADS=${SMALL_THREADS:-8}" in llama["environment"]
     assert _compose_default(llama["mem_limit"]) == "16g"
     ctx = next(e for e in llama["environment"] if e.startswith("LLAMA_CTX_SIZE=")).split("=", 1)[1]
     assert (
@@ -203,9 +204,10 @@ def test_sd_server_publish_is_reachable_by_containers_and_vm_peers() -> None:
 
 
 def test_two_chat_engine_topology_small_plus_coding() -> None:
-    """Exactly two chat engines: always-on gemma3-4b (automation/Newsroom)
-    and profile-gated Qwen3-8B coding/review (moe). Mellum remains available
-    on disk for future use but is not the active moe model."""
+    """Two default chat engines (always-on gemma3-4b automation/Newsroom +
+    profile-gated Qwen3-8B coding/review moe) plus optional profile-gated
+    engines (coder/qwen4/ik) that never replace the defaults. Older engines
+    stay supported: routes select the engine, consumers keep role names."""
     compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf-8"))
     services = compose["services"]
     assert "llama-server" not in services
@@ -228,11 +230,16 @@ def test_two_chat_engine_topology_small_plus_coding() -> None:
     # discipline lives in client harnesses (instructions/compaction).
     assert "LLAMACPP_REASONING=off" in moe["environment"]
     assert "LLAMACPP_REASONING_FORMAT=none" in moe["environment"]
-    assert "LLAMACPP_CACHE_RAM_MIB=4096" in moe["environment"]
+    # 512MiB prompt cache: the old 4096MiB + 4x32k KV pool demanded ~18GiB
+    # against the 12g limit and thrashed the cgroup (deep audit, Dec 2026).
+    assert "LLAMACPP_CACHE_RAM_MIB=512" in moe["environment"]
     assert _compose_default(moe["mem_limit"]) == "12g"
-    # Qwen3-8B Q4 (~5GB) with 4 parallel slots for coding/review workloads.
-    assert "LLAMA_CTX_SIZE=32768" in moe["environment"]
-    assert "LLAMACPP_PARALLEL=4" in moe["environment"]
+    # Qwen3-8B Q4 (~5GB) with 2x16k unified-KV slots for coding/review.
+    moe_ctx = next(e for e in moe["environment"] if e.startswith("LLAMA_CTX_SIZE=")).split("=", 1)[
+        1
+    ]
+    assert _compose_default(moe_ctx) == "16384"
+    assert "LLAMACPP_PARALLEL=2" in moe["environment"]
     # Unified KV pool: slots share the total KV budget dynamically.
     assert "LLAMACPP_KV_UNIFIED=true" in moe["environment"]
     assert not any("LLAMACPP_SPEC_TYPE" in e for e in moe["environment"])
@@ -244,7 +251,7 @@ def test_two_chat_engine_topology_small_plus_coding() -> None:
         e for e in small["environment"] if e.startswith("LLAMACPP_CACHE_RAM_MIB=")
     ).split("=", 1)[1]
     assert _compose_default(small_parallel) == "2"
-    assert _compose_default(small_cache) == "2048"  # small/newsroom role: reduced from 8GiB
+    assert _compose_default(small_cache) == "1024"  # prompt-cache sized to 2.3GiB weights
     assert "LLAMACPP_REASONING=off" in small["environment"]
     assert "qwen3-8b" in str(moe["environment"])
     assert "mellum-2.1-thinking" not in str(moe["environment"])
@@ -260,6 +267,11 @@ def test_two_chat_engine_topology_small_plus_coding() -> None:
     assert set(providers["aliases"]) >= {"default", "automation", "coding", "embeddings", "image"}
     for target in providers["aliases"].values():
         assert target in providers["models"]
+
+    # Optional engines are profile-gated and additive (never started by default).
+    assert services["llama-coder-server"]["profiles"] == ["coder"]
+    assert services["llama-qwen4-server"]["profiles"] == ["qwen4"]
+    assert services["llama-ik-server"]["profiles"] == ["ik"]
 
     dockerfile = (ROOT / "modules" / "llama" / "Dockerfile").read_text(encoding="utf-8")
     # b13146+ is required for Qwen4 GGUFs (qwen4 tokenizer); b12671 fails load.

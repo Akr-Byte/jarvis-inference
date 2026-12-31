@@ -1,0 +1,22 @@
+# Machine profile overlay: Intel i7-14700 hybrid topology.
+# Usage: docker compose -f docker-compose.yml -f docker-compose.i7-14700.example.yml up -d
+#
+# P-cores are CPUs 0-15 (8 cores x SMT), E-cores 16-27. Decode threads
+# pinned to P-cores avoid migration stalls; prefill-heavy batch work can
+# widen a service cpuset toward the E-cores (re-run
+# scripts/bench_engines.py after changing). RAM quotas stay in the base
+# file; this overlay only adds CPU placement.
+
+services:
+  llama-small-server:
+    cpuset: "0-7"
+  llama-moe-server:
+    cpuset: "8-15"
+  llama-coder-server:
+    cpuset: "8-23"
+  llama-qwen4-server:
+    cpuset: "8-23"
+  llama-ik-server:
+    cpuset: "8-23"
+  llama-embed-server:
+    cpuset: "24-25"

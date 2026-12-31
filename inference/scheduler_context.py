@@ -72,8 +72,17 @@ def _as_int_limit(value: Any, name: str) -> int:
     return number
 
 
-def _context_limits(payload: dict[str, Any]) -> tuple[int, int]:
-    """Return the effective context window and the reserved output budget."""
+def _context_limits(
+    payload: dict[str, Any], route_context_length: int | None = None
+) -> tuple[int, int]:
+    """Return the effective context window and the reserved output budget.
+
+    The window is the minimum of the gateway cap and (when the model route
+    declares one) the route's own context length — the deployed engine's
+    slot size. Admitting up to the gateway cap against a smaller engine
+    slot used to pass oversized prompts through admission only to fail at
+    the backend after queueing.
+    """
     requested_context = payload.get("num_ctx")
     if requested_context is not None:
         num_ctx = _as_int_limit(requested_context, "num_ctx")
@@ -86,9 +95,18 @@ def _context_limits(payload: dict[str, Any]) -> tuple[int, int]:
                 False,
                 400,
             )
+        if route_context_length is not None and num_ctx > route_context_length:
+            raise InferenceError(
+                "CONTEXT_LIMIT_EXCEEDED",
+                f"num_ctx cannot exceed this model's context length of {route_context_length}",
+                False,
+                400,
+            )
         effective = num_ctx
     else:
         effective = settings.max_context_length
+    if route_context_length is not None and route_context_length > 0:
+        effective = min(effective, route_context_length)
     requested_output = payload.get("max_tokens")
     if requested_output is None:
         requested_output = payload.get("max_completion_tokens")
@@ -157,7 +175,7 @@ def _compact_payload_with_estimate(
         if base + running + first_tokens <= effective and first not in kept_newest_first:
             kept_newest_first.append(first)
             running += first_tokens
-    compacted_messages = system + list(reversed(kept_newest_first))
+    compacted_messages = _drop_orphan_tool_results(system + list(reversed(kept_newest_first)))
     if len(compacted_messages) >= len(messages):
         return None
     compacted = dict(payload)
@@ -166,6 +184,33 @@ def _compact_payload_with_estimate(
     if compacted_tokens + output_budget > effective:
         return None
     return compacted, compacted_tokens
+
+
+def _drop_orphan_tool_results(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Drop `tool` results whose assistant `tool_calls` message was compacted away.
+
+    Suffix compaction can cut between an assistant tool_calls message and
+    its tool reply, leaving an orphan the backend rejects or garbles.
+    """
+    kept: list[dict[str, Any]] = []
+    pending_ids: set[str] = set()
+    for msg in messages:
+        role = msg.get("role")
+        if role == "tool":
+            call_id = msg.get("tool_call_id")
+            if pending_ids and (call_id is None or str(call_id) in pending_ids):
+                kept.append(msg)
+                if call_id is not None:
+                    pending_ids.discard(str(call_id))
+            continue
+        if role == "assistant":
+            pending_ids = {
+                str(call.get("id"))
+                for call in (msg.get("tool_calls") or [])
+                if isinstance(call, dict) and call.get("id") is not None
+            }
+        kept.append(msg)
+    return kept
 
 
 def _with_output_budget(payload: dict[str, Any], output_budget: int) -> dict[str, Any]:
@@ -183,6 +228,7 @@ def _check_context_window(
     estimated_prompt_tokens: int | None = None,
     allow_compaction: bool = True,
     metric_model: str | None = None,
+    route_context_length: int | None = None,
 ) -> dict[str, Any]:
     """Return a payload that fits the effective context window (GW-6).
 
@@ -192,7 +238,7 @@ def _check_context_window(
     rejected. Set ``allow_compaction=False`` when an exact tokenizer already
     rejected the original prompt so a heuristic cannot re-admit it.
     """
-    effective, output_budget = _context_limits(payload)
+    effective, output_budget = _context_limits(payload, route_context_length)
     estimated = (
         estimated_prompt_tokens
         if estimated_prompt_tokens is not None
@@ -203,6 +249,12 @@ def _check_context_window(
     CONTEXT_USAGE.labels(model=model_label).observe((prompt_tokens + output_budget) / effective)
     if prompt_tokens + output_budget <= effective:
         return _with_output_budget(payload, output_budget)
+    if prompt_tokens < effective:
+        # The prompt itself fits; only the (often default/maximal) output
+        # budget overflows. Clamp max_tokens to the remaining window
+        # (finish_reason=length at the cap) instead of rejecting a turn
+        # whose prompt is admissible.
+        return _with_output_budget(payload, effective - prompt_tokens)
 
     if allow_compaction:
         compacted_result = _compact_payload_with_estimate(payload, effective, output_budget)
@@ -229,15 +281,22 @@ def _check_context_window(
 _TOKEN_GROUP_RE = re.compile(r"\w+|[^\w\s]")
 
 
-def _collect_text(value: Any, out: list[str]) -> None:
+def _collect_text(value: Any, out: list[str], key: str | None = None) -> None:
     if isinstance(value, str):
+        # Image payloads (data URLs / long URLs under url-ish keys) render as
+        # a fixed handful of vision tokens, not one token per ~3 chars of
+        # base64. Counting the raw string inflated estimates by ~100x and
+        # rejected admissible multimodal prompts.
+        if key in {"image_url", "url", "image"} and (value.startswith("data:") or len(value) > 500):
+            out.append("image")
+            return
         out.append(value)
     elif isinstance(value, dict):
-        for item in value.values():
-            _collect_text(item, out)
+        for item_key, item in value.items():
+            _collect_text(item, out, str(item_key))
     elif isinstance(value, (list, tuple)):
         for item in value:
-            _collect_text(item, out)
+            _collect_text(item, out, key)
 
 
 def estimate_prompt_tokens(messages: Any) -> int:
@@ -261,9 +320,10 @@ async def _admit_context_window(
     *,
     model: str | None = None,
     metric_model: str | None = None,
+    route_context_length: int | None = None,
 ) -> dict[str, Any]:
     model = model or str(payload.get("model") or settings.default_model)
-    effective, output_budget = _context_limits(payload)
+    effective, output_budget = _context_limits(payload, route_context_length)
     estimated = estimate_prompt_tokens(_prompt_payload(payload) or payload.get("messages", []))
     if estimated + output_budget <= effective * TOKENIZER_ADMISSION_RATIO:
         # Comfortably inside the window: an exact count cannot change the
@@ -274,9 +334,15 @@ async def _admit_context_window(
             payload,
             estimated_prompt_tokens=estimated,
             metric_model=metric_model,
+            route_context_length=route_context_length,
         )
     tokenizer = getattr(backend, "count_chat_tokens", None)
     actual = await tokenizer(model, payload) if tokenizer else None
+    if tokenizer and actual is not None and actual < effective < actual + output_budget:
+        # Prompt fits exactly-counted; clamp the output budget (see
+        # _check_context_window) instead of compacting the conversation.
+        CONTEXT_USAGE.labels(model=metric_model or model).observe(actual / effective)
+        return _with_output_budget(payload, effective - actual)
     if tokenizer and actual is not None and actual + output_budget > effective:
         _candidate_result = _compact_payload_with_estimate(payload, effective, output_budget)
         candidate = _candidate_result[0] if _candidate_result is not None else None
@@ -295,6 +361,7 @@ async def _admit_context_window(
         estimated_prompt_tokens=estimated,
         allow_compaction=actual is None,
         metric_model=metric_model,
+        route_context_length=route_context_length,
     )
 
 

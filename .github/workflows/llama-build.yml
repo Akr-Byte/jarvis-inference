@@ -50,11 +50,9 @@ jobs:
           tags: |
             ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:main
             ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ github.sha }}
-            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest
           cache-from: type=gha
           cache-to: type=gha,mode=max,ignore-error=true
       - name: Verify llama-server binary present
-        if: github.event_name != 'push' || github.ref != 'refs/heads/main'
         run: |
           docker buildx build --load -t jarvis-llama:ci -f modules/llama/Dockerfile modules/llama
           docker run --rm --entrypoint /usr/local/bin/llama-server jarvis-llama:ci --version >/dev/null

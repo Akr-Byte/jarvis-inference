@@ -70,8 +70,23 @@ def tenant_token_total(tenant: str) -> int:
 def tenant_token_events(
     tenant: str, period_seconds: float, *, now: float | None = None
 ) -> list[tuple[float, int]]:
-    """In-window (epoch, tokens) events for a tenant, oldest first, pruned."""
+    """In-window (epoch, tokens) events for a tenant, oldest first, pruned.
+
+    When a shared store is configured its persisted events are authoritative
+    (rolling quotas then survive restarts and span workers instead of being
+    a per-process counter that resets on restart).
+    """
     now = time.time() if now is None else now
+    store = _shared_run_store()
+    if store is not None:
+        try:
+            shared_events = store.tenant_token_events(tenant)
+            if period_seconds and period_seconds > 0:
+                cutoff_s = now - period_seconds
+                shared_events = [e for e in shared_events if e[0] >= cutoff_s]
+            return shared_events
+        except Exception:
+            pass
     cutoff = now - period_seconds if period_seconds and period_seconds > 0 else None
     with _lock:
         events = list(_tenant_token_events.get(tenant, ()))
@@ -139,12 +154,16 @@ def record_run(run: dict[str, Any]) -> dict[str, Any]:
             pass
         _tenant = item.get("tenant")
         try:
-            _tokens = int(item.get("total_tokens") or 0)
+            _tokens = int(float(item.get("total_tokens") or 0))  # type: ignore[arg-type]
         except (TypeError, ValueError):
             _tokens = 0
         if _tenant and _tokens > 0:
             try:
                 store.incr(f"tenant_tokens:{_tenant}", _tokens)
+            except Exception:
+                pass
+            try:
+                store.append_tenant_token_event(_tenant, _run_epoch(item), _tokens)
             except Exception:
                 pass
     return item
