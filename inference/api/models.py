@@ -281,6 +281,7 @@ async def providers(
         ptype = runtime.config.type if runtime is not None else row.get("type")
         row["local"] = ptype in {
             "llamacpp",
+            "ik_llamacpp",
             "ollama",
             "local",
             "sd",
@@ -371,6 +372,7 @@ async def routing_resolve(
             if runtime is not None:
                 local = runtime.config.type in {
                     "llamacpp",
+                    "ik_llamacpp",
                     "ollama",
                     "local",
                     "sd",

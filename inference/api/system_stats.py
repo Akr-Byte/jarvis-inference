@@ -19,6 +19,7 @@ import time
 from datetime import UTC, datetime
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as package_version
+from typing import Any
 
 import httpx
 import psutil
@@ -134,8 +135,8 @@ def _gpu_stats() -> dict | None:
     # Serialize refresh as well as reads to avoid concurrent nvidia-smi probes.
     with _GPU_CACHE_LOCK:
         now = time.monotonic()
-        if float(_GPU_CACHE.get("at") or 0.0) and (
-            now - float(_GPU_CACHE["at"]) < _GPU_CACHE_TTL_SECONDS
+        if float(str(_GPU_CACHE.get("at") or 0.0)) and (
+            now - float(str(_GPU_CACHE["at"])) < _GPU_CACHE_TTL_SECONDS
         ):
             return _GPU_CACHE.get("value")  # type: ignore[return-value]
         value = _gpu_stats_uncached()
@@ -172,7 +173,7 @@ def _slots_for_url(base_url: str) -> dict:
     except Exception:
         _SLOTS_CACHE[base_url] = {"at": now, "value": result}
         return result
-    slots = []
+    slots: list[dict[str, Any]] = []
     if isinstance(raw, list):
         for entry in raw:
             if not isinstance(entry, dict):
@@ -386,7 +387,7 @@ def collect_system_stats() -> dict:
         cached = _STATS_CACHE.get("value")
         if (
             cached is not None
-            and (now - float(_STATS_CACHE.get("at") or 0.0)) < _STATS_CACHE_TTL_SECONDS
+            and (now - float(str(_STATS_CACHE.get("at") or 0.0))) < _STATS_CACHE_TTL_SECONDS
         ):
             return cached  # type: ignore[return-value]
     value = _collect_system_stats_uncached()

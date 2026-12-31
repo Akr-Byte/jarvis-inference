@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import time
 import uuid
+from typing import Any
 
 import httpx
 from fastapi import Header, HTTPException, Request
@@ -114,26 +115,25 @@ async def sd_status(request: Request, authorization: str | None = Header(default
             "latency_ms": int((time.perf_counter() - started) * 1000),
             "error": f"{type(exc).__name__}: sd-server unreachable",
         }
-    if not isinstance(options, dict):
-        options = {}
-    if not isinstance(progress, dict):
-        progress = {}
-    state = progress.get("state") if isinstance(progress.get("state"), dict) else {}
+    options_dict: dict[str, Any] = options if isinstance(options, dict) else {}
+    progress_dict: dict[str, Any] = progress if isinstance(progress, dict) else {}
+    _raw_state = progress_dict.get("state")
+    state: dict[str, Any] = _raw_state if isinstance(_raw_state, dict) else {}
     try:
-        progress_value = float(progress.get("progress") or 0)
+        progress_value = float(str(progress_dict.get("progress") or 0))
     except (TypeError, ValueError):
         progress_value = 0.0
     generating = bool(state.get("job_count")) or progress_value > 0
     return {
         "available": True,
         "latency_ms": int((time.perf_counter() - started) * 1000),
-        "model": options.get("sd_model_checkpoint"),
-        "samples_format": options.get("samples_format"),
+        "model": options_dict.get("sd_model_checkpoint"),
+        "samples_format": options_dict.get("samples_format"),
         "generating": generating,
         "progress": progress_value,
         "sampling_step": state.get("sampling_step"),
         "sampling_steps": state.get("sampling_steps"),
-        "eta_relative": progress.get("eta_relative"),
+        "eta_relative": progress_dict.get("eta_relative"),
         "job": state.get("job") or None,
     }
 

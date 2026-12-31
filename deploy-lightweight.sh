@@ -33,7 +33,9 @@ MODEL_DIRECTORY="${MODEL_DIRECTORY:-$HOME/models}"
 export MODEL_DIRECTORY
 mkdir -p "$MODEL_DIRECTORY"
 if [[ ! -f config/providers.yaml ]]; then
-  cp config/providers.example.yaml config/providers.yaml
+  # Lightweight topology (8k routes, no moe/tts/whisper services) — the
+  # full-profile example would crash this profile at startup.
+  cp config/providers.lightweight.yaml config/providers.yaml
   chmod 644 config/providers.yaml
 fi
 

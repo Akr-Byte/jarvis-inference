@@ -15,6 +15,23 @@ _MEMORY_RESERVATIONS: dict[str, tuple[str, float]] = {}
 _BUDGET_LOCK = threading.Lock()
 
 
+def _safe_int(value: Any, default: int = 0) -> int:
+    """int() coercion that never raises on client-controlled usage fields."""
+    if isinstance(value, bool):
+        return default
+    try:
+        return int(float(value))  # type: ignore[arg-type]
+    except (TypeError, ValueError, OverflowError):
+        return default
+
+
+def _safe_num(value: Any, default: float = 0.0) -> float:
+    try:
+        return float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return float(default)
+
+
 def _tenant_limits() -> dict[str, float]:
     raw = os.getenv("INFERENCE_TENANT_BUDGET_USD", "")
     result = {}
@@ -82,6 +99,7 @@ def estimate_cost(
     )
     if runtime is not None and runtime.config.type in {
         "llamacpp",
+        "ik_llamacpp",
         "ollama",
         "local",
         "sd",
@@ -92,21 +110,23 @@ def estimate_cost(
         return 0.0
     if route is None:
         return 0.0 if registry is None else None
-    usage = (result or {}).get("usage") if isinstance((result or {}).get("usage"), dict) else {}
+    result_dict: dict[str, Any] = result if isinstance(result, dict) else {}
+    _raw_usage = result_dict.get("usage")
+    usage: dict[str, Any] = _raw_usage if isinstance(_raw_usage, dict) else {}
     if request.kind == "embedding":
         if route.input_cost_per_million_tokens is None:
             return None
         source = json.dumps(request.input, ensure_ascii=False)
-        input_tokens = int(
+        input_tokens = _safe_int(
             usage.get("prompt_tokens") or usage.get("input_tokens") or max(1, len(source) // 3)
         )
         return input_tokens * route.input_cost_per_million_tokens / 1_000_000
     if request.kind in {"chat", "vision", "ocr", "reranking"}:
         source = json.dumps(request.input, ensure_ascii=False)
-        input_tokens = int(
+        input_tokens = _safe_int(
             usage.get("prompt_tokens") or usage.get("input_tokens") or max(1, len(source) // 3)
         )
-        output_tokens = int(
+        output_tokens = _safe_int(
             usage.get("completion_tokens")
             or usage.get("output_tokens")
             or request.input.get("max_tokens")
@@ -124,17 +144,24 @@ def estimate_cost(
     if request.kind in {"image_generation", "image_editing"}:
         if route.image_cost_usd is None:
             return None
-        return route.image_cost_usd * max(1, int(request.input.get("n") or 1))
+        return route.image_cost_usd * max(1, _safe_int(request.input.get("n") or 1, 1))
     if request.kind in {"video_generation", "text_to_video", "image_to_video"}:
         if route.video_cost_per_second_usd is None:
             return None
         settings = request.input.get("settings") or {}
-        seconds = float(settings.get("duration") or request.input.get("duration") or 5)
+        seconds = _safe_num(settings.get("duration") or request.input.get("duration") or 5, 5.0)
         return route.video_cost_per_second_usd * seconds
     if request.kind in {"audio_speech", "audio_transcription"}:
         if route.audio_cost_per_second_usd is None:
             return None
-        seconds = float(request.input.get("duration_seconds") or 0)
+        # Prefer measured audio from the result (usage/result audio_seconds);
+        # the client-supplied duration alone let hosted TTS/STT settle at 0.
+        seconds = _safe_num(
+            usage.get("audio_seconds")
+            or result_dict.get("audio_seconds")
+            or request.input.get("duration_seconds")
+            or 0
+        )
         return route.audio_cost_per_second_usd * seconds
     return 0.0
 

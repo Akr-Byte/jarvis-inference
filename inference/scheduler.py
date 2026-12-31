@@ -578,11 +578,15 @@ class Scheduler:
         """
         entry = getattr(self, "_active", {}).get(slot_key)
         if entry is None:
-            # Backcompat for callers passing the echoed request_id when unique.
-            for candidate in getattr(self, "_active", {}).values():
-                if candidate.get("request_id") == slot_key:
-                    entry = candidate
-                    break
+            # Backcompat for callers passing the echoed request_id — only
+            # when it identifies exactly one active entry.
+            matches = [
+                candidate
+                for candidate in getattr(self, "_active", {}).values()
+                if candidate.get("request_id") == slot_key
+            ]
+            if len(matches) == 1:
+                entry = matches[0]
         if entry is None:
             return
         entry["streamed_chunks"] = int(entry.get("streamed_chunks") or 0) + 1
@@ -753,13 +757,25 @@ class Scheduler:
             lease = None
             lease_key_found = None
             for key, value in list(self._leases.items()):
-                if getattr(value, "slot_key", "") == slot_key or value.request_id == entry.get(
-                    "request_id"
-                ):
+                # Match on the unique slot key: a client-supplied
+                # request_id may duplicate across concurrent requests, and
+                # cancelling by request_id swept the *healthy* duplicate.
+                if getattr(value, "slot_key", "") == slot_key:
                     lease_key_found = key
                     lease = value
                     break
-            if lease is not None:
+            if lease is None:
+                # Legacy leases without a slot_key: fall back to request_id
+                # only when it identifies exactly one lease.
+                matches = [
+                    (key, value)
+                    for key, value in list(self._leases.items())
+                    if not getattr(value, "slot_key", "")
+                    and value.request_id == entry.get("request_id")
+                ]
+                if len(matches) == 1:
+                    lease_key_found, lease = matches[0]
+            if lease is not None and lease_key_found is not None:
                 self._leases.pop(lease_key_found, None)
                 # The sweep already released the slot. Marking the lease released
                 # prevents a late `release_stream` from releasing it twice, and
@@ -794,7 +810,13 @@ class Scheduler:
             await asyncio.sleep(min(30.0, max(5.0, self.stale_request_seconds / 10.0)))
             self.sweep_stale()
 
-    def _backend_failure(self, exc: InferenceError, route: ResolvedRoute | None = None) -> None:
+    def _backend_failure(
+        self,
+        exc: InferenceError,
+        route: ResolvedRoute | None = None,
+        *,
+        owns_trial: bool = False,
+    ) -> None:
         provider = route.provider if route is not None else self.backend.name
         circuit = route.circuit if route is not None else self.circuit
         if exc.code in {
@@ -814,8 +836,11 @@ class Scheduler:
             if exc.retryable or exc.status_code >= 500 or exc.code == "STREAM_INCOMPLETE":
                 circuit.failure()
             else:
-                # No health verdict: release any half-open trial so probes don't stick.
-                circuit.abandon_trial()
+                # No health verdict: release the half-open trial only when
+                # this request started it — abandoning unconditionally
+                # would kill another in-flight trial on the same circuit.
+                if owns_trial:
+                    circuit.abandon_trial()
             BACKEND_ERRORS.labels(backend=provider, code=exc.code).inc()
             PROVIDER_ERRORS.labels(provider=provider, code=exc.code).inc()
         self._record_circuit(circuit, provider)
@@ -993,15 +1018,23 @@ class Scheduler:
                 spans.append((idx, [float(rough_token_estimate(c)) for c in chunks]))
             vectors: list[list[float]] = []
             # Normal short inputs: batch like before. Chunked long inputs: send one
-            # piece at a time so total tokens stay within server batch/ubatch limits.
+            # piece at a time so total tokens stay within server batch/ubatch limits,
+            # but issue the single-piece calls concurrently (bounded) instead of
+            # serializing hundreds of pieces under the total embedding timeout.
             chunked = any(len(chunks) > 1 for chunks in pending.values())
             embed_batch = 1 if chunked else 32
-            for _off in range(0, len(flat), embed_batch):
-                vectors.extend(
-                    await route.backend.embeddings(
-                        route.upstream_model, flat[_off : _off + embed_batch]
-                    )
-                )
+            batches = [flat[_off : _off + embed_batch] for _off in range(0, len(flat), embed_batch)]
+            if len(batches) == 1:
+                vectors.extend(await route.backend.embeddings(route.upstream_model, batches[0]))
+            else:
+                semaphore = asyncio.Semaphore(4)
+
+                async def _embed_batch(batch: list[str]) -> list[list[float]]:
+                    async with semaphore:
+                        return await route.backend.embeddings(route.upstream_model, batch)
+
+                for batch_vectors in await asyncio.gather(*[_embed_batch(b) for b in batches]):
+                    vectors.extend(batch_vectors)
             if len(vectors) != len(flat):
                 raise InferenceError(
                     "BACKEND_ERROR",
@@ -1175,7 +1208,7 @@ class Scheduler:
                     )
                     estimated_tokens = max(
                         1,
-                        (sum(len(str(item)) for item in inputs) + 2 * len(inputs)) // 3,
+                        sum(rough_token_estimate(str(item)) for item in inputs),
                     )
                     if record:
                         try:
@@ -1210,7 +1243,7 @@ class Scheduler:
                     )
                     return vectors
                 except InferenceError as exc:
-                    self._backend_failure(exc, route)
+                    self._backend_failure(exc, route, owns_trial=trial_started)
                     REQUESTS.labels(model=model, status="error").inc()
                     PROVIDER_REQUESTS.labels(
                         provider=route.provider, model=model, status="error"
@@ -1240,7 +1273,7 @@ class Scheduler:
                         True,
                         504,
                     )
-                    self._backend_failure(error, route)
+                    self._backend_failure(error, route, owns_trial=trial_started)
                     REQUESTS.labels(model=model, status="error").inc()
                     PROVIDER_REQUESTS.labels(
                         provider=route.provider, model=model, status="error"
@@ -1269,11 +1302,13 @@ class Scheduler:
                     raise error from exc
                 except asyncio.CancelledError:
                     CANCELLED_REQUESTS.labels(kind="embedding").inc()
-                    route.circuit.abandon_trial()
+                    if trial_started:
+                        route.circuit.abandon_trial()
+                        trial_started = False
                     raise
                 except Exception as exc:
                     error = InferenceError("INFERENCE_ERROR", _safe_exc_text(exc), True, 503)
-                    self._backend_failure(error, route)
+                    self._backend_failure(error, route, owns_trial=trial_started)
                     REQUESTS.labels(model=model, status="error").inc()
                     PROVIDER_REQUESTS.labels(
                         provider=route.provider, model=model, status="error"
@@ -1341,6 +1376,7 @@ class Scheduler:
             route.backend,
             model=route.upstream_model,
             metric_model=model,
+            route_context_length=(route.route.context_length if route.route else None),
         )
         payload = dict(payload)
         payload.setdefault("max_tokens", settings.max_output_tokens)
@@ -1376,6 +1412,7 @@ class Scheduler:
                     route.backend,
                     model=route.upstream_model,
                     metric_model=route.model,
+                    route_context_length=(route.route.context_length if route.route else None),
                 )
                 payload = dict(payload)
                 payload.setdefault("max_tokens", settings.max_output_tokens)
@@ -1506,10 +1543,15 @@ class Scheduler:
                     return result
                 except asyncio.CancelledError:
                     CANCELLED_REQUESTS.labels(kind="chat").inc()
-                    route.circuit.abandon_trial()
+                    # Only release this request's own half-open trial; an
+                    # unconditional abandon could kill another request's
+                    # in-flight trial (the outer handler guards on the flag).
+                    if trial_started:
+                        route.circuit.abandon_trial()
+                        trial_started = False
                     raise
                 except InferenceError as exc:
-                    self._backend_failure(exc, route)
+                    self._backend_failure(exc, route, owns_trial=trial_started)
                     REQUESTS.labels(model=model, status="error").inc()
                     PROVIDER_REQUESTS.labels(
                         provider=route.provider, model=model, status="error"
@@ -1522,7 +1564,7 @@ class Scheduler:
                         True,
                         504,
                     )
-                    self._backend_failure(error, route)
+                    self._backend_failure(error, route, owns_trial=trial_started)
                     REQUESTS.labels(model=model, status="error").inc()
                     PROVIDER_REQUESTS.labels(
                         provider=route.provider, model=model, status="error"
@@ -1530,7 +1572,7 @@ class Scheduler:
                     raise error from exc
                 except Exception as exc:
                     error = InferenceError("INFERENCE_ERROR", _safe_exc_text(exc), True, 503)
-                    self._backend_failure(error, route)
+                    self._backend_failure(error, route, owns_trial=trial_started)
                     REQUESTS.labels(model=model, status="error").inc()
                     PROVIDER_REQUESTS.labels(
                         provider=route.provider, model=model, status="error"
@@ -1630,6 +1672,7 @@ class Scheduler:
         tenant: str | None = None,
         actor: str | None = None,
         source: str | None = None,
+        allow_fallback: bool = True,
     ) -> StreamLease:
         """Admit a stream before HTTP headers are committed by StreamingResponse."""
         model = str(payload.get("model") or settings.default_model)
@@ -1641,6 +1684,7 @@ class Scheduler:
             route.backend,
             model=route.upstream_model,
             metric_model=model,
+            route_context_length=(route.route.context_length if route.route else None),
         )
         payload = dict(payload)
         payload.setdefault("max_tokens", settings.max_output_tokens)
@@ -1678,7 +1722,9 @@ class Scheduler:
                 except InferenceError as exc:
                     # `_prepare` records `_backend_failure` + releases the
                     # half-open trial; nothing more to record here (GW-15).
-                    fallback = self._fallback_route(route, attempted, exc)
+                    fallback = (
+                        self._fallback_route(route, attempted, exc) if allow_fallback else None
+                    )
                     if fallback is None:
                         REQUESTS.labels(model=route.model, status="error").inc()
                         PROVIDER_REQUESTS.labels(
@@ -1697,6 +1743,7 @@ class Scheduler:
                         route.backend,
                         model=route.upstream_model,
                         metric_model=route.model,
+                        route_context_length=(route.route.context_length if route.route else None),
                     )
                     payload = dict(payload)
                     payload.setdefault("max_tokens", settings.max_output_tokens)
@@ -1985,7 +2032,7 @@ class Scheduler:
                     route.circuit.abandon_trial()
                 raise
             except InferenceError as exc:
-                self._backend_failure(exc, route)
+                self._backend_failure(exc, route, owns_trial=lease.circuit_trial_started)
                 REQUESTS.labels(model=model, status="error").inc()
                 PROVIDER_REQUESTS.labels(provider=route.provider, model=model, status="error").inc()
                 raise
@@ -1996,13 +2043,13 @@ class Scheduler:
                     True,
                     504,
                 )
-                self._backend_failure(error, route)
+                self._backend_failure(error, route, owns_trial=lease.circuit_trial_started)
                 REQUESTS.labels(model=model, status="error").inc()
                 PROVIDER_REQUESTS.labels(provider=route.provider, model=model, status="error").inc()
                 raise error from exc
             except Exception as exc:
                 error = InferenceError("INFERENCE_ERROR", _safe_exc_text(exc), True, 503)
-                self._backend_failure(error, route)
+                self._backend_failure(error, route, owns_trial=lease.circuit_trial_started)
                 REQUESTS.labels(model=model, status="error").inc()
                 PROVIDER_REQUESTS.labels(provider=route.provider, model=model, status="error").inc()
                 raise error from exc

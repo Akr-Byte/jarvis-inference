@@ -50,7 +50,16 @@ _CAPABILITY = {
     "ocr": "ocr",
     "reranking": "reranking",
 }
-_LOCAL_PROVIDER_TYPES = {"llamacpp", "ollama", "local", "sd", "tts", "whisper", "local_video"}
+_LOCAL_PROVIDER_TYPES = {
+    "llamacpp",
+    "ik_llamacpp",
+    "ollama",
+    "local",
+    "sd",
+    "tts",
+    "whisper",
+    "local_video",
+}
 _TASK_HTTP_CLIENT: httpx.AsyncClient | None = None
 
 
@@ -250,7 +259,7 @@ def _route_task_model(request: TaskRequest) -> str:
         request.constraints.policy = resolved_policy  # type: ignore[assignment]
     request.model = resolved_model
     if request.kind == "batch":
-        return request.model
+        return resolved_model or ""
     registry = getattr(scheduler, "_registry", None)
     if registry is None:
         if request.constraints.policy in {
@@ -390,7 +399,7 @@ def _route_task_model(request: TaskRequest) -> str:
         if free_candidates:
             candidates = free_candidates
         else:
-            local_candidates = [(r, local) for (r, local) in candidates if local]
+            local_candidates = [(r, bool(local)) for (r, local) in candidates if local]
             if local_candidates:
                 candidates = local_candidates
             else:
@@ -894,7 +903,7 @@ class TaskManager:
         while True:
             from_local_queue = True
             try:
-                job_id = await asyncio.wait_for(self._queue.get(), timeout=1.0)
+                job_id: str | None = await asyncio.wait_for(self._queue.get(), timeout=1.0)
             except TimeoutError:
                 from_local_queue = False
                 store = _store()
@@ -976,6 +985,7 @@ class TaskManager:
                     if job_id is None:
                         await asyncio.sleep(0.1)
                         continue
+            assert job_id is not None
             try:
                 task = asyncio.create_task(self._execute(job_id), name=f"task-{job_id}")
                 self._running[job_id] = task
@@ -1062,7 +1072,9 @@ class TaskManager:
         registry = getattr(scheduler, "registry", None)
         route = registry.route(model_id) if registry is not None and model_id else None
         runtime = (
-            registry.provider(route.provider) if store is not None and route is not None else None
+            registry.provider(route.provider)
+            if registry is not None and route is not None
+            else None
         )
         provider_limit = runtime.config.max_concurrency if runtime is not None else None
         provider_semaphore = route.semaphore if route is not None else None
@@ -1088,7 +1100,7 @@ class TaskManager:
                     min(weight, settings.max_concurrent_requests),
                 )
             )
-            if provider_limit is not None:
+            if provider_limit is not None and route is not None:
                 scope_limits.insert(0, (f"inference-provider:{route.provider}", provider_limit, 1))
 
         acquired_scopes: list[str] = []
@@ -1245,9 +1257,10 @@ class TaskManager:
                         job = TaskJob.model_validate(claimed)
                         _MEMORY[job_id] = claimed
                     else:
-                        job = _load(job_id)
-                        if job is None or job.status != "queued":
+                        loaded_job = _load(job_id)
+                        if loaded_job is None or loaded_job.status != "queued":
                             return
+                        job = loaded_job
                         job.status = "routing"
                         job.started_at = datetime.now(UTC)
                         job.metadata = {
@@ -1682,7 +1695,7 @@ async def _http_adapter(request: TaskRequest, job_id: str, tenant: str | None) -
             "/v1/audio/speech",
             settings.tts_server_api_key,
         )
-        timeout, capability = settings.tts_timeout_seconds, kind
+        timeout, capability = settings.tts_timeout_seconds, kind  # type: ignore[assignment]
     else:
         raise InferenceError(
             "CAPABILITY_UNSUPPORTED", f"No configured service adapter for {kind}", False, 400
@@ -1750,7 +1763,9 @@ async def _transcription_adapter(
 async def _kling_adapter(request: TaskRequest, job_id: str, tenant: str | None) -> dict[str, Any]:
     registry = getattr(scheduler, "_registry", None)
     route = registry.route(request.model or "") if registry is not None else None
-    runtime = registry.provider(route.provider) if route is not None else None
+    runtime = (
+        registry.provider(route.provider) if registry is not None and route is not None else None
+    )
     if runtime is None or not hasattr(runtime.backend, "generate"):
         raise InferenceError(
             "PROVIDER_UNAVAILABLE", "Configured video provider has no task adapter", False, 503
@@ -1909,8 +1924,8 @@ def _adaptive_batch_parallelism() -> int:
         from inference import resources
 
         status = resources.status()
-        cpu_percent = float(status.get("cpu_percent", 0.0))
-        available_gb = float(status.get("admission_memory_available_gb", float("inf")))
+        cpu_percent = float(str(status.get("cpu_percent", 0.0)))
+        available_gb = float(str(status.get("admission_memory_available_gb", float("inf"))))
     except (TypeError, ValueError, OSError):
         return base
     if cpu_percent >= 85.0 or available_gb < settings.memory_headroom_gb * 1.5:

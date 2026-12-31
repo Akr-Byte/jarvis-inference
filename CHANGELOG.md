@@ -5,6 +5,19 @@
 ### Added
 
 - Audio passthrough capabilities: `audio_speech` and `audio_transcription` provider routes plus OpenAI-compatible `POST /v1/audio/speech`, `POST /v1/audio/transcriptions` and `GET /v1/inference/audio-status`. Requests are scheduler-admitted and run-accounted like image passthrough. Optional `tts-server` (Piper/espeak) and `whisper-server` (whisper.cpp) engines live under `modules/` behind the Compose `audio` profile; FFmpeg video composition stays in consuming media services.
+- Multi-engine i7-14700 profile (`.env.i7-14700.example`, `docker-compose.i7-14700.example.yml`) and additive engine options: `llama-coder-server` (Qwen3-Coder-30B-A3B), `llama-qwen4-server` (Qwen4-35B-A3B, lazy mmap + Engram-offload + draft MTP, profile `qwen4`), and `llama-ik-server` (`ik_llamacpp` provider/backend, profile `ik`) for A/B benchmarking. Older llama.cpp/ollama/vLLM/SGLang provider paths remain supported.
+- Reproducible engine benchmark tooling (`scripts/bench_engines.py`) and measured host report (`docs/ENGINE_BENCHMARKS_i7-14700.md`) comparing mainline llama.cpp vs ik_llama.cpp on i7-14700 (no AVX-512); vLLM/SGLang documented as not viable for CPU GGUF serving on this host.
+
+### Fixed
+
+- Route-aware context admission now uses the selected route's real context window (not the global default), clamps effective `max_tokens` to the post-prompt budget, and compacts orphan tool results; prevents 32k-route overloads and prompt/token over-admission.
+- Sweeper only force-cancels duplicate/stale leases when slot identity matches (or lease is missing), preventing a duplicate request id from cancelling a healthy active stream.
+- Structured-output streaming repair now runs even when `include_usage` is enabled, and OpenAI-compatible local_only/hosted_only policy is propagated through chat/stream fallback selection.
+- Frontier structured-output `$ref` resolution resolves against the schema root (not nested subschemas) and reports unresolved refs instead of failing open; exclusiveMinimum/exclusiveMaximum accept boolean JSON-schema values.
+- Shared budget reserve/settle and tenant token counters are atomic across processes (SQLite), preventing cross-worker budget races; `runs.py` guards non-int token totals.
+- API key config fails closed for missing `INFERENCE_API_KEY_FILE` and rejects placeholder keys; admin-key checks use the configured shared key. Lightweight compose uses an 8k-safe provider config to avoid startup crash when `MAX_CONTEXT_LENGTH=8192`.
+- Connect/pool/read-header upstream timeout classes are treated as pre-generation and can fall back safely; llama/OpenAI backend stream parsing and error mapping hardened (SSE/data: handling, empty-think filter flush, OpenAI `num_ctx` omitted).
+- CI build workflows: PR gateway/llama/sd images are built/verified (not skipped), gateway/llama builds no longer race release `:latest` tag publishing.
 
 ### Changed
 

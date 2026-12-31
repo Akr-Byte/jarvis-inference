@@ -80,6 +80,7 @@ async def tenant_budget(request: Request, authorization: str | None = Header(def
 
 @router.post("/v1/benchmarks/run")
 async def run_benchmarks(request: Request, authorization: str | None = Header(default=None)):
+    await _auth(_bearer(authorization), request)
     _require_admin(request)
     try:
         body = await request.json()

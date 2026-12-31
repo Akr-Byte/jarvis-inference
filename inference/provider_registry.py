@@ -11,6 +11,7 @@ from typing import Any
 
 from inference.backends.anthropic import AnthropicBackend
 from inference.backends.gemini import GeminiBackend
+from inference.backends.ik_llamacpp import IkLlamaCppBackend
 from inference.backends.kling import KlingVideoBackend
 from inference.backends.llamacpp import LlamaCppBackend
 from inference.backends.local_video import LocalVideoBackend
@@ -139,6 +140,14 @@ class ProviderRegistry:
                 )
             elif config.type == "llamacpp":
                 backend = LlamaCppBackend(
+                    config.base_url or None,
+                    timeout_seconds=timeout,
+                    max_connections=connections,
+                    api_key=api_key,
+                    connect_timeout_seconds=config.connect_timeout_seconds,
+                )
+            elif config.type == "ik_llamacpp":
+                backend = IkLlamaCppBackend(
                     config.base_url or None,
                     timeout_seconds=timeout,
                     max_connections=connections,

@@ -51,6 +51,8 @@ OPTIONAL_FLAGS = {
     "--spec-draft-n-max": "spec_draft_n_max",
     "--spec-draft-n-min": "spec_draft_n_min",
     "--spec-type": "spec_type",
+    "--lazy-mode": "lazy_mode",
+    "--spec-draft-p-min": "spec_draft_p_min",
     "--mmproj": "mmproj",
     "--threads-batch": "batch_threads",
     "--embedding": "embeddings",
@@ -357,7 +359,17 @@ class LlamaCppRuntime:
                 str(settings.llamacpp_gpu_layers) if settings.llamacpp_gpu_layers else None,
                 "gpu_layers",
             ),
-            ("--parallel", str(settings.llamacpp_parallel), "parallel_slots"),
+            (
+                "--parallel",
+                # Speculative decoding does not span slots upstream; mirror
+                # the container entrypoint and force single-slot in spec mode.
+                "1"
+                if settings.llamacpp_spec_type
+                and settings.llamacpp_spec_type not in {"none", "off"}
+                else str(settings.llamacpp_parallel),
+                "parallel_slots",
+            ),
+            ("--lazy-mode", settings.llamacpp_lazy_mode or None, "lazy_mode"),
             ("--reasoning-format", reasoning_format or None, "reasoning_format"),
             ("--reasoning", settings.llamacpp_reasoning or None, "reasoning"),
             ("--rope-scaling", rope_scaling or None, "rope_scaling"),
@@ -408,6 +420,10 @@ class LlamaCppRuntime:
         spec_type = settings.llamacpp_spec_type or None
         if spec_type and self._flag_supported("--spec-type", "spec_type"):
             cmd.extend(("--spec-type", spec_type))
+            if settings.llamacpp_spec_draft_p_min > 0 and self._flag_supported(
+                "--spec-draft-p-min", "spec_draft_p_min"
+            ):
+                cmd.extend(("--spec-draft-p-min", f"{settings.llamacpp_spec_draft_p_min:g}"))
         # Forward operator-supplied engine flags in managed mode (word-split,
         # matching the external container entrypoint); never shell-executed.
         extra_args = os.getenv("LLAMA_EXTRA_ARGS", "").strip()

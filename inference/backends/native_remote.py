@@ -88,6 +88,16 @@ class NativeRemoteBackend:
             response.raise_for_status()
             payload = response.json()
         except httpx.TimeoutException as exc:
+            if isinstance(exc, (httpx.ConnectTimeout, httpx.PoolTimeout)):
+                # Connect/pool timeouts happen before generation starts:
+                # safe to replay on a fallback route.
+                raise InferenceError(
+                    "PROVIDER_UNAVAILABLE",
+                    "backend connection timed out",
+                    True,
+                    503,
+                    safe_to_retry=True,
+                ) from exc
             raise InferenceError("MODEL_TIMEOUT", "Inference request timed out", True, 504) from exc
         except httpx.ConnectError as exc:
             raise InferenceError(
@@ -141,6 +151,16 @@ class NativeRemoteBackend:
                     if stripped:
                         yield stripped
         except httpx.TimeoutException as exc:
+            if isinstance(exc, (httpx.ConnectTimeout, httpx.PoolTimeout)):
+                # Connect/pool timeouts happen before generation starts:
+                # safe to replay on a fallback route.
+                raise InferenceError(
+                    "PROVIDER_UNAVAILABLE",
+                    "backend connection timed out",
+                    True,
+                    503,
+                    safe_to_retry=True,
+                ) from exc
             raise InferenceError("MODEL_TIMEOUT", "Inference request timed out", True, 504) from exc
         except httpx.ConnectError as exc:
             raise InferenceError(

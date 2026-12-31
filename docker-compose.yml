@@ -64,13 +64,14 @@ services:
       # 32k matches provider config and Newsroom rewrite/review payloads; 131k was over-provisioned for this role.
       - LLAMA_CTX_SIZE=${SMALL_CTX_SIZE:-32768}
       - LLAMACPP_PARALLEL=${SMALL_PARALLEL:-2}
-      - LLAMACPP_THREADS=8
-      - LLAMACPP_BATCH_THREADS=8
+      - LLAMACPP_THREADS=${SMALL_THREADS:-8}
+      - LLAMACPP_BATCH_THREADS=${SMALL_THREADS:-8}
       - LLAMACPP_BATCH_SIZE=1024
       - LLAMACPP_UBATCH_SIZE=512
       - LLAMACPP_GPU_LAYERS=0
       - LLAMACPP_CACHE_PROMPT=true
-      - LLAMACPP_CACHE_RAM_MIB=${SMALL_CACHE_RAM_MIB:-2048}
+      - LLAMACPP_CACHE_RAM_MIB=${SMALL_CACHE_RAM_MIB:-1024}
+      - LLAMACPP_KV_UNIFIED=true
       - LLAMACPP_CACHE_REUSE=256
       - LLAMACPP_CACHE_TYPE_K=q8_0
       - LLAMACPP_CACHE_TYPE_V=q8_0
@@ -135,7 +136,10 @@ services:
       - "127.0.0.1:8083:8080"
     volumes:
       - ${MODEL_DIRECTORY:?Set MODEL_DIRECTORY to an absolute host path}:/models:ro
-    # Qwen3-8B Q4_K_M: ~5GB weights; 12g gives comfortable KV headroom.
+    # Qwen3-8B Q4_K_M: ~5GB weights. Sizing is deliberate after the deep
+    # audit: the previous 4x32k KV pool + 4GiB prompt cache demanded ~18GiB
+    # against the 12g limit and thrashed (20k+ cgroup max events). Now:
+    # 2 slots x 16k ctx q8_0 KV (~2.4GiB) + 512MiB cache-ram ~= 8GiB total.
     # (Previous Mellum 12B Q4 needed ~32g.)
     cpus: ${MOE_CPUS:-12}
     mem_limit: ${MOE_MEMORY:-12g}
@@ -149,17 +153,17 @@ services:
       # Future: - LLAMA_MODEL=/models/mellum-2.1-thinking/Mellum2.1-12B-A2.5B-Thinking-Q4_K_M.gguf
       - LLAMA_ALIAS=qwen3-8b
       # Per-slot context: entrypoint passes --ctx-size = CTX_SIZE x PARALLEL.
-      # 32768 x 4 = 131072 total KV tokens; fits comfortably in 12g for 8B Q4.
-      - LLAMA_CTX_SIZE=32768
-      - LLAMACPP_PARALLEL=4
+      # 16384 x 2 slots = 32768 total KV tokens (unified pool).
+      - LLAMA_CTX_SIZE=${MOE_CTX_SIZE:-16384}
+      - LLAMACPP_PARALLEL=2
       - LLAMACPP_KV_UNIFIED=true
-      - LLAMACPP_THREADS=12
-      - LLAMACPP_BATCH_THREADS=12
+      - LLAMACPP_THREADS=${MOE_THREADS:-12}
+      - LLAMACPP_BATCH_THREADS=${MOE_THREADS:-12}
       - LLAMACPP_BATCH_SIZE=1024
-      - LLAMACPP_UBATCH_SIZE=1024
+      - LLAMACPP_UBATCH_SIZE=512
       - LLAMACPP_GPU_LAYERS=0
       - LLAMACPP_CACHE_PROMPT=true
-      - LLAMACPP_CACHE_RAM_MIB=4096
+      - LLAMACPP_CACHE_RAM_MIB=512
       - LLAMACPP_CACHE_REUSE=256
       - LLAMACPP_CACHE_TYPE_K=q8_0
       - LLAMACPP_CACHE_TYPE_V=q8_0
@@ -176,6 +180,171 @@ services:
       timeout: 5s
       retries: 30
       start_period: 300s
+
+  # Big-coding engine (profile "coder", on-demand): Qwen3-Coder-30B-A3B
+  # Q4_K_M (~18GB weights, ~3.3B active/token). Single slot: speculative
+  # decoding (ngram-cache, zero extra RAM) does not span slots upstream,
+  # and CPU parallel slots regress TTFT. Run alongside gemma-small only;
+  # do not combine with the qwen4 profile on a 61GB host.
+  llama-coder-server:
+    profiles: ["coder"]
+    image: ${JARVIS_LLAMA_IMAGE:-ghcr.io/akr-byte/jarvis-llama:main}
+    container_name: jarvis-llama-coder-server
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 30s
+    ports:
+      - "127.0.0.1:8086:8080"
+    volumes:
+      - ${MODEL_DIRECTORY:?Set MODEL_DIRECTORY to an absolute host path}:/models:ro
+    cpus: ${CODER_CPUS:-16}
+    mem_limit: ${CODER_MEMORY:-24g}
+    pids_limit: 256
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      - LLAMACPP_SLEEP_IDLE_SECONDS=${LLAMACPP_SLEEP_IDLE_SECONDS:-0}
+      - LLAMA_MODEL_PATH=/models
+      - LLAMA_MODEL=${CODER_MODEL:-/models/qwen3-coder-30b-a3b-instruct/Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf}
+      - LLAMA_ALIAS=qwen3-coder-30b-a3b
+      - LLAMA_CTX_SIZE=${CODER_CTX_SIZE:-32768}
+      - LLAMACPP_PARALLEL=1
+      - LLAMACPP_KV_UNIFIED=true
+      - LLAMACPP_THREADS=${CODER_THREADS:-16}
+      - LLAMACPP_BATCH_THREADS=${CODER_THREADS:-16}
+      - LLAMACPP_BATCH_SIZE=2048
+      - LLAMACPP_UBATCH_SIZE=1024
+      - LLAMACPP_GPU_LAYERS=0
+      - LLAMACPP_CACHE_PROMPT=true
+      - LLAMACPP_CACHE_RAM_MIB=0
+      - LLAMACPP_CACHE_REUSE=256
+      - LLAMACPP_CACHE_TYPE_K=q8_0
+      - LLAMACPP_CACHE_TYPE_V=q8_0
+      - LLAMACPP_FLASH_ATTENTION=true
+      - LLAMACPP_JINJA=true
+      - LLAMACPP_METRICS=true
+      - LLAMACPP_MLOCK=false
+      - LLAMACPP_REASONING_FORMAT=none
+      - LLAMACPP_REASONING=off
+      - LLAMACPP_SPEC_TYPE=ngram-cache
+      - LLAMACPP_DRAFT_MAX_LEN=8
+      - LLAMACPP_DRAFT_MIN_LEN=4
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://127.0.0.1:8080/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 180s
+
+  # Qwen4 engine (profile "qwen4", on-demand): Qwen4-35B-A3B GGUF.
+  # Default quant UD-IQ3_XXS trunk (~17GB) + 11.5GB n-gram embedding table
+  # kept on SSD via --lazy-mode/--load-mode mmap; MTP speculative decoding
+  # (draft-mtp, n-max tuned by scripts/bench_engines.py). Dropped mmproj
+  # (text-only) until a vision route is configured. Requires llama.cpp
+  # >= b12969 (the pinned b13171 image satisfies this).
+  llama-qwen4-server:
+    profiles: ["qwen4"]
+    image: ${JARVIS_LLAMA_IMAGE:-ghcr.io/akr-byte/jarvis-llama:main}
+    container_name: jarvis-llama-qwen4-server
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 30s
+    ports:
+      - "127.0.0.1:8087:8080"
+    volumes:
+      - ${MODEL_DIRECTORY:?Set MODEL_DIRECTORY to an absolute host path}:/models:ro
+    cpus: ${QWEN4_CPUS:-16}
+    mem_limit: ${QWEN4_MEMORY:-28g}
+    pids_limit: 256
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      - LLAMACPP_SLEEP_IDLE_SECONDS=${LLAMACPP_SLEEP_IDLE_SECONDS:-0}
+      - LLAMA_MODEL_PATH=/models
+      - LLAMA_MODEL=${QWEN4_MODEL:-/models/qwen4-35b-a3b/Qwen4-35B-A3B-UD-IQ3_XXS.gguf}
+      - LLAMA_ALIAS=qwen4-35b-a3b
+      - LLAMA_CTX_SIZE=${QWEN4_CTX_SIZE:-32768}
+      - LLAMACPP_PARALLEL=1
+      - LLAMACPP_KV_UNIFIED=true
+      - LLAMACPP_THREADS=${QWEN4_THREADS:-16}
+      - LLAMACPP_BATCH_THREADS=${QWEN4_THREADS:-16}
+      - LLAMACPP_BATCH_SIZE=2048
+      - LLAMACPP_UBATCH_SIZE=1024
+      - LLAMACPP_GPU_LAYERS=0
+      - LLAMACPP_CACHE_PROMPT=true
+      - LLAMACPP_CACHE_RAM_MIB=0
+      - LLAMACPP_CACHE_REUSE=256
+      - LLAMACPP_CACHE_TYPE_K=q8_0
+      - LLAMACPP_CACHE_TYPE_V=q8_0
+      - LLAMACPP_FLASH_ATTENTION=true
+      - LLAMACPP_JINJA=true
+      - LLAMACPP_METRICS=true
+      - LLAMACPP_MLOCK=false
+      - LLAMACPP_LOAD_MODE=mmap
+      - LLAMACPP_LAZY_MODE=on
+      - LLAMACPP_REASONING_FORMAT=none
+      - LLAMACPP_REASONING=off
+      - LLAMA_EXTRA_ARGS=--spec-type draft-mtp --spec-draft-n-max ${QWEN4_MTP_N_MAX:-1} -ot per_layer_token_embd=CPU --no-mmproj-auto
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://127.0.0.1:8080/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 300s
+
+  # ik_llama.cpp engine (profile "ik", on-demand): forked llama.cpp CPU
+  # kernels serving the same GGUFs through the shared entrypoint. The
+  # gateway reaches it via the ik_llamacpp provider type; older engines
+  # (llamacpp/ollama) are unaffected.
+  llama-ik-server:
+    profiles: ["ik"]
+    build:
+      context: ./modules/llama
+      dockerfile: Dockerfile.ik-llama
+    image: jarvis-ik-llama:local
+    container_name: jarvis-llama-ik-server
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 30s
+    ports:
+      - "127.0.0.1:8088:8080"
+    volumes:
+      - ${MODEL_DIRECTORY:?Set MODEL_DIRECTORY to an absolute host path}:/models:ro
+    cpus: ${IK_CPUS:-16}
+    mem_limit: ${IK_MEMORY:-24g}
+    pids_limit: 256
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      - LLAMACPP_SLEEP_IDLE_SECONDS=${LLAMACPP_SLEEP_IDLE_SECONDS:-0}
+      - LLAMA_MODEL_PATH=/models
+      - LLAMA_MODEL=${IK_MODEL:-/models/qwen3-coder-30b-a3b-instruct/Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf}
+      - LLAMA_ALIAS=qwen3-coder-30b-a3b-ik
+      - LLAMA_CTX_SIZE=${IK_CTX_SIZE:-32768}
+      - LLAMACPP_PARALLEL=${IK_PARALLEL:-1}
+      - LLAMACPP_KV_UNIFIED=true
+      - LLAMACPP_THREADS=${IK_THREADS:-16}
+      - LLAMACPP_BATCH_THREADS=${IK_THREADS:-16}
+      - LLAMACPP_BATCH_SIZE=2048
+      - LLAMACPP_UBATCH_SIZE=1024
+      - LLAMACPP_GPU_LAYERS=0
+      - LLAMACPP_CACHE_PROMPT=true
+      - LLAMACPP_CACHE_RAM_MIB=0
+      - LLAMACPP_CACHE_REUSE=256
+      - LLAMACPP_CACHE_TYPE_K=q8_0
+      - LLAMACPP_CACHE_TYPE_V=q8_0
+      - LLAMACPP_FLASH_ATTENTION=true
+      - LLAMACPP_JINJA=true
+      - LLAMACPP_METRICS=true
+      - LLAMACPP_MLOCK=false
+      - LLAMACPP_REASONING_FORMAT=none
+      - LLAMACPP_REASONING=off
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://127.0.0.1:8080/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 180s
 
   # On-demand image-generation engine (SDXL-Turbo Q4, CPU). Idle cost is
   # RAM only (~3GB weights); generations are editor-triggered and serialized

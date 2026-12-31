@@ -30,7 +30,9 @@ from .errors import InferenceError
 _SCALAR_TYPES = {"string", "number", "integer", "boolean", "object", "array", "null"}
 
 
-_SCHEMA_BUDGET = contextvars.ContextVar("schema_budget", default=None)
+_SCHEMA_BUDGET: contextvars.ContextVar[list[int] | None] = contextvars.ContextVar(
+    "schema_budget", default=None
+)
 
 
 def _type_ok(instance: Any, tname: str) -> bool:
@@ -70,7 +72,9 @@ def _reject_nonfinite(_value: Any) -> Any:
     raise ValueError("non-finite JSON constant")
 
 
-def validate_json_schema(schema: Any, instance: Any, *, _path: str = "$") -> list[str]:
+def validate_json_schema(
+    schema: Any, instance: Any, *, _path: str = "$", _root: Any = None
+) -> list[str]:
     """Bounded validation: total node visits per top-level call are capped so
     cyclic `$ref`s and exponential anyOf/oneOf DAGs terminate with a problem
     instead of recursing forever / burning unbounded CPU on the event loop."""
@@ -79,19 +83,24 @@ def validate_json_schema(schema: Any, instance: Any, *, _path: str = "$") -> lis
     if top:
         token = _SCHEMA_BUDGET.set([10000])
         budget = _SCHEMA_BUDGET.get()
+    assert budget is not None
     budget[0] -= 1
     if budget[0] < 0:
         if top:
             _SCHEMA_BUDGET.reset(token)
         return [f"{_path}: schema validation budget exceeded"]
     try:
-        return _validate_json_schema_body(schema, instance, _path=_path)
+        return _validate_json_schema_body(
+            schema, instance, _path=_path, _root=schema if _root is None else _root
+        )
     finally:
         if top:
             _SCHEMA_BUDGET.reset(token)
 
 
-def _validate_json_schema_body(schema: Any, instance: Any, *, _path: str = "$") -> list[str]:
+def _validate_json_schema_body(
+    schema: Any, instance: Any, *, _path: str = "$", _root: Any = None
+) -> list[str]:
     """Return a list of validation errors (empty == valid). Best-effort subset.
 
     Never raises on malformed schemas: invalid keyword types are ignored, and
@@ -105,22 +114,26 @@ def _validate_json_schema_body(schema: Any, instance: Any, *, _path: str = "$") 
     errors: list[str] = []
 
     # `$ref` (local JSON-pointer only): `#/$defs/x`, `#/definitions/x`, `#/...`.
+    # Pointers resolve against the document root, not the current subschema;
+    # an unresolvable local ref is a schema error, not a silent pass.
     ref = schema.get("$ref")
     if isinstance(ref, str) and ref.startswith("#/"):
-        target = _resolve_local_ref(schema, ref)
-        if target is not None:
-            errors.extend(validate_json_schema(target, instance, _path=_path))
+        target = _resolve_local_ref(_root if _root is not None else schema, ref)
+        if target is None:
+            errors.append(f"{_path}: unresolvable $ref {ref!r}")
+        else:
+            errors.extend(validate_json_schema(target, instance, _path=_path, _root=_root))
         return errors
 
     # `not`: instance must NOT match the subschema.
     not_sub = schema.get("not")
     if isinstance(not_sub, (dict, bool)) and not validate_json_schema(
-        not_sub, instance, _path=_path
+        not_sub, instance, _path=_path, _root=_root
     ):
         errors.append(f"{_path}: must not match 'not'")
 
     def _matches(opt: Any) -> bool:
-        return not validate_json_schema(opt, instance, _path=_path)
+        return not validate_json_schema(opt, instance, _path=_path, _root=_root)
 
     # `anyOf`: at least one; `oneOf`: exactly one; `allOf`: all. Apply siblings.
     any_of = schema.get("anyOf")
@@ -132,7 +145,7 @@ def _validate_json_schema_body(schema: Any, instance: Any, *, _path: str = "$") 
     all_of = schema.get("allOf")
     if isinstance(all_of, list):
         for sub in all_of:
-            errors.extend(validate_json_schema(sub, instance, _path=_path))
+            errors.extend(validate_json_schema(sub, instance, _path=_path, _root=_root))
 
     if "const" in schema and instance != schema["const"]:
         errors.append(f"{_path}: const mismatch")
@@ -161,6 +174,18 @@ def _validate_json_schema_body(schema: Any, instance: Any, *, _path: str = "$") 
                 pass
 
     if _is_finite_number(instance):
+        # Draft-04 boolean form: exclusiveMinimum:true makes `minimum`
+        # exclusive (likewise exclusiveMaximum/maximum).
+        if schema.get("exclusiveMinimum") is True and isinstance(
+            schema.get("minimum"), (int, float)
+        ):
+            if instance <= schema["minimum"]:
+                errors.append(f"{_path}: violates exclusiveMinimum")
+        if schema.get("exclusiveMaximum") is True and isinstance(
+            schema.get("maximum"), (int, float)
+        ):
+            if instance >= schema["maximum"]:
+                errors.append(f"{_path}: violates exclusiveMaximum")
         for key, test in (
             ("minimum", lambda a, b: a < b),
             ("maximum", lambda a, b: a > b),
@@ -196,7 +221,9 @@ def _validate_json_schema_body(schema: Any, instance: Any, *, _path: str = "$") 
         for key, subschema in props.items():
             if key in instance:
                 errors.extend(
-                    validate_json_schema(subschema, instance[key], _path=f"{_path}.{key}")
+                    validate_json_schema(
+                        subschema, instance[key], _path=f"{_path}.{key}", _root=_root
+                    )
                 )
         addl = schema.get("additionalProperties", True)
         if addl is False:
@@ -206,7 +233,11 @@ def _validate_json_schema_body(schema: Any, instance: Any, *, _path: str = "$") 
         elif isinstance(addl, (dict, bool)):
             for key in instance:
                 if key not in props:
-                    errors.extend(validate_json_schema(addl, instance[key], _path=f"{_path}.{key}"))
+                    errors.extend(
+                        validate_json_schema(
+                            addl, instance[key], _path=f"{_path}.{key}", _root=_root
+                        )
+                    )
 
     if isinstance(instance, list):
         if "minItems" in schema and len(instance) < _safe_int(schema["minItems"]):
@@ -220,7 +251,9 @@ def _validate_json_schema_body(schema: Any, instance: Any, *, _path: str = "$") 
         item_schema = schema.get("items")
         if isinstance(item_schema, (dict, bool)):
             for idx, item in enumerate(instance):
-                errors.extend(validate_json_schema(item_schema, item, _path=f"{_path}[{idx}]"))
+                errors.extend(
+                    validate_json_schema(item_schema, item, _path=f"{_path}[{idx}]", _root=_root)
+                )
     return errors
 
 

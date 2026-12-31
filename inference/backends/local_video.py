@@ -116,8 +116,11 @@ class LocalVideoBackend:
         if self._pipeline is not None and self._pipeline_kind == kind:
             return self._pipeline
         try:
-            import torch
-            from diffusers import WanImageToVideoPipeline, WanPipeline
+            import torch  # type: ignore[import-not-found]
+            from diffusers import (  # type: ignore[import-not-found]
+                WanImageToVideoPipeline,
+                WanPipeline,
+            )
         except ImportError as exc:  # pragma: no cover - optional runtime
             raise InferenceError(
                 "PROVIDER_UNAVAILABLE",
@@ -186,7 +189,7 @@ class LocalVideoBackend:
         try:
             output = pipeline(**kwargs)
             frames_out = output.frames[0]
-            from diffusers.utils import export_to_video
+            from diffusers.utils import export_to_video  # type: ignore[import-not-found]
 
             with tempfile.TemporaryDirectory(prefix="jarvis-video-") as directory:
                 output_path = Path(directory) / "output.mp4"
