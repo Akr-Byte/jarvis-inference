@@ -261,7 +261,7 @@ services:
     environment:
       - LLAMACPP_SLEEP_IDLE_SECONDS=${LLAMACPP_SLEEP_IDLE_SECONDS:-0}
       - LLAMA_MODEL_PATH=/models
-      - LLAMA_MODEL=${QWEN4_MODEL:-/models/qwen4-35b-a3b/Qwen4-35B-A3B-UD-IQ3_XXS.gguf}
+      - LLAMA_MODEL=${QWEN4_MODEL:-/models/qwen4-35b-a3b/Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf}
       - LLAMA_ALIAS=qwen4-35b-a3b
       - LLAMA_CTX_SIZE=${QWEN4_CTX_SIZE:-32768}
       - LLAMACPP_PARALLEL=1

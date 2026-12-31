@@ -300,8 +300,8 @@ models:
 aliases:
   default: local-chat
   automation: local-chat
-  coding: qwen3-8b
-  review: qwen3-8b
+  coding: qwen3-coder-30b-a3b
+  review: local-chat
   big_coding: qwen3-coder-30b-a3b
   big_coding_ik: qwen3-coder-30b-a3b-ik
   frontier_local: qwen4-35b-a3b
@@ -315,7 +315,7 @@ aliases:
 # default; remote is opt-in and must never replace local roles.
 model_roles:
   smaller: local-chat
-  coding: qwen3-8b
+  coding: qwen3-coder-30b-a3b
   # remote: gemini-chat   # uncomment when a hosted remote role is configured
 
 # Workload defaults (scheduled/background remain local-only).
