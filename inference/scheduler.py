@@ -1382,6 +1382,7 @@ class Scheduler:
         payload.setdefault("max_tokens", settings.max_output_tokens)
         request_id = request_id or self._new_request_id()
         attempted = {route.model}
+        compacted_after_overflow = False
         while True:
             try:
                 return await self._chat_once(
@@ -1395,6 +1396,16 @@ class Scheduler:
                     record=record,
                 )
             except InferenceError as exc:
+                if exc.code == "CONTEXT_LIMIT_EXCEEDED" and not compacted_after_overflow:
+                    compacted = _compact_payload(
+                        payload,
+                        route_context_length=(route.route.context_length if route.route else None),
+                    )
+                    if compacted is not None:
+                        compacted_after_overflow = True
+                        payload = dict(compacted)
+                        payload.setdefault("max_tokens", settings.max_output_tokens)
+                        continue
                 fallback = self._fallback_route(route, attempted, exc) if allow_fallback else None
                 if fallback is None:
                     raise
@@ -1836,7 +1847,40 @@ class Scheduler:
         prepared = lease or await self.prepare_stream(
             payload, request_id, tenant=tenant, actor=actor, source=source
         )
-        return self._stream_prepared(prepared.payload or payload, prepared)
+        return self._stream_with_compaction_retry(prepared.payload or payload, prepared)
+
+    async def _stream_with_compaction_retry(
+        self, payload: dict[str, Any], lease: StreamLease
+    ) -> AsyncIterator[str]:
+        tried_compaction = False
+        current_payload = payload
+        current_lease = lease
+        while True:
+            emitted = False
+            try:
+                async for chunk in self._stream_prepared(current_payload, current_lease):
+                    emitted = True
+                    yield chunk
+                return
+            except InferenceError as exc:
+                if emitted or tried_compaction or exc.code != "CONTEXT_LIMIT_EXCEEDED":
+                    raise
+                route_ctx = current_lease.route.context_length if current_lease.route else None
+                compacted = _compact_payload(current_payload, route_context_length=route_ctx)
+                if compacted is None:
+                    raise
+                tried_compaction = True
+                compacted = dict(compacted)
+                compacted.setdefault("max_tokens", settings.max_output_tokens)
+                # Re-admit so reservation/output budget match the compacted prompt.
+                current_lease = await self.prepare_stream(
+                    compacted,
+                    current_lease.request_id,
+                    tenant=current_lease.tenant,
+                    actor=current_lease.actor,
+                    source=current_lease.source,
+                )
+                current_payload = current_lease.payload or compacted
 
     async def _stream_prepared(
         self, payload: dict[str, Any], lease: StreamLease
