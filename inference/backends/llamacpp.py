@@ -283,7 +283,8 @@ class LlamaCppBackend:
             lower = body_text.lower()
             if exc.response.status_code == 400 and (
                 "exceeds the available context size" in lower
-                or "context size" in lower and "exceed" in lower
+                or "context size" in lower
+                and "exceed" in lower
                 or "too many tokens" in lower
             ):
                 raise InferenceError(
@@ -359,7 +360,8 @@ class LlamaCppBackend:
             lower = body_text.lower()
             if exc.response.status_code == 400 and (
                 "exceeds the available context size" in lower
-                or "context size" in lower and "exceed" in lower
+                or "context size" in lower
+                and "exceed" in lower
                 or "too many tokens" in lower
             ):
                 raise InferenceError(
