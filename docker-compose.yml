@@ -207,7 +207,7 @@ services:
       - LLAMA_MODEL_PATH=/models
       - LLAMA_MODEL=${CODER_MODEL:-/models/qwen3-coder-30b-a3b-instruct/Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf}
       - LLAMA_ALIAS=qwen3-coder-30b-a3b
-      - LLAMA_CTX_SIZE=${CODER_CTX_SIZE:-32768}
+      - LLAMA_CTX_SIZE=${CODER_CTX_SIZE:-16384}
       - LLAMACPP_PARALLEL=1
       - LLAMACPP_KV_UNIFIED=true
       - LLAMACPP_THREADS=${CODER_THREADS:-8}
