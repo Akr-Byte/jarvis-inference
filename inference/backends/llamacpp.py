@@ -279,10 +279,23 @@ class LlamaCppBackend:
             raise InferenceError("MODEL_TIMEOUT", "Inference request timed out", True, 504) from exc
         except httpx.HTTPStatusError as exc:
             await exc.response.aread()
+            body_text = self._safe_text(exc.response.text)
+            lower = body_text.lower()
+            if exc.response.status_code == 400 and (
+                "exceeds the available context size" in lower
+                or "context size" in lower and "exceed" in lower
+                or "too many tokens" in lower
+            ):
+                raise InferenceError(
+                    "CONTEXT_LIMIT_EXCEEDED",
+                    f"llama.cpp rejected prompt: {body_text}",
+                    False,
+                    400,
+                ) from exc
             retryable = exc.response.status_code >= 500
             raise InferenceError(
                 "BACKEND_ERROR",
-                f"llama.cpp returned HTTP {exc.response.status_code}: {self._safe_text(exc.response.text)}",
+                f"llama.cpp returned HTTP {exc.response.status_code}: {body_text}",
                 retryable,
                 503 if retryable else 400,
             ) from exc
@@ -342,10 +355,23 @@ class LlamaCppBackend:
             raise InferenceError("MODEL_TIMEOUT", "Inference request timed out", True, 504) from exc
         except httpx.HTTPStatusError as exc:
             await exc.response.aread()
+            body_text = self._safe_text(exc.response.text)
+            lower = body_text.lower()
+            if exc.response.status_code == 400 and (
+                "exceeds the available context size" in lower
+                or "context size" in lower and "exceed" in lower
+                or "too many tokens" in lower
+            ):
+                raise InferenceError(
+                    "CONTEXT_LIMIT_EXCEEDED",
+                    f"llama.cpp rejected prompt: {body_text}",
+                    False,
+                    400,
+                ) from exc
             retryable = exc.response.status_code >= 500
             raise InferenceError(
                 "BACKEND_ERROR",
-                f"llama.cpp returned HTTP {exc.response.status_code}: {self._safe_text(exc.response.text)}",
+                f"llama.cpp returned HTTP {exc.response.status_code}: {body_text}",
                 retryable,
                 503 if retryable else 400,
             ) from exc
