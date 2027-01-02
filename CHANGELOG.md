@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Changed
+- Split `inference/shared_store.py` (previously ~1,476 lines) into cohesive modules behind the unchanged `SharedStore`/accessor public API: `shared_store_base` (schema/connection lifecycle), `shared_store_kv` (KV, counters, admission leases, sliding-window hits), `shared_store_tasks` (task/idempotency/lease/budget records), and `shared_store_runs` (durable run history/aggregation). No behavior change.
+
 ### Fixed
 - Scheduler: fixed context-overflow compaction retry (correct `_compact_payload` signature, stream lease route context, per-route context admission/fallback payload preservation), streaming route capability enforcement, shared-store lease handling, circuit half-open trial token ownership, service-task sweeper budgets, embedding batch cancellation, cache-hit circuit mutation, and tenant attribution on cached/failed embeddings.
 - Tasks/shared store: fixed unified-task service admission (double admission/deadlock and `route.semaphore`), cross-worker cancellation/lost updates/heartbeat, atomic queued-task claiming, terminal finalization idempotency, callback delivery retries, shared-admission lease leak, budget input validation (negative/NaN), batch usage aggregation/cost-known handling, provider-mode model status aggregation, and malformed-usage parsing.
