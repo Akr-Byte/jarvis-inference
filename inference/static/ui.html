@@ -4,9 +4,10 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Jarvis Inference — Live</title>
+<link rel="icon" href="data:," />
 <style>
 body{font-family:Inter,system-ui,sans-serif;margin:0;background:#0f1115;color:#e8eaed}header{padding:14px 24px;border-bottom:1px solid #2a2f3a;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}main{padding:20px;display:grid;gap:16px}.card{background:#171a21;border:1px solid #2a2f3a;border-radius:12px;padding:16px}h2{margin:0 0 10px;font-size:16px}.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}input,textarea,select,button{font:inherit;background:#0f1115;color:#e8eaed;border:1px solid #3a4150;border-radius:8px;padding:6px 10px}textarea{width:100%;min-height:110px}button{cursor:pointer;background:#2563eb;border-color:#2563eb}button.secondary{background:#2a2f3a}button:disabled{opacity:.55;cursor:not-allowed}button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible,summary:focus-visible{outline:2px solid #93c5fd;outline-offset:2px}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}.stat{font-size:24px;font-weight:700}.label{color:#9aa3b2;font-size:12px;text-transform:uppercase;letter-spacing:.04em}.table-wrap{overflow-x:auto}table{width:100%;border-collapse:collapse;font-size:13px}td,th{border-bottom:1px solid #2a2f3a;padding:6px 8px;text-align:left;vertical-align:top}th{color:#9aa3b2;font-weight:600}.mono{font-family:ui-monospace,monospace}.muted{color:#9aa3b2}.small{font-size:12px}.badge{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700}.live{background:#14532d;color:#86efac}.warn{background:#713f12;color:#fde68a}.err{background:#7f1d1d;color:#fecaca}.ok{background:#1e3a5f;color:#93c5fd}pre{white-space:pre-wrap;word-break:break-word;max-height:320px;overflow:auto;background:#0f1115;padding:10px;border-radius:8px}.banner{border:1px solid #713f12;background:#29200d;border-radius:8px;padding:10px 12px}.panel-error{border:1px solid #7f1d1d;background:#2a0d0d;border-radius:8px;padding:8px 10px;margin-bottom:10px}.num{text-align:right;font-variant-numeric:tabular-nums}details summary{cursor:pointer;font-weight:600}label.f{display:grid;gap:4px;font-size:13px;color:#9aa3b2}@media(max-width:640px){td,th{white-space:normal}}
-nav a{color:#9aa3b2;text-decoration:none;padding:6px 12px;border-radius:999px;border:1px solid #2a2f3a}nav a.active{background:#2563eb;color:#fff;border-color:#2563eb}.bar{height:8px;background:#2a2f3a;border-radius:99px;overflow:hidden;margin-top:6px}.bar>div{height:100%;background:#2563eb}
+nav a{color:#9aa3b2;text-decoration:none;padding:6px 12px;border-radius:999px;border:1px solid #2a2f3a}nav a.active{background:#2563eb;color:#fff;border-color:#2563eb}nav a:focus-visible,a:focus-visible{outline:2px solid #93c5fd;outline-offset:2px}.bar{height:8px;background:#2a2f3a;border-radius:99px;overflow:hidden;margin-top:6px}.bar>div{height:100%;background:#2563eb}.notice{border:1px solid #1e3a5f;background:#122033;color:#bfdbfe;border-radius:8px;padding:8px 10px;margin-bottom:10px}.badge.unknown{background:#3f3f46;color:#e4e4e7}.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}.toast{position:fixed;right:16px;bottom:16px;z-index:20;background:#171a21;border:1px solid #3a4150;border-radius:10px;padding:10px 14px;box-shadow:0 8px 24px rgba(0,0,0,.4);max-width:360px;display:none}.toast.show{display:block}.table-wrap button{padding:3px 8px;font-size:12px}tr.selectable:hover{background:#1f2430}tr.selectable:focus-visible{outline:2px solid #93c5fd;outline-offset:-2px}button.danger{background:#991b1b;border-color:#991b1b}button:not(:disabled):hover{filter:brightness(1.08)}input[type=number]{width:100%}label.f{min-width:0}@media(max-width:640px){header{padding:10px 12px}main{padding:12px}.card{padding:12px}button,input,select,textarea{font-size:16px}}
 </style>
 </head>
 <body>
@@ -45,6 +46,7 @@ nav a{color:#9aa3b2;text-decoration:none;padding:6px 12px;border-radius:999px;bo
     </div>
     <p class="muted small">By default the key lives only in this tab's session storage and is sent as a Bearer token. Leave tenant blank for the operator-wide view.</p>
     <div id="authBanner" class="banner" style="display:none;margin-top:10px" role="alert">Enter a valid inference API key above to see live data (401 Unauthorized).</div>
+    <div id="permissionBanner" class="notice" style="display:none;margin-top:10px" role="status">Some operator panels require an admin credential (403). Tenant keys still see their own runs, stats, models, and tasks.</div>
   </section>
 
   <div data-page="dashboard">
@@ -71,11 +73,13 @@ nav a{color:#9aa3b2;text-decoration:none;padding:6px 12px;border-radius:999px;bo
 
   <section class="card">
     <h2>Capabilities</h2>
+    <div id="capabilitiesError"></div>
     <div id="capabilities"><p class="muted">Loading…</p></div>
   </section>
 
   <section class="card">
     <h2>Audio status</h2>
+    <div id="audioError"></div>
     <div id="audioStatus"><p class="muted">Loading…</p></div>
   </section>
 
@@ -122,10 +126,11 @@ nav a{color:#9aa3b2;text-decoration:none;padding:6px 12px;border-radius:999px;bo
   <section class="card">
     <h2>Recent runs</h2>
     <div class="row" style="margin-bottom:10px">
-      <label class="f">Filter model<input id="runModelFilter" placeholder="e.g. qwen" /></label>
+      <label class="f">Filter model<input id="runModelFilter" placeholder="e.g. qwen" list="modelList" /></label>
       <label class="f">Status
-        <select id="runStatusFilter"><option value="">any</option><option>succeeded</option><option>failed</option><option>dead</option></select>
+        <select id="runStatusFilter"><option value="">any</option><option>succeeded</option><option>failed</option><option>cancelled</option><option>timeout</option><option>error</option><option>dead</option></select>
       </label>
+      <span class="muted small" style="align-self:flex-end">Model and status filters apply to the runs loaded on this page.</span>
     </div>
     <div class="row" style="margin-bottom:10px">
       <button class="secondary" id="runsPrev" type="button" onclick="runsPage(-1)">← Prev</button>
@@ -148,6 +153,7 @@ nav a{color:#9aa3b2;text-decoration:none;padding:6px 12px;border-radius:999px;bo
 
   <section class="card">
     <h2>Model catalog</h2>
+    <div id="modelCatalogError"></div>
     <div id="modelCatalog"><p class="muted">Loading…</p></div>
   </section>
   </div>
@@ -189,24 +195,28 @@ nav a{color:#9aa3b2;text-decoration:none;padding:6px 12px;border-radius:999px;bo
           <option value="batch">batch</option>
         </select>
       </label>
-      <label class="f">Model (optional)<input id="taskModel" placeholder="model id (optional)"></label>
+      <label class="f">Model (optional)<input id="taskModel" placeholder="model id (optional)" list="modelList" /></label>
       <label class="f">Input (JSON object)<textarea id="taskInput">{"prompt":"hello"}</textarea></label>
     </div>
     <div class="row" style="margin-top:10px">
       <button id="taskSubmitBtn" onclick="submitTask()">Submit task</button>
-      <span id="taskSubmitMeta" class="muted small"></span>
+      <button id="taskTemplateBtn" class="secondary" type="button" onclick="loadTaskTemplate()">Load kind example</button>
+      <span id="taskSubmitMeta" class="muted small" aria-live="polite"></span>
     </div>
   </section>
   <section class="card">
     <h2>Task jobs</h2>
+    <div id="taskJobsError"></div>
     <div id="taskJobs"><p class="muted">Loading…</p></div>
   </section>
   <section class="card">
     <h2>Benchmarks</h2>
+    <div id="benchmarksError"></div>
     <div id="benchmarks"><p class="muted">Loading…</p></div>
   </section>
   <section class="card">
     <h2>Usage budget</h2>
+    <div id="usageError"></div>
     <div id="usageBudget"><p class="muted">Loading…</p></div>
   </section>
   </div>
@@ -215,15 +225,16 @@ nav a{color:#9aa3b2;text-decoration:none;padding:6px 12px;border-radius:999px;bo
     <details open>
       <summary>Playground — run a one-off inference (streaming)</summary>
       <div class="row" style="margin-top:10px">
-        <label class="f">Model (explicit)<input id="model" placeholder="model (optional when role/workload set)" value="gemma3-4b" list="modelList" /></label>
+        <label class="f">Model (explicit)<input id="model" placeholder="default (gateway) or model id" list="modelList" /></label>
         <datalist id="modelList"></datalist>
         <label class="f">Model role<select id="modelRole"><option value="">(none)</option><option value="smaller">Smaller (local)</option><option value="coding">Coding (local)</option><option value="remote">Remote (hosted, opt-in)</option></select></label>
         <label class="f">Workload<select id="workload"><option value="">(none)</option><option value="scheduled_automation">scheduled_automation</option><option value="background_jobs">background_jobs</option><option value="classification">classification</option><option value="summarization">summarization</option><option value="normal_coding">normal_coding</option><option value="complex_coding">complex_coding</option><option value="advanced_reasoning">advanced_reasoning</option><option value="sensitive_private">sensitive_private</option></select></label>
         <label class="f">Routing policy<select id="routingPolicy"><option value="">(default)</option><option value="local_only">local_only</option><option value="local_first">local_first</option><option value="free_first">free_first</option><option value="lowest_cost">lowest_cost</option><option value="quality_first">quality_first</option><option value="hosted_only">hosted_only</option><option value="premium_allowed">premium_allowed</option><option value="automatic">automatic</option></select></label>
-        <label class="f">Max tokens<input id="maxTokens" type="number" placeholder="max tokens" value="256" style="max-width:120px" /></label>
-        <label class="f">Temperature<input id="temperature" type="number" step="0.1" placeholder="temperature" value="0.2" style="max-width:120px" /></label>
+        <label class="f">Max tokens<input id="maxTokens" type="number" min="1" placeholder="max tokens" value="256" style="max-width:120px" /></label>
+        <label class="f">Temperature<input id="temperature" type="number" step="0.1" min="0" max="2" placeholder="temperature" value="0.2" style="max-width:120px" /></label>
+        <label class="f">Thinking<select id="thinkMode"><option value="">(default)</option><option value="false">off</option><option value="true">on</option></select></label>
       </div>
-      <div class="muted small" id="rolesHint" style="margin-top:6px"></div>
+      <div class="muted small" id="rolesHint" style="margin-top:6px">Routing precedence: explicit model &gt; role &gt; workload. Leave model empty to use role/workload/gateway default.</div>
       <label class="f" style="margin-top:10px">Prompt<textarea id="prompt">Say hello in one word.</textarea></label>
       <div class="row" style="margin-top:10px">
         <button id="runBtn" onclick="runInference()">Run inference</button>
@@ -231,11 +242,12 @@ nav a{color:#9aa3b2;text-decoration:none;padding:6px 12px;border-radius:999px;bo
         <button id="copyBtn" class="secondary" onclick="copyOutput()" disabled>Copy output</button>
         <span id="playgroundMeta" class="muted small" aria-live="polite"></span>
       </div>
-      <pre id="output">No run yet.</pre>
+      <pre id="output" aria-live="polite">No run yet.</pre>
     </details>
   </section>
   </div>
 </main>
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
 <script>
 const $ = (id) => document.getElementById(id);
 function storageGet(k){ try { return sessionStorage.getItem(k) || localStorage.getItem(k) || ''; } catch(e){ return ''; } }
@@ -246,19 +258,39 @@ function storageSet(k,v){
   } catch(e){}
 }
 function storageClear(k){ try { sessionStorage.removeItem(k); localStorage.removeItem(k); } catch(e){} }
+let _authBlocked = false;
+let _operatorBlocked = false;
+let _budgetBlocked = false;
+let _refreshTimer = null;
+const ADMIN_PATHS = new Set(['/v1/inference/status','/v1/providers','/v1/inference/system-stats']);
 $('rememberKey').checked = !!storageGet('ji_remember');
 $('apiKey').value = storageGet('ji_api_key');
 $('tenant').value = storageGet('ji_tenant');
+function scheduleRefresh(delay=600) {
+  if (_refreshTimer) clearTimeout(_refreshTimer);
+  _refreshTimer = setTimeout(() => {
+    _refreshTimer = null;
+    _authBlocked = false;
+    _operatorBlocked = false;
+    _budgetBlocked = false;
+    refresh();
+  }, delay);
+}
 $('rememberKey').addEventListener('change', () => {
   storageSet('ji_remember', $('rememberKey').checked ? '1' : '');
   storageSet('ji_api_key', $('apiKey').value.trim());
   storageSet('ji_tenant', $('tenant').value.trim());
 });
-$('apiKey').addEventListener('input', () => storageSet('ji_api_key', $('apiKey').value.trim()));
-$('tenant').addEventListener('input', () => storageSet('ji_tenant', $('tenant').value.trim()));
+$('apiKey').addEventListener('input', () => { storageSet('ji_api_key', $('apiKey').value.trim()); scheduleRefresh(); });
+$('tenant').addEventListener('input', () => { storageSet('ji_tenant', $('tenant').value.trim()); scheduleRefresh(); });
+$('apiKey').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') { e.preventDefault(); _authBlocked = false; _operatorBlocked = false; _budgetBlocked = false; refresh(); }
+});
 $('clearKey').addEventListener('click', () => {
   $('apiKey').value=''; $('tenant').value=''; $('rememberKey').checked=false;
   storageClear('ji_api_key'); storageClear('ji_tenant'); storageClear('ji_remember');
+  _authBlocked = false; _operatorBlocked = false; _budgetBlocked = false;
+  resetDashboardForAuth();
   refresh();
 });
 
@@ -269,17 +301,59 @@ function headers() {
   return h;
 }
 function esc(v){return String(v??'-').replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));}
-function fmtInt(v){ if(v===null||v===undefined||Number.isNaN(v)) return '-'; return Math.round(Number(v)).toLocaleString(); }
-function fmt1(v){ if(v===null||v===undefined||Number.isNaN(v)) return '-'; return Number(v).toFixed(1); }
-function fmtAge(sec){ sec=Math.max(0,sec); if(sec<60) return sec.toFixed(1)+'s'; const m=Math.floor(sec/60), s=Math.round(sec%60); return m+'m '+String(s).padStart(2,'0')+'s'; }
+function isNum(v){ return v!==null && v!==undefined && !(typeof v==='string' && v.trim()==='') && Number.isFinite(Number(v)); }
+function fmtInt(v){ if(!isNum(v)) return '-'; return Math.round(Number(v)).toLocaleString(); }
+function fmt1(v){ if(!isNum(v)) return '-'; return Number(v).toFixed(1); }
+function fmtAge(sec){ sec=Math.max(0,Number(sec)||0); if(sec<59.95) return sec.toFixed(1)+'s'; const total=Math.round(sec), m=Math.floor(total/60), s=total%60; if(m<60) return m+'m '+String(s).padStart(2,'0')+'s'; const h=Math.floor(m/60), mm=m%60; return h+'h '+String(mm).padStart(2,'0')+'m'; }
 function shortId(id){ const s=String(id??'-'); return s.length>18 ? s.slice(0,13)+'…' : s; }
-function clockTime(iso){ const d=new Date(iso); return isNaN(d)?esc(iso):d.toLocaleTimeString(); }
+function clockTime(iso){
+  const d=new Date(iso);
+  if (isNaN(d)) return String(iso ?? '-');
+  const now=new Date();
+  const sameDay = d.toDateString() === now.toDateString();
+  return sameDay ? d.toLocaleTimeString() : d.toLocaleString([], {month:'short', day:'numeric', hour:'2-digit', minute:'2-digit'});
+}
+function showToast(msg) {
+  const el = $('toast');
+  if (!el) return;
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(showToast._t);
+  showToast._t = setTimeout(() => el.classList.remove('show'), 2600);
+}
 async function api(path, opts={}) {
-  const r = await fetch(path, {...opts, headers:{...headers(), ...(opts.headers||{})}});
-  const text = await r.text(); let body = text;
-  try { body = text ? JSON.parse(text) : null; } catch(e){}
-  if (!r.ok) { const err = new Error((body&&body.detail)||(body&&body.error&&body.error.message)||r.statusText); err.status = r.status; throw err; }
-  return body;
+  const controller = new AbortController();
+  const timeoutMs = opts.timeoutMs || 15000;
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const onAbort = () => controller.abort();
+  if (opts.signal) {
+    if (opts.signal.aborted) controller.abort();
+    else opts.signal.addEventListener('abort', onAbort, {once:true});
+  }
+  try {
+    const {timeoutMs: _ignored, ...fetchOpts} = opts;
+    const r = await fetch(path, {...fetchOpts, headers:{...headers(), ...(opts.headers||{})}, signal: controller.signal});
+    const text = await r.text(); let body = text;
+    try { body = text ? JSON.parse(text) : null; } catch(e){}
+    if (!r.ok) {
+      const msg = (body&&body.error&&body.error.message) || (body&&body.detail) || r.statusText;
+      const err = new Error(msg);
+      err.status = r.status;
+      err.code = body && body.error && body.error.code;
+      throw err;
+    }
+    return body;
+  } catch (e) {
+    if (e && e.name === 'AbortError' && !(opts.signal && opts.signal.aborted)) {
+      const err = new Error('request timed out');
+      err.status = 0;
+      throw err;
+    }
+    throw e;
+  } finally {
+    clearTimeout(timer);
+    if (opts.signal) opts.signal.removeEventListener('abort', onAbort);
+  }
 }
 
 // Change-only rendering: skip innerHTML rebuilds when a section's data is
@@ -292,7 +366,25 @@ function setHtmlIfChanged(key, el, html) {
 }
 function showPanelError(id, msg) {
   const el = $(id);
+  if (!el) return;
   el.innerHTML = msg ? `<div class="panel-error small" role="alert">Could not update: ${esc(msg)}</div>` : '';
+}
+function showPanelNotice(id, msg) {
+  const el = $(id);
+  if (!el) return;
+  el.innerHTML = msg ? `<div class="notice small">${esc(msg)}</div>` : '';
+}
+const DATA_PANEL_IDS = ['active','providers','capabilities','audioStatus','runs','models','sdStatus','sdRuns','modelCatalog','sysTiles','sysContext','runtimeTiles','modelRoles','benchmarks','usageBudget','taskJobs','runDetail','sysStrip','cards','taskSubmitMeta'];
+const ERROR_PANEL_IDS = ['activeError','providerError','modelsError','sdError','runsError','sysError','runtimeError','capabilitiesError','audioError','modelCatalogError','taskJobsError','benchmarksError','usageError'];
+function resetDashboardForAuth() {
+  Object.keys(_sigs).forEach(k => { delete _sigs[k]; });
+  const msg = '<p class="muted">Enter the API key above to load dashboard data.</p>';
+  DATA_PANEL_IDS.forEach(id => { const el = $(id); if (el) el.innerHTML = msg; });
+  ERROR_PANEL_IDS.forEach(id => { const el = $(id); if (el) el.innerHTML = ''; });
+  _lastRuns = []; _taskJobs = []; _runsTotal = null; _runsOffset = 0; _lastImageDataUrl = '';
+  if ($('runsPageInfo')) $('runsPageInfo').textContent = '';
+  if ($('imgDownloadBtn')) $('imgDownloadBtn').disabled = true;
+  for (const id of ['runsPrev', 'runsNext']) { const el = $(id); if (el) el.disabled = true; }
 }
 function table(head, body) {
   return '<div class="table-wrap"><table><thead><tr>' + head.map(h=>`<th scope="col">${esc(h)}</th>`).join('') +
@@ -320,7 +412,7 @@ function renderProviders(providers, sys) {
   if (!entries.length) { setHtmlIfChanged('providers', $('providers'), '<p class="muted">No providers reported.</p>'); return; }
   const ctxByProvider = {};
   for (const c of (sys && sys.context_by_provider) || []) ctxByProvider[c.provider] = c;
-  const head = ['Provider','Type','Health','Circuit','Active','Concurrency limit','Backend slots','Models','Last error'];
+  const head = ['Provider','Type','Health','Circuit','Active','Concurrency limit','Backend slots','Models','Checked'];
   const body = entries.map(([name,p]) => {
     const circuit = p.circuit ? (p.circuit.state || (p.circuit.open ? 'open' : 'closed')) : '-';
     const models = Array.isArray(p.models) ? p.models.join(', ') : '-';
@@ -329,17 +421,23 @@ function renderProviders(providers, sys) {
     const backendSlots = ctx
       ? `${ctx.processing_count}/${ctx.backend_slots} busy · effective ${ctx.effective_limit != null ? ctx.effective_limit : '-'}`
       : '-';
-    const vidHint = (p.type === 'local_video' && !p.health)
+    const healthBadge = p.health === true
+      ? '<span class="badge live">healthy</span>'
+      : p.health === false
+        ? '<span class="badge err">unhealthy</span>'
+        : '<span class="badge unknown">unknown</span>';
+    const vidHint = (p.type === 'local_video' && p.health === false)
       ? ' title="Install the .[video] extra (diffusers/torch) and a GPU model to enable local video"' : '';
+    const url = p.base_url ? ` title="${esc(p.base_url)}"` : '';
     return '<tr>' +
-      `<td>${esc(name)}</td>` +
+      `<td>${esc(name)}${p.base_url ? `<div class="muted small mono"${url}>${esc(String(p.base_url).replace(/^https?:\/\//,''))}</div>` : ''}</td>` +
       `<td class="small">${esc(p.type || '-')}</td>` +
-      `<td${vidHint}><span class="badge ${p.health ? 'live' : 'err'}">${p.health ? 'healthy' : 'unhealthy'}</span></td>` +
+      `<td${vidHint}>${healthBadge}</td>` +
       `<td>${esc(circuit)}</td><td class="num">${fmtInt(p.active_requests)}</td>` +
       `<td class="num">${limit!=null ? fmtInt(limit) : '-'}</td>` +
       `<td class="small">${esc(backendSlots)}</td>` +
       `<td class="small">${esc(models)}</td>` +
-      `<td class="small" title="${esc(p.last_error || '')}">${esc(p.last_error ? (String(p.last_error).slice(0, 120) + (p.last_error_at ? ' @ ' + clockTime(p.last_error_at) : '')) : '-')}</td></tr>`;
+      `<td class="small">${p.health_checked_seconds_ago != null ? esc(fmtAge(p.health_checked_seconds_ago)) + ' ago' : '-'}</td></tr>`;
   }).join('');
   setHtmlIfChanged('providers', $('providers'), table(head, body));
 }
@@ -376,14 +474,18 @@ function filteredRuns() {
 }
 function renderRuns(items) {
   const rows = filteredRuns();
-  if (!items.length) { setHtmlIfChanged('runs', $('runs'), '<p class="muted">No recorded runs yet.</p>'); return; }
+  const hasFilter = $('runModelFilter').value.trim() !== '' || $('runStatusFilter').value !== '';
+  if (!items.length) {
+    setHtmlIfChanged('runs', $('runs'), `<p class="muted">${hasFilter ? 'No runs match the filters on this page.' : 'No recorded runs yet.'}</p>`);
+    return;
+  }
   if (!rows.length) { setHtmlIfChanged('runs', $('runs'), '<p class="muted">No runs match the filters.</p>'); return; }
   const head = ['Time','Model','Status','Source','Prompt tok','Completion tok','Total tok','Tok/s','TTFT','Prefill tok/s','Duration'];
   const body = rows.map(r => {
     const tps = r.total_tokens_per_second ?? r.tokens_per_second;
     const dur = r.wall_seconds ?? (r.latency_ms!=null ? r.latency_ms/1000 : null);
     const badge = r.status==='succeeded' ? 'ok' : (r.status==='failed'||r.status==='dead') ? 'err' : 'warn';
-    return '<tr data-run-id="' + esc(r.run_id || r.request_id || '') + '" onclick="showRunDetail(this.dataset.runId)" style="cursor:pointer">' +
+    return `<tr class="selectable" tabindex="0" role="button" data-run-id="${esc(r.run_id || r.request_id || '')}" onclick="showRunDetail(this.dataset.runId)" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();showRunDetail(this.dataset.runId)}">` +
       `<td>${esc(clockTime(r.created_at))}</td><td>${esc(r.model)}</td>` +
       `<td><span class="badge ${badge}">${esc(r.status||'-')}</span></td><td>${esc(r.source||'unknown')}</td>` +
       `<td class="num">${fmtInt(r.prompt_tokens)}</td><td class="num">${fmtInt(r.completion_tokens)}</td>` +
@@ -394,7 +496,15 @@ function renderRuns(items) {
   }).join('');
   setHtmlIfChanged('runs', $('runs'), table(head, body));
 }
-$('runModelFilter').addEventListener('input', () => { delete _sigs.runs; renderRuns(_lastRuns); });
+let _runFilterTimer = null;
+$('runModelFilter').addEventListener('input', () => {
+  if (_runFilterTimer) clearTimeout(_runFilterTimer);
+  _runFilterTimer = setTimeout(() => {
+    _runFilterTimer = null;
+    delete _sigs.runs;
+    renderRuns(_lastRuns);
+  }, 200);
+});
 $('runStatusFilter').addEventListener('change', () => { delete _sigs.runs; renderRuns(_lastRuns); });
 function renderModels(stats) {
   const rows = (stats && stats.models) || [];
@@ -405,17 +515,25 @@ function renderModels(stats) {
     html += '<p class="muted">No recorded runs yet.</p>';
   } else {
     const head = ['Model','Runs','Total tokens','Completion tokens','Avg latency','Avg tok/s'];
-    const body = rows.map(m => '<tr>' +
-      `<td>${esc(m.model)}</td><td class="num">${fmtInt(m.runs)}</td>` +
-      `<td class="num">${fmtInt(m.total_tokens)}</td><td class="num">${fmtInt(m.completion_tokens)}</td>` +
-      `<td class="num">${m.latency_ms!=null ? Math.round(m.latency_ms)+' ms' : '-'}</td>` +
-      `<td class="num">${fmt1(m.tokens_per_second)}</td></tr>`).join('');
+    const body = rows.map(m => {
+      const latency = m.avg_latency_ms ?? m.latency_ms;
+      return '<tr>' +
+        `<td>${esc(m.model)}</td><td class="num">${fmtInt(m.runs)}</td>` +
+        `<td class="num">${fmtInt(m.total_tokens)}</td><td class="num">${fmtInt(m.completion_tokens)}</td>` +
+        `<td class="num">${latency!=null ? fmtInt(latency)+' ms' : '-'}</td>` +
+        `<td class="num">${fmt1(m.tokens_per_second)}</td></tr>`;
+    }).join('');
     html += table(head, body);
   }
-  const kindEntries = Object.entries(byKind).sort((a,b)=> (b[1]||0)-(a[1]||0));
+  const kindEntries = Object.entries(byKind).map(([k, v]) => ({
+    kind: k,
+    runs: v && typeof v === 'object' ? Number(v.runs || 0) : Number(v || 0),
+    tokens: v && typeof v === 'object' && v.total_tokens != null ? v.total_tokens : null,
+  })).sort((a, b) => b.runs - a.runs);
   if (kindEntries.length) {
     html += '<h3 style="margin-top:12px">Request mix</h3>';
-    html += table(['Kind','Runs'], kindEntries.map(([k,v]) => `<tr><td>${esc(k)}</td><td class="num">${fmtInt(v)}</td></tr>`).join(''));
+    html += table(['Kind','Runs','Total tokens'], kindEntries.map(k =>
+      `<tr><td>${esc(k.kind)}</td><td class="num">${fmtInt(k.runs)}</td><td class="num">${k.tokens != null ? fmtInt(k.tokens) : '-'}</td></tr>`).join(''));
   }
   if (bySource.length) {
     html += '<h3 style="margin-top:12px">Top sources</h3>';
@@ -431,7 +549,7 @@ function renderSd(sd, imageRuns) {
   } else if (!sd.available) {
     statusHtml = '<p><span class="badge err">unreachable</span> <span class="muted small">' + esc(sd.error || '') + '</span></p>';
   } else {
-    const pct = sd.progress != null ? Math.round(sd.progress * 100) : 0;
+    const pct = sd.progress != null ? Math.max(0, Math.min(100, Math.round(Number(sd.progress) * 100))) : 0;
     const bar = sd.generating ? `<div style="background:#2a2f3a;height:10px;border-radius:5px;margin:8px 0"><div style="width:${pct}%;height:100%;background:#2563eb;border-radius:5px"></div></div>` : '';
     const genText = sd.generating
       ? `Generating${sd.sampling_steps ? ` — step ${esc(sd.sampling_step ?? '-')}/${esc(sd.sampling_steps)}` : ''} (${pct}%)`
@@ -487,6 +605,11 @@ function renderCapabilities(cap) {
   const lvals = lkeys.filter(k => lim[k] !== undefined).map(k => k + '=' + esc(String(lim[k])));
   if (lvals.length) lines.push('limits: ' + esc(lvals.join(', ')));
   setHtmlIfChanged('capabilities', $('capabilities'), '<div class="small mono" style="white-space:pre-wrap;line-height:1.7">' + lines.join('\n') + '</div>');
+  const hint = $('rolesHint');
+  if (hint) {
+    const roles = cap.model_roles ? Object.entries(cap.model_roles).map(([k,v]) => k + '=' + (v == null ? 'unset' : fmtVal(v))).join(', ') : '';
+    hint.textContent = 'Routing precedence: explicit model > role > workload.' + (roles ? ' Current roles: ' + roles : '');
+  }
 }
 
 function renderAudioStatus(audio) {
@@ -495,11 +618,9 @@ function renderAudioStatus(audio) {
   let html = '';
   for (const up of [audio.speech, audio.transcription]) {
     if (!up) { continue; }
-    if (up.available) {
-      html += '<p class="small">' + esc(up.name || 'upstream') + ': available' + (up.status ? ' (' + esc(up.status) + ')' : '') + '</p>';
-    } else {
-      html += '<p class="small">' + esc(up.name || 'upstream') + ': unreachable' + (up.error ? ' (' + esc(up.error) + ')' : '') + '</p>';
-    }
+    const badge = up.available ? '<span class="badge live">available</span>' : '<span class="badge err">unreachable</span>';
+    const details = [up.engine, up.model, up.latency_ms != null ? fmtInt(up.latency_ms) + ' ms' : null, up.status, up.detail || up.error].filter(Boolean).map(esc).join(' · ');
+    html += '<p class="small"><strong>' + esc(up.name || 'upstream') + '</strong> ' + badge + (details ? ' <span class="muted">' + details + '</span>' : '') + '</p>';
   }
   if (!html) { html = '<p class="muted">No audio upstreams reported.</p>'; }
   setHtmlIfChanged('audioStatus', el, '<div>' + html + '</div>');
@@ -509,32 +630,86 @@ function renderBenchmarks(benchmarks) {
   if (!benchmarks) { setHtmlIfChanged('benchmarks', $('benchmarks'), '<p class="muted">Benchmarks unavailable.</p>'); return; }
   const data = (benchmarks && benchmarks.data) || [];
   if (!data.length) { setHtmlIfChanged('benchmarks', $('benchmarks'), '<p class="muted">No benchmarks recorded.</p>'); return; }
-  const head = ['Model','Status','Samples','Median latency','Median tok/s'];
-  const body = data.map(m => '<tr>' +
-    '<td>' + esc(m.model || '-') + '</td>' +
-    '<td>' + esc(m.status || (m.success_rate != null ? (m.success_rate > 0 ? 'ok' : 'failed') : '-')) + '</td>' +
-    '<td class="num">' + esc(fmtInt(m.samples)) + '</td>' +
-    '<td class="num">' + esc(m.median_latency_ms != null ? Math.round(m.median_latency_ms) + ' ms' : '-') + '</td>' +
-    '<td class="num">' + esc(m.median_tokens_per_second != null ? fmt1(m.median_tokens_per_second) : '-') + '</td>' +
-    '</tr>').join('');
+  const head = ['Model','Success','Samples','Median latency','Median tok/s','Median cost'];
+  const body = data.map(m => {
+    const sr = m.success_rate != null ? (Number(m.success_rate) * 100).toFixed(1) + '%' : '-';
+    const badge = m.success_rate == null ? 'unknown' : (m.success_rate >= 0.95 ? 'live' : m.success_rate >= 0.5 ? 'warn' : 'err');
+    return '<tr>' +
+      '<td>' + esc(m.model || '-') + '</td>' +
+      '<td><span class="badge ' + badge + '">' + esc(sr) + '</span></td>' +
+      '<td class="num">' + esc(fmtInt(m.samples)) + '</td>' +
+      '<td class="num">' + esc(m.median_latency_ms != null ? Math.round(m.median_latency_ms) + ' ms' : '-') + '</td>' +
+      '<td class="num">' + esc(m.median_tokens_per_second != null ? fmt1(m.median_tokens_per_second) : '-') + '</td>' +
+      '<td class="num">' + esc(m.median_billed_cost_usd != null ? '$' + Number(m.median_billed_cost_usd).toFixed(5) : '-') + '</td>' +
+      '</tr>';
+  }).join('');
   setHtmlIfChanged('benchmarks', $('benchmarks'), table(head, body));
 }
 
 function renderUsageBudget(usage) {
-  if (!usage) { setHtmlIfChanged('usageBudget', $('usageBudget'), '<p class="muted">Usage budget unavailable.</p>'); return; }
-  setHtmlIfChanged('usageBudget', $('usageBudget'), '<pre>' + esc(JSON.stringify(usage, null, 2)) + '</pre>');
+  if (!usage || typeof usage !== 'object') { setHtmlIfChanged('usageBudget', $('usageBudget'), '<p class="muted">Budget unavailable.</p>'); return; }
+  if (usage.configured === false) {
+    setHtmlIfChanged('usageBudget', $('usageBudget'), '<p class="muted">No tenant USD budget configured for this credential. Configure INFERENCE_TENANT_BUDGET_USD to enable spend caps.</p>');
+    return;
+  }
+  const limit = Number(usage.limit_usd || 0), spent = Number(usage.spent_usd || 0), reserved = Number(usage.reserved_usd || 0);
+  const avail = usage.available_usd != null ? Number(usage.available_usd) : Math.max(0, limit - spent - reserved);
+  const usedPct = limit > 0 ? Math.min(100, (spent + reserved) / limit * 100) : 0;
+  const html = '<div class="grid">' +
+    sysTile('Budget', '$' + limit.toFixed(2), null) +
+    sysTile('Spent', '$' + spent.toFixed(4), null) +
+    sysTile('Reserved', '$' + reserved.toFixed(4), null) +
+    sysTile('Available', '$' + avail.toFixed(4), null) +
+    '</div><div class="bar" style="margin-top:10px"><div style="width:' + usedPct + '%"></div></div>' +
+    '<p class="muted small" style="margin-top:6px">' + usedPct.toFixed(1) + '% of budget used/reserved</p>';
+  setHtmlIfChanged('usageBudget', $('usageBudget'), html);
 }
 
+const TASK_TEMPLATES = {
+  chat: {messages:[{role:'user',content:'Reply with OK'}], max_tokens:32, temperature:0},
+  embedding: {input:['hello world']},
+  ocr: {image_base64:'<base64 png or data URL>' },
+  vision: {messages:[{role:'user',content:[{type:'text',text:'Describe this image'},{type:'image_url',image_url:{url:'data:image/png;base64,...'}}]}]},
+  image_generation: {prompt:'A simple red circle on a white background', width:512, height:512, steps:4, cfg_scale:1.0},
+  image_editing: {prompt:'Make the background blue', init_images:['<base64 png>']},
+  audio_speech: {input:'Hello from Jarvis inference', voice:'en', response_format:'wav'},
+  audio_transcription: {audio_base64:'<base64 audio>', language:'en', response_format:'json'},
+  reranking: {query:'inference gateway', documents:['a local inference gateway','a weather report']},
+  video_generation: {prompt:'A calm ocean at sunset', duration:3},
+  image_to_video: {prompt:'Slow zoom in', start_image:'<base64 png>', duration:3},
+  text_to_video: {prompt:'A calm ocean at sunset', duration:3},
+  batch: {steps:[{id:'c1',kind:'chat',model:'gemma3-4b',input:{messages:[{role:'user',content:'Reply with OK'}],max_tokens:16}}]},
+};
+function loadTaskTemplate() {
+  const kind = $('taskKind').value;
+  const template = TASK_TEMPLATES[kind] || {};
+  $('taskInput').value = JSON.stringify(template, null, 2);
+  $('taskSubmitMeta').textContent = 'example loaded for ' + kind;
+}
+function taskUsageSummary(usage) {
+  if (!usage || typeof usage !== 'object') return '-';
+  const parts = [];
+  const inTok = usage.input_tokens ?? usage.prompt_tokens;
+  const outTok = usage.output_tokens ?? usage.completion_tokens;
+  if (inTok) parts.push('in ' + fmtInt(inTok));
+  if (outTok) parts.push('out ' + fmtInt(outTok));
+  if (usage.output_images) parts.push(usage.output_images + ' img');
+  if (usage.audio_seconds) parts.push(fmt1(usage.audio_seconds) + 's audio');
+  if (usage.video_seconds) parts.push(fmt1(usage.video_seconds) + 's video');
+  if (usage.billed_cost_usd != null) parts.push('$' + Number(usage.billed_cost_usd).toFixed(4));
+  return parts.join(' · ') || '-';
+}
 function renderTaskJobs() {
-  if (!_taskJobs.length) { setHtmlIfChanged('taskJobs', $('taskJobs'), '<p class="muted">No tasks submitted.</p>'); return; }
-  const head = ['ID','Kind','Status','Progress','Model','Provider','Result','Cancel','Error'];
+  if (!_taskJobs.length) { setHtmlIfChanged('taskJobs', $('taskJobs'), '<p class="muted">No tasks submitted in this tab yet.</p>'); return; }
+  const head = ['ID','Kind','Status','Progress','Model','Provider','Usage','Result','Cancel','Error'];
   const body = _taskJobs.map(j => {
-    const badge = j.status==='succeeded' ? 'ok' : (j.status==='cancelled') ? 'warn' : 'err';
+    const badge = j.status==='succeeded' ? 'ok' : (j.status==='cancelled') ? 'warn' : (j.status==='queued'||j.status==='routing'||j.status==='running') ? 'unknown' : 'err';
     const err = j.error
       ? (typeof j.error === 'string' ? j.error : (j.error.message || j.error.code || JSON.stringify(j.error)))
       : '-';
     const canCancel = j.status==='queued' || j.status==='routing' || j.status==='running';
-    const resultText = j.result == null ? '-' : (typeof j.result === 'string' ? j.result : JSON.stringify(j.result));
+    const resultFull = j.result == null ? '-' : (typeof j.result === 'string' ? j.result : JSON.stringify(j.result));
+    const resultText = resultFull.length > 500 ? resultFull.slice(0, 500) + '…' : resultFull;
     return '<tr>' +
       '<td class="mono small" title="' + esc(j.id || '') + '">' + esc(shortId(j.id)) + '</td>' +
       '<td>' + esc(j.kind || '-') + '</td>' +
@@ -542,8 +717,9 @@ function renderTaskJobs() {
       '<td class="num">' + Math.round((j.progress || 0) * 100) + '%</td>' +
       '<td>' + esc(j.model || '-') + '</td>' +
       '<td>' + esc(j.provider || '-') + '</td>' +
+      '<td class="small">' + esc(taskUsageSummary(j.usage)) + '</td>' +
       '<td class="small mono" style="max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="' + esc(resultText) + '">' + esc(resultText) + '</td>' +
-      '<td>' + (canCancel ? '<button class="secondary" onclick="cancelTask(\'' + j.id + '\')">Cancel</button>' : '-') + '</td>' +
+      '<td>' + (canCancel ? '<button type="button" class="secondary danger" data-task-id="' + esc(j.id || '') + '" onclick="cancelTask(this.dataset.taskId)">Cancel</button>' : '-') + '</td>' +
       '<td class="small">' + esc(err || '-') + '</td>' +
       '</tr>';
   }).join('');
@@ -552,40 +728,52 @@ function renderTaskJobs() {
 
 async function submitTask() {
   const kind = $('taskKind').value;
+  const meta = $('taskSubmitMeta');
   let input = {};
-  try { input = JSON.parse($('taskInput').value || '{}'); } catch(e) { $('taskSubmitMeta').textContent = 'input must be a JSON object'; return; }
-  if (!input || typeof input !== 'object' || Array.isArray(input)) { $('taskSubmitMeta').textContent = 'input must be a JSON object'; return; }
+  try { input = JSON.parse($('taskInput').value || '{}'); } catch(e) { meta.textContent = 'input must be a JSON object'; return; }
+  if (!input || typeof input !== 'object' || Array.isArray(input)) { meta.textContent = 'input must be a JSON object'; return; }
   const body = {kind: kind, input: input};
   const model = $('taskModel').value.trim();
   if (model) body.model = model;
+  const btn = $('taskSubmitBtn');
+  btn.disabled = true;
+  meta.textContent = 'submitting…';
   try {
-    const res = await fetch('/v1/tasks', {method:'POST', headers:headers(), body: JSON.stringify(body)});
-    if (!res.ok) {
-      const text = await res.text();
-      let detail = text;
-      try { const j = JSON.parse(text); detail = (j.detail) || (j.error && j.error.message) || text; } catch(e){}
-      throw new Error(detail || res.statusText);
-    }
-    const job = await res.json();
+    const job = await api('/v1/tasks', {method:'POST', body: JSON.stringify(body)});
     if (job && job.id) {
-      _taskJobs.push(job);
+      _taskJobs.unshift(job);
       renderTaskJobs();
-      $('taskSubmitMeta').textContent = 'submitted ' + shortId(job.id);
+      meta.textContent = 'submitted ' + shortId(job.id);
+      showToast('Task submitted: ' + shortId(job.id));
+      refresh();
+    } else {
+      meta.textContent = 'unexpected response (no job id)';
     }
   } catch(e) {
-    $('taskSubmitMeta').textContent = 'error: ' + (e.message || e);
+    meta.textContent = 'error: ' + (e.message || e);
+    if (e.status === 401) refresh();
+  } finally {
+    btn.disabled = false;
   }
 }
 
 async function cancelTask(id) {
+  const meta = $('taskSubmitMeta');
   try {
-    const res = await fetch('/v1/tasks/' + encodeURIComponent(id), {method:'DELETE', headers:headers()});
-    if (!res.ok) return;
-    const job = await res.json();
+    const job = await api('/v1/tasks/' + encodeURIComponent(id), {method:'DELETE'});
     const existing = _taskJobs.find(j => j.id === id);
-    if (existing) { existing.status = job.status; existing.error = job.error; }
+    if (existing) {
+      existing.status = job.status;
+      existing.error = job.error;
+      existing.progress = job.progress ?? existing.progress;
+    }
     renderTaskJobs();
-  } catch(e) {}
+    meta.textContent = 'cancelled ' + shortId(id);
+    refresh();
+  } catch(e) {
+    meta.textContent = 'cancel failed: ' + (e.message || e);
+    if (e.status === 401) refresh();
+  }
 }
 
 let _pollInFlight = false;
@@ -595,26 +783,26 @@ async function refresh() {
   try {
     const runsPath = '/runs?limit=' + _runsLimit + '&offset=' + _runsOffset;
     const paths = [
-      '/v1/inference/status',
       '/stats',
       '/v1/inference/sd-status',
       '/runs?limit=5&kind=images',
-      '/v1/providers',
       '/v1/models',
-      '/v1/inference/system-stats',
       '/v1/capabilities',
       '/v1/inference/audio-status',
       '/v1/benchmarks',
       '/v1/model-roles'
     ];
+    if (!_operatorBlocked) {
+      paths.push('/v1/inference/status');
+      paths.push('/v1/providers');
+      paths.push('/v1/inference/system-stats');
+    }
     // The full runs list is only fetched when the Runs page is active;
     // other pages avoid the extra request on every poll.
     if (currentPage() === 'runs') {
       paths.push(runsPath);
     }
-    if ($('tenant').value.trim()) {
-      paths.push('/v1/usage/budget');
-    }
+    if (!_budgetBlocked) paths.push('/v1/usage/budget');
     for (const j of _taskJobs) {
       if (!j || !j.id) continue;
       if (j.status === 'succeeded' || j.status === 'failed' || j.status === 'cancelled') continue;
@@ -631,6 +819,17 @@ async function refresh() {
       }
     }
     // Task job statuses (submitted via the Tasks page).
+    for (const r of rejected) {
+      if (!r.path.startsWith('/v1/tasks/') || !r.reason) continue;
+      const st = r.reason.status;
+      if (st !== 404 && st !== 410) continue;
+      const taskId = decodeURIComponent(r.path.slice('/v1/tasks/'.length));
+      const job = _taskJobs.find(j => j && j.id === taskId);
+      if (job) {
+        job.status = 'failed';
+        job.error = { code: 'TASK_NOT_FOUND', message: r.reason.message || 'Task not found' };
+      }
+    }
     for (const j of _taskJobs) {
       if (!j || !j.id) continue;
       const job = vals['/v1/tasks/' + encodeURIComponent(j.id)];
@@ -641,6 +840,10 @@ async function refresh() {
         j.model = job.model;
         j.provider = job.provider;
         j.error = job.error;
+        j.result = job.result;
+        j.usage = job.usage;
+        j.created_at = job.created_at ?? j.created_at;
+        j.completed_at = job.completed_at ?? j.completed_at;
       }
     }
     const byPath = (p) => vals[p] || null;
@@ -662,26 +865,93 @@ async function refresh() {
       '/v1/inference/status': 'activeError',
       '/stats': 'modelsError',
       '/v1/inference/sd-status': 'sdError',
+      '/runs?limit=5&kind=images': 'sdError',
       '/v1/providers': 'providerError',
+      '/v1/models': 'modelCatalogError',
       '/v1/inference/system-stats': 'sysError',
+      '/v1/capabilities': 'capabilitiesError',
+      '/v1/inference/audio-status': 'audioError',
+      '/v1/benchmarks': 'benchmarksError',
+      '/v1/usage/budget': 'usageError',
       '/v1/model-roles': 'runtimeError',
       runsPath: 'runsError'
     };
+    const panelStatus = new Map();
+    for (const p of paths) {
+      const id = panelFor[p];
+      if (vals[p] !== undefined && id) panelStatus.set(id, { ok: true });
+    }
+    const forbiddenPaths = [];
     for (const r of rejected) {
+      const isForbidden = r.reason && r.reason.status === 403;
+      if (isForbidden && r.path !== '/v1/usage/budget') {
+        forbiddenPaths.push(r.path);
+        if (ADMIN_PATHS.has(r.path)) _operatorBlocked = true;
+      }
+      if (isForbidden && r.path === '/v1/usage/budget') _budgetBlocked = true;
+      if (isForbidden && r.path.startsWith('/v1/tasks/')) {
+        const taskId = decodeURIComponent(r.path.slice('/v1/tasks/'.length));
+        const job = _taskJobs.find(j => j && j.id === taskId);
+        if (job) {
+          job.status = 'failed';
+          job.error = { code: 'TASK_UNAVAILABLE', message: r.reason.message || 'Task is no longer available' };
+        }
+      }
       const id = panelFor[r.path];
-      if (id) showPanelError(id, r.reason ? (r.reason.message || String(r.reason)) : null);
+      if (!id || !r.reason) continue;
+      let msg = 'Admin privileges are required for this panel (403).';
+      if (r.path === '/v1/usage/budget') {
+        msg = 'A tenant-scoped API key is required to view the tenant USD budget.';
+      } else if (r.path === '/v1/benchmarks') {
+        msg = 'Admin or tenant-scoped credentials are required for benchmarks (403).';
+      } else if (!isForbidden) {
+        msg = r.reason.message || String(r.reason);
+      }
+      const next = isForbidden
+        ? { ok: false, forbidden: true, msg }
+        : { ok: false, forbidden: false, msg };
+      const existing = panelStatus.get(id);
+      if (!existing || existing.ok || (!next.forbidden && existing.forbidden)) panelStatus.set(id, next);
+    }
+    for (const [id, state] of panelStatus) {
+      if (state.ok) { showPanelError(id, ''); showPanelNotice(id, ''); }
+      else if (state.forbidden) { showPanelError(id, ''); showPanelNotice(id, state.msg); }
+      else { showPanelNotice(id, ''); showPanelError(id, state.msg); }
+    }
+    if (forbiddenPaths.length) {
+      $('permissionBanner').style.display = 'block';
+    } else if (!_operatorBlocked) {
+      $('permissionBanner').style.display = 'none';
     }
     const unauthorized = rejected.some(r => r.reason && r.reason.status === 401);
     $('authBanner').style.display = unauthorized ? 'block' : 'none';
     const badge = $('liveBadge');
-    if (unauthorized) { badge.className='badge err'; badge.textContent='API key needed'; }
-    else if (status || stats) { badge.className='badge live'; badge.textContent='live'; }
-    else { badge.className='badge warn'; badge.textContent='unreachable'; }
-    if (unauthorized && !status && !stats) {
-      const msg = '<p class="muted">Enter the API key above to load dashboard data.</p>';
-      ['active','capabilities','audioStatus','providers','runs','recentRuns','models','sdStatus','modelCatalog','sysTiles','sysContext','runtimeTiles','modelRoles','benchmarks','usageBudget','taskJobs'].forEach(id => {
-        const el = $(id); if (el && el.innerHTML.includes('Loading')) setHtmlIfChanged('auth-'+id, el, msg);
-      });
+    if (unauthorized) {
+      badge.className='badge err';
+      badge.textContent='API key needed';
+      _authBlocked = true;
+      resetDashboardForAuth();
+      $('updatedAt').textContent = 'updated ' + new Date().toLocaleTimeString();
+      return;
+    }
+    _authBlocked = false;
+    if (status || stats) { badge.className='badge live'; badge.textContent='live'; }
+    else if (rejected.length === paths.length) { badge.className='badge warn'; badge.textContent='unreachable'; }
+    else { badge.className='badge warn'; badge.textContent='degraded'; }
+    for (const r of rejected) {
+      if (!r.reason || r.reason.status !== 403) continue;
+      if (r.path === '/v1/inference/status') {
+        setHtmlIfChanged('active', $('active'), '<p class="muted">Running tasks require an admin credential.</p>');
+        setHtmlIfChanged('runtimeTiles', $('runtimeTiles'), '<p class="muted">Runtime telemetry requires an admin credential.</p>');
+      } else if (r.path === '/v1/providers') {
+        setHtmlIfChanged('providers', $('providers'), '<p class="muted">Provider health requires an admin credential.</p>');
+      } else if (r.path === '/v1/inference/system-stats') {
+        setHtmlIfChanged('sysStrip', $('sysStrip'), '<p class="muted">System snapshot requires an admin credential.</p>');
+        setHtmlIfChanged('sysTiles', $('sysTiles'), '<p class="muted">System resources require an admin credential.</p>');
+        setHtmlIfChanged('sysContext', $('sysContext'), '<p class="muted">Backend context requires an admin credential.</p>');
+      } else if (r.path === '/v1/usage/budget') {
+        setHtmlIfChanged('usageBudget', $('usageBudget'), '<p class="muted">No tenant budget context for this credential.</p>');
+      }
     }
     if (status || stats) renderCards(status ? status.runtime : null, stats);
     if (providers) renderProviders(providers.providers || providers, sys);
@@ -691,13 +961,17 @@ async function refresh() {
     if (sd || imgRuns) renderSd(sd, imgRuns ? imgRuns.items || [] : []);
     if (models) { renderModelList(models); renderModelCatalog(models); }
     if (sys) renderSystem(sys);
-    if (status || sys || modelRoles) renderRuntime(status, sys, modelRoles);
+    if (status || sys || modelRoles) renderRuntime(status, sys, modelRoles, models);
     if (caps) renderCapabilities(caps);
     if (audio) renderAudioStatus(audio);
     if (benchmarks) renderBenchmarks(benchmarks);
     if (usage) renderUsageBudget(usage);
     renderTaskJobs();
     $('updatedAt').textContent = 'updated ' + new Date().toLocaleTimeString();
+  } catch (e) {
+    const badge = $('liveBadge');
+    badge.className = 'badge warn';
+    badge.textContent = 'refresh error';
   } finally { _pollInFlight = false; }
 }
 
@@ -711,27 +985,55 @@ setInterval(() => {
   });
 }, 1000);
 
-// Auto-refresh loop (skips while the tab is hidden).
+// Auto-refresh loop (skips while the tab is hidden, blocking, or unauthorized).
 let timer = null;
 function armTimer() {
   if (timer) clearInterval(timer);
-  timer = setInterval(() => { if ($('autoRefresh').checked && !document.hidden) refresh(); }, Number($('interval').value));
+  timer = setInterval(() => {
+    if ($('autoRefresh').checked && !document.hidden && !_authBlocked) refresh();
+  }, Number($('interval').value));
 }
 $('interval').addEventListener('change', armTimer);
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && !_authBlocked) refresh();
+});
 armTimer();
 
 let _playgroundAbort = null;
 function stopInference() {
   if (_playgroundAbort) _playgroundAbort.abort();
 }
-function copyOutput() {
+async function copyText(text) {
+  if (navigator.clipboard && window.isSecureContext) {
+    try { await navigator.clipboard.writeText(text); return true; } catch(e) {}
+  }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.top = '-1000px';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    ta.remove();
+    return ok;
+  } catch(e) { return false; }
+}
+async function copyOutput() {
   const text = $('output').textContent || '';
-  if (navigator.clipboard) navigator.clipboard.writeText(text).catch(() => {});
-  $('playgroundMeta').textContent = 'copied';
+  const ok = await copyText(text);
+  $('playgroundMeta').textContent = ok ? 'copied' : 'copy failed';
+  showToast(ok ? 'Output copied' : 'Copy failed — select and copy manually');
 }
 async function runInference() {
   const out = $('output');
   const meta = $('playgroundMeta');
+  const maxTokens = Number($('maxTokens').value || 256);
+  const temperature = Number($('temperature').value || 0.2);
+  if (!Number.isInteger(maxTokens) || maxTokens < 1) { meta.textContent = 'max tokens must be an integer >= 1'; return; }
+  if (!Number.isFinite(temperature) || temperature < 0 || temperature > 2) { meta.textContent = 'temperature must be between 0 and 2'; return; }
   out.textContent = '';
   meta.textContent = 'streaming…';
   $('runBtn').disabled = true;
@@ -741,13 +1043,17 @@ async function runInference() {
   const started = performance.now();
   let firstTokenAt = null;
   let usage = null;
+  let acc = '';
   try {
-    const body = {model:$('model').value.trim()||undefined, messages:[{role:'user',content:$('prompt').value}], max_tokens:Number($('maxTokens').value||256), temperature:Number($('temperature').value||0.2), stream:true, stream_options:{include_usage:true}};
+    const body = {messages:[{role:'user',content:$('prompt').value}], max_tokens:maxTokens, temperature, stream:true, stream_options:{include_usage:true}};
+    const explicitModel = $('model').value.trim();
+    if (explicitModel) body.model = explicitModel;
     const role=$('modelRole').value; const workload=$('workload').value; const policy=$('routingPolicy').value;
     if (role) body.model_role = role;
     if (workload) body.workload = workload;
     if (policy) body.routing_policy = policy;
-    if (!body.model && !role && !workload) body.model = 'gemma3-4b';
+    const think = $('thinkMode').value;
+    if (think === 'true' || think === 'false') body.think = think === 'true';
     const res = await fetch('/v1/chat/completions', {method:'POST', headers: headers(), body: JSON.stringify(body), signal: _playgroundAbort.signal});
     if (!res.ok) {
       const text = await res.text();
@@ -758,32 +1064,41 @@ async function runInference() {
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
     let buffer = '';
-    let acc = '';
+    const handleData = (data) => {
+      if (!data || data === '[DONE]') return;
+      let j;
+      try { j = JSON.parse(data); } catch(e) { return; }
+      if (j && j.error) {
+        const e2 = new Error((j.error && j.error.message) || String(j.error));
+        e2.code = j.error && j.error.code;
+        throw e2;
+      }
+      if (j && j.usage) usage = j.usage;
+      const delta = j && j.choices && j.choices[0] && j.choices[0].delta;
+      const piece = (delta && (delta.content || '')) || '';
+      if (piece) {
+        if (firstTokenAt === null) firstTokenAt = performance.now();
+        acc += piece;
+        out.textContent = acc;
+        out.scrollTop = out.scrollHeight;
+      }
+    };
+    const handleFrame = (frame) => {
+      for (const line of frame.split('\n')) {
+        if (!line.startsWith('data:')) continue;
+        handleData(line.slice(5).trim());
+      }
+    };
     for (;;) {
       const {value, done} = await reader.read();
       if (done) break;
       buffer += decoder.decode(value, {stream:true});
       const frames = buffer.split('\n\n');
       buffer = frames.pop() || '';
-      for (const frame of frames) {
-        for (const line of frame.split('\n')) {
-          if (!line.startsWith('data:')) continue;
-          const data = line.slice(5).trim();
-          if (data === '[DONE]') continue;
-          try {
-            const j = JSON.parse(data);
-            if (j.usage) usage = j.usage;
-            const delta = j.choices && j.choices[0] && j.choices[0].delta;
-            const piece = (delta && (delta.content || '')) || '';
-            if (piece) {
-              if (firstTokenAt === null) firstTokenAt = performance.now();
-              acc += piece;
-              out.textContent = acc;
-            }
-          } catch(e){ /* keep-alive / partial frames ignored */ }
-        }
-      }
+      for (const frame of frames) handleFrame(frame);
     }
+    buffer += decoder.decode();
+    if (buffer.trim()) handleFrame(buffer);
     const elapsed = ((performance.now() - started) / 1000).toFixed(1);
     const ttft = firstTokenAt !== null ? ((firstTokenAt - started) / 1000).toFixed(1) : '-';
     meta.textContent = `done in ${elapsed}s · TTFT ${ttft}s` + (usage ? ` · ${usage.total_tokens ?? '-'} tokens` : '');
@@ -792,10 +1107,10 @@ async function runInference() {
   } catch(e) {
     if (e.name === 'AbortError') {
       meta.textContent = 'stopped';
-      out.textContent += '\n[stopped]';
+      if (acc) out.textContent = acc + '\n[stopped]'; else out.textContent = '[stopped]';
     } else {
       meta.textContent = 'error';
-      out.textContent = 'Error: ' + e.message;
+      if (acc) out.textContent = acc + '\nError: ' + e.message; else out.textContent = 'Error: ' + e.message;
     }
   } finally {
     $('runBtn').disabled = false;
@@ -832,7 +1147,7 @@ function downloadImage() {
   if (!_lastImageDataUrl) return;
   const a = document.createElement('a');
   a.href = _lastImageDataUrl;
-  a.download = 'jarvis-image.png';
+  a.download = 'jarvis-image-' + new Date().toISOString().replace(/[:.]/g,'-') + '.png';
   document.body.appendChild(a); a.click(); a.remove();
 }
 async function runImageGeneration() {
@@ -840,11 +1155,22 @@ async function runImageGeneration() {
   const result = $('imgResult');
   const rawPrompt = $('imgPrompt').value.trim();
   if (!rawPrompt) { meta.textContent = 'prompt required'; return; }
+  const width = Number($('imgWidth').value || 1152);
+  const height = Number($('imgHeight').value || 640);
+  const steps = Number($('imgSteps').value || 6);
+  const cfg = Number($('imgCfg').value || 1.0);
+  if (!Number.isInteger(width) || width < 256 || width > 2048 || !Number.isInteger(height) || height < 256 || height > 2048) {
+    meta.textContent = 'width/height must be integers between 256 and 2048'; return;
+  }
+  if (!Number.isInteger(steps) || steps < 1 || steps > 50) { meta.textContent = 'steps must be an integer between 1 and 50'; return; }
+  if (!Number.isFinite(cfg) || cfg < 0 || cfg > 30) { meta.textContent = 'CFG must be between 0 and 30'; return; }
+  const seedRaw = $('imgSeed').value.trim();
+  const seed = seedRaw === '' ? -1 : Number(seedRaw);
+  if (!Number.isInteger(seed) || seed < -1) { meta.textContent = 'seed must be an integer >= -1'; return; }
   const preset = IMAGE_STYLE_PRESETS[$('imgStyle').value] || IMAGE_STYLE_PRESETS.animated;
   const prompt = preset.suffix && !rawPrompt.includes(preset.suffix.slice(0, 40))
     ? rawPrompt + ' ' + preset.suffix : rawPrompt;
-  const seedRaw = $('imgSeed').value.trim();
-  const seed = seedRaw === '' ? -1 : Number(seedRaw);
+  const previousChildren = Array.from(result.childNodes).map(n => n.cloneNode(true));
   $('imgGenBtn').disabled = true;
   if ($('imgStopBtn')) $('imgStopBtn').disabled = false;
   $('imgDownloadBtn').disabled = true;
@@ -856,11 +1182,11 @@ async function runImageGeneration() {
     const body = {
       prompt,
       negative_prompt: $('imgNegative').value,
-      width: Number($('imgWidth').value || 1152),
-      height: Number($('imgHeight').value || 640),
-      steps: Number($('imgSteps').value || 6),
-      cfg_scale: Number($('imgCfg').value || 1.0),
-      seed: Number.isFinite(seed) ? Math.floor(seed) : -1,
+      width,
+      height,
+      steps,
+      cfg_scale: cfg,
+      seed,
     };
     const res = await fetch('/sdapi/v1/txt2img', {method:'POST', headers: headers(), body: JSON.stringify(body), signal: _imgAbort.signal});
     if (!res.ok) {
@@ -881,19 +1207,19 @@ async function runImageGeneration() {
     result.replaceChildren(el);
     const elapsed = ((performance.now() - started) / 1000).toFixed(1);
     meta.textContent = `done in ${elapsed}s · ${body.width}x${body.height} · steps ${body.steps} · seed ${body.seed}`;
-    $('imgDownloadBtn').disabled = false;
     await refresh();
   } catch(e) {
     if (e.name === 'AbortError') {
       meta.textContent = 'stopped';
-      if (!_lastImageDataUrl) result.textContent = 'Stopped.';
+      result.replaceChildren(...Array.from(previousChildren, n => n.cloneNode(true)));
     } else {
-      meta.textContent = 'error';
-      result.textContent = 'Error: ' + e.message;
+      meta.textContent = 'error: ' + (e.message || e);
+      result.textContent = 'Error: ' + (e.message || e);
     }
   } finally {
     $('imgGenBtn').disabled = false;
     if ($('imgStopBtn')) $('imgStopBtn').disabled = true;
+    $('imgDownloadBtn').disabled = !_lastImageDataUrl || !result.querySelector('img');
     _imgAbort = null;
   }
 }
@@ -917,7 +1243,10 @@ function showPage(page) {
   });
 }
 function route() { showPage(currentPage()); }
-window.addEventListener('hashchange', route);
+window.addEventListener('hashchange', () => {
+  route();
+  if (!_authBlocked) refresh();
+});
 function updateRunsPageInfo() {
   const info = $('runsPageInfo');
   if (info) info.textContent = _runsTotal != null
@@ -931,10 +1260,24 @@ async function showRunDetail(id) {
   el.innerHTML = '<p class="muted small">Loading run…</p>';
   try {
     const d = await api('/runs/' + encodeURIComponent(id));
-    el.innerHTML = '<h3 style="margin:6px 0">Run ' + esc(id) + '</h3><pre>' + esc(JSON.stringify(d, null, 2)) + '</pre>';
+    const summary = [
+      d.kind && ('kind ' + d.kind), d.status && ('status ' + d.status), d.model && ('model ' + d.model),
+      d.total_tokens != null && (d.total_tokens + ' tokens'), d.latency_ms != null && (fmtInt(d.latency_ms) + ' ms'),
+      d.error_code && ('error ' + d.error_code),
+    ].filter(Boolean).join(' · ');
+    el.innerHTML = '<div class="row" style="justify-content:space-between"><h3 style="margin:6px 0">Run ' + esc(shortId(id)) + '</h3>' +
+      '<button type="button" class="secondary" onclick="downloadRunDetail()">Copy JSON</button></div>' +
+      '<p class="muted small">' + esc(summary || '-') + '</p><pre id="runDetailJson">' + esc(JSON.stringify(d, null, 2)) + '</pre>';
+    window._lastRunDetail = d;
   } catch(e) {
     el.innerHTML = '<div class="panel-error small" role="alert">Could not load run: ' + esc(e.message) + '</div>';
   }
+}
+async function downloadRunDetail() {
+  if (!window._lastRunDetail) return;
+  const text = JSON.stringify(window._lastRunDetail, null, 2);
+  const ok = await copyText(text);
+  showToast(ok ? 'Run JSON copied' : 'Copy failed — select and copy manually');
 }
 function fmtBytes(b) {
   if (b == null) return '-';
@@ -950,9 +1293,9 @@ function fmtBps(v) {
   return Math.round(v) + ' B/s';
 }
 function sysTile(label, value, pct) {
-  const bar = pct != null && !Number.isNaN(pct)
-    ? '<div class="bar"><div style="width:' + Math.max(0, Math.min(100, pct)) + '%"></div></div>' : '';
-  return '<div class="card" style="padding:12px"><div class="label">' + esc(label) + '</div><div style="font-size:20px;font-weight:700;margin-top:4px">' + value + '</div>' + bar + '</div>';
+  const bar = pct != null && Number.isFinite(Number(pct))
+    ? '<div class="bar"><div style="width:' + Math.max(0, Math.min(100, Number(pct))) + '%"></div></div>' : '';
+  return '<div class="card" style="padding:12px"><div class="label">' + esc(label) + '</div><div style="font-size:20px;font-weight:700;margin-top:4px;word-break:break-word">' + esc(value) + '</div>' + bar + '</div>';
 }
 function fmtUptime(sec){
   sec = Math.max(0, Number(sec||0));
@@ -962,45 +1305,60 @@ function fmtUptime(sec){
   if (m>0) return m+'m '+s+'s';
   return s+'s';
 }
-function renderRuntime(statusBody, sys, modelRoles) {
-  const svc = (sys && sys.service) || (statusBody && statusBody.service) || {};
-  const runtime = (statusBody && statusBody.runtime) || {};
-  const engine = (statusBody && statusBody.engine_runtime) || {};
-  const resources = (statusBody && statusBody.resources) || {};
-  const tiles = [
-    sysTile('Service', esc(svc.version || '-'), null),
-    sysTile('Uptime', svc.uptime_seconds != null ? fmtUptime(svc.uptime_seconds) : '-', null),
-    sysTile('PID / threads', (svc.pid ?? '-') + ' / ' + ((sys && sys.process && sys.process.threads) ?? '-'), null),
-    sysTile('Queue', fmtInt(runtime.queue_depth) + ' / ' + fmtInt(runtime.queue_limit) + ' queued', runtime.queue_limit ? (runtime.queue_depth/runtime.queue_limit*100) : null),
-    sysTile('Active', fmtInt(runtime.active_requests) + ' / ' + fmtInt(runtime.max_concurrent_requests), runtime.max_concurrent_requests ? (runtime.active_requests/runtime.max_concurrent_requests*100) : null),
-    sysTile('Backend', esc(runtime.backend || engine.mode || '-'), null),
-  ];
-  if (engine.mode) {
-    tiles.push(sysTile('Engine ready', engine.ready ? 'yes' : 'no', engine.ready ? 100 : 0));
-    if (engine.loaded_model) tiles.push(sysTile('Loaded model', esc(engine.loaded_model), null));
+function renderRuntime(statusBody, sys, modelRoles, modelsBody) {
+  if (statusBody || sys) {
+    const svc = (sys && sys.service) || (statusBody && statusBody.service) || {};
+    const runtime = (statusBody && statusBody.runtime) || {};
+    const engine = (statusBody && statusBody.engine_runtime) || {};
+    const resources = (statusBody && statusBody.resources) || {};
+    const activeList = Array.isArray(runtime.active_requests) ? runtime.active_requests : [];
+    const activeCount = activeList.length || Number(runtime.active_count || 0);
+    const concurrency = runtime.concurrency ?? runtime.max_concurrent_requests;
+    const queueDepth = Number(runtime.queue_depth || 0);
+    const queueLimit = runtime.queue_limit;
+    const tiles = [
+      sysTile('Service', svc.version || '-', null),
+      sysTile('Uptime', svc.uptime_seconds != null ? fmtUptime(svc.uptime_seconds) : '-', null),
+      sysTile('PID / threads', (svc.pid ?? '-') + ' / ' + ((sys && sys.process && sys.process.threads) ?? '-'), null),
+      sysTile('Queue', fmtInt(queueDepth) + ' / ' + fmtInt(queueLimit) + ' queued', queueLimit ? (queueDepth/queueLimit*100) : null),
+      sysTile('Active', fmtInt(activeCount) + ' / ' + fmtInt(concurrency), concurrency ? (activeCount/concurrency*100) : null),
+      sysTile('Backend', runtime.backend || engine.mode || '-', null),
+    ];
+    if (engine.state) {
+      tiles.push(sysTile('Engine state', engine.state + (engine.managed ? ' (managed)' : ''), engine.state === 'ready' ? 100 : engine.state === 'failed' ? 0 : null));
+    }
+    if (engine.model_id) tiles.push(sysTile('Loaded model', engine.model_id, null));
+    if (engine.context_length != null) tiles.push(sysTile('Engine context', fmtInt(engine.context_length), null));
+    if (engine.server_context_capacity != null) tiles.push(sysTile('Server context slots', fmtInt(engine.server_context_capacity), null));
+    if (engine.estimated_memory_gib != null) tiles.push(sysTile('Estimated engine memory', fmt1(engine.estimated_memory_gib) + ' GiB', null));
+    if (resources.memory_budget_gb != null) {
+      tiles.push(sysTile('Admission memory', fmt1(resources.admission_memory_available_gb) + ' / ' + fmt1(resources.memory_budget_gb) + ' GiB', resources.memory_budget_gb ? (Number(resources.admission_memory_available_gb)/Number(resources.memory_budget_gb)*100) : null));
+    }
+    setHtmlIfChanged('runtimeTiles', $('runtimeTiles'), tiles.join(''));
   }
-  if (resources.memory_budget_gb != null) {
-    tiles.push(sysTile('Admission memory', fmt1(resources.admission_memory_available_gb) + ' / ' + fmt1(resources.memory_budget_gb) + ' GiB', resources.memory_budget_gb ? (resources.admission_memory_available_gb/resources.memory_budget_gb*100) : null));
-  }
-  setHtmlIfChanged('runtimeTiles', $('runtimeTiles'), tiles.join(''));
 
   const roles = (modelRoles && modelRoles.roles) || {};
-  const defaults = (modelRoles && modelRoles.workload_defaults) || {};
+  const workloads = (modelRoles && (modelRoles.workloads || modelRoles.workload_defaults)) || {};
+  const policies = (modelRoles && modelRoles.policies) || [];
+  const modelsItems = (modelsBody && modelsBody.data) || [];
+  const availability = new Map(modelsItems.map(m => [m.id, m.available !== false]));
   const roleRows = Object.keys(roles).sort().map(k => {
     const v = roles[k];
-    const configured = v && v.configured;
-    const resolved = v && v.resolved;
-    return '<tr><td class="mono">' + esc(k) + '</td><td class="mono">' + esc(configured ?? '-') + '</td><td class="mono">' + esc(resolved ?? '-') + '</td><td>' + ((v && v.available) ? 'yes' : 'no') + '</td></tr>';
+    const target = typeof v === 'string' ? v : ((v && (v.resolved || v.configured)) || '');
+    const avail = (v && typeof v === 'object' && v.available != null) ? !!v.available : availability.has(target) ? availability.get(target) : null;
+    const availHtml = avail === true ? '<span class="badge live">yes</span>' : avail === false ? '<span class="badge err">no</span>' : '<span class="badge unknown">unknown</span>';
+    return '<tr><td class="mono">' + esc(k) + '</td><td class="mono">' + esc(target || '-') + '</td><td>' + availHtml + '</td></tr>';
   }).join('');
-  const defRows = Object.keys(defaults).sort().map(k => {
-    const d = defaults[k] || {};
+  const defRows = Object.keys(workloads).sort().map(k => {
+    const d = workloads[k] || {};
     return '<tr><td class="mono">' + esc(k) + '</td><td class="mono">' + esc(d.role ?? '-') + '</td><td class="mono">' + esc(d.policy ?? '-') + '</td></tr>';
   }).join('');
   let html = '';
   html += '<div class="small muted" style="margin-bottom:6px">Roles resolve requested workload/role to a concrete model. Policies enforce local/hosted constraints.</div>';
-  html += table(['Role', 'Configured', 'Resolved model', 'Available'], roleRows || '<tr><td colspan="4" class="muted">No roles reported.</td></tr>');
+  html += table(['Role', 'Model', 'Available'], roleRows || '<tr><td colspan="3" class="muted">No roles reported.</td></tr>');
   html += '<h3 style="margin-top:12px">Workload defaults</h3>';
   html += table(['Workload', 'Role', 'Policy'], defRows || '<tr><td colspan="3" class="muted">No workload defaults reported.</td></tr>');
+  if (policies.length) html += '<p class="muted small" style="margin-top:8px">Policies: ' + esc(policies.join(', ')) + '</p>';
   setHtmlIfChanged('modelRoles', $('modelRoles'), html);
 }
 function renderSystem(sys) {
@@ -1063,28 +1421,35 @@ function renderSystem(sys) {
 }
 async function modelAction(id, action) {
   try {
-    const res = await fetch('/v1/models/' + encodeURIComponent(id) + '/' + action, {method:'POST', headers:headers()});
-    const text = await res.text();
-    let detail = text;
-    try { const j = JSON.parse(text); detail = j.detail || (j.error && j.error.message) || JSON.stringify(j); } catch(e){}
-    if (!res.ok) throw new Error(detail || res.statusText);
-    $('modelActionMsg').textContent = action + ' ' + id + ': ' + detail;
+    const res = await api('/v1/models/' + encodeURIComponent(id) + '/' + action, {method:'POST', timeoutMs:30000});
+    const detail = typeof res === 'string' ? res : JSON.stringify(res);
+    const msg = action + ' ' + id + ': ' + detail;
+    if ($('modelActionMsg')) $('modelActionMsg').textContent = msg;
+    showToast(msg);
     refresh();
   } catch(e) {
-    $('modelActionMsg').textContent = 'error: ' + (e.message || e);
+    const msg = 'error: ' + (e.message || e);
+    if ($('modelActionMsg')) $('modelActionMsg').textContent = msg;
+    showToast(msg);
+    if (e.status === 401) refresh();
   }
 }
 
 function renderModelCatalog(modelsBody) {
   const items = (modelsBody && modelsBody.data) || [];
   if (!items.length) { setHtmlIfChanged('modelCatalog', $('modelCatalog'), '<p class="muted">No models reported.</p>'); return; }
-  const head = ['Model', 'Provider', 'Capabilities', 'Sampling', 'Actions'];
-  const body = items.map(m => '<tr>' +
-    `<td class="mono">${esc(m.id)}</td><td>${esc(m.provider || '-')}</td>` +
-    `<td class="small">${esc((m.capabilities || []).join(', '))}</td>` +
-    `<td class="small mono">${esc(JSON.stringify(m.sampling || {}))}</td>` +
-    `<td class="small"><button class="secondary" onclick="modelAction('${esc(m.id)}','load')">Load</button> ` +
-    `<button class="secondary" onclick="modelAction('${esc(m.id)}','unload')">Unload</button></td></tr>`).join('');
+  const head = ['Model', 'Provider', 'Available', 'Capabilities', 'Context', 'Sampling', 'Actions'];
+  const body = items.map(m => {
+    const avail = m.available === true ? '<span class="badge live">yes</span>' : m.available === false ? '<span class="badge err">no</span>' : '<span class="badge unknown">unknown</span>';
+    const alias = m.alias_of ? `<div class="muted small">alias of ${esc(m.alias_of)}</div>` : '';
+    return '<tr>' +
+      `<td class="mono">${esc(m.id)}${alias}</td><td>${esc(m.provider || '-')}</td><td>${avail}</td>` +
+      `<td class="small">${esc((m.capabilities || []).join(', '))}</td>` +
+      `<td class="num">${fmtInt(m.context_length ?? m.max_model_len)}</td>` +
+      `<td class="small mono">${esc(JSON.stringify(m.sampling || {}))}</td>` +
+      `<td class="small"><button type="button" class="secondary" data-model-id="${esc(m.id || '')}" onclick="modelAction(this.dataset.modelId,'load')">Load</button> ` +
+      `<button type="button" class="secondary" data-model-id="${esc(m.id || '')}" onclick="modelAction(this.dataset.modelId,'unload')">Unload</button></td></tr>`;
+  }).join('');
   setHtmlIfChanged('modelCatalog', $('modelCatalog'), table(head, body) + '<p id="modelActionMsg" class="muted small"></p>');
 }
 
