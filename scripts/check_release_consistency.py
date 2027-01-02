@@ -13,6 +13,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 VERSION_RE = re.compile(r'^version\s*=\s*["\']([^"\']+)["\']', re.MULTILINE)
+INIT_VERSION_RE = re.compile(r'^__version__\s*=\s*["\']([^"\']+)["\']', re.MULTILINE)
 RELEASE_LINE_RE = re.compile(r"\*\*Current release:\s*`([^`]+)`\*\*")
 CHANGELOG_ENTRY_RE = re.compile(r"^##\s+(\d+\.\d+\.\d+[^\s]*)\s", re.MULTILINE)
 DOCKERFILE_REF_RE = re.compile(r"^\s*file:\s*(\S+)\s*$", re.MULTILINE)
@@ -42,6 +43,15 @@ def check(root: Path = ROOT) -> list[str]:
         problems.append("README.md is missing the '**Current release: `X.Y.Z`**' status line")
     elif readme_match.group(1) != version:
         problems.append(f"README.md current release is {readme_match.group(1)}; expected {version}")
+
+    init_file = root / "inference" / "__init__.py"
+    if init_file.is_file():
+        init_match = INIT_VERSION_RE.search(init_file.read_text(encoding="utf-8"))
+        init_version = init_match.group(1) if init_match else "missing"
+        if init_version != version:
+            problems.append(
+                f"inference/__init__.py __version__ is {init_version}; expected {version}"
+            )
 
     workflow = (root / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
     for dockerfile in DOCKERFILE_REF_RE.findall(workflow):

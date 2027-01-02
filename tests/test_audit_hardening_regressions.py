@@ -394,6 +394,103 @@ def test_system_stats_survives_malformed_slots(monkeypatch) -> None:
     assert result["slots"] == []
 
 
+def test_model_registry_matches_discovered_files_by_alias_route() -> None:
+    from inference import model_registry
+    from inference.model_registry import DiscoveredModel
+
+    entries = [
+        DiscoveredModel(
+            id="gemma-3-4b-it-Q4_K_M",
+            path="/models/gemma3-4b/gemma-3-4b-it-Q4_K_M.gguf",
+            size_bytes=123,
+            shards=("/models/gemma3-4b/gemma-3-4b-it-Q4_K_M.gguf",),
+            metadata={},
+        ),
+        DiscoveredModel(
+            id="nomic-embed-text-v1.5.Q8_0",
+            path="/models/nomic-embed-text/nomic-embed-text-v1.5.Q8_0.gguf",
+            size_bytes=45,
+            shards=("/models/nomic-embed-text/nomic-embed-text-v1.5.Q8_0.gguf",),
+            metadata={},
+        ),
+    ]
+    route = SimpleNamespace(upstream_model="nomic-embed-text")
+    matched = model_registry._match_discovered(entries, "nomic-embed-text", route)
+    assert matched is not None and matched.size_bytes == 45
+    matched_gemma = model_registry._match_discovered(
+        entries, "gemma3-4b", SimpleNamespace(upstream_model="gemma3-4b")
+    )
+    assert matched_gemma is not None and matched_gemma.size_bytes == 123
+
+
+def test_version_metadata_matches_release() -> None:
+    from inference import __version__
+    from scripts.check_release_consistency import read_version
+
+    assert __version__ == read_version()
+
+
+@pytest.mark.asyncio
+async def test_task_run_accounting_records_ocr_model_and_error_fields(monkeypatch) -> None:
+    from inference import runs as runs_mod
+    from inference import task_jobs
+
+    captured: list[dict] = []
+
+    async def fake_record(data, *, dedupe=False):
+        captured.append(data)
+        return data
+
+    monkeypatch.setattr(runs_mod, "arecord_run", fake_record)
+    manager = task_jobs.TaskManager()
+    failed = TaskJob(
+        id="job-failed",
+        kind="ocr",
+        status="failed",
+        model="",
+        error={"code": "OCR_ERROR", "message": "sidecar down", "retryable": True},
+    )
+    await manager._record_run(failed)
+    row = captured[-1]
+    assert row["model"] == "ocr"
+    assert row["error_code"] == "OCR_ERROR"
+    assert row["error_message"] == "sidecar down"
+
+
+def test_batch_cost_uses_local_zero_cost(monkeypatch) -> None:
+    import inference.scheduler as scheduler_mod
+    from inference.task_jobs import _route_task_model
+
+    route = SimpleNamespace(
+        id="local-chat",
+        provider="local",
+        capabilities=("chat", "embeddings"),
+        supports=lambda capability: capability in ("chat", "embeddings"),
+        upstream_model="local-chat",
+    )
+    runtime = SimpleNamespace(
+        config=SimpleNamespace(type="llamacpp"),
+        semaphore=None,
+    )
+    registry = SimpleNamespace(
+        routes={"local-chat": route},
+        route=lambda model: route if model in {"local-chat", ""} else None,
+        provider=lambda _name: runtime,
+    )
+    monkeypatch.setattr(scheduler_mod, "scheduler", SimpleNamespace(_registry=registry))
+    monkeypatch.setattr("inference.task_jobs._route_task_model", _route_task_model)
+    request = TaskRequest(
+        kind="batch",
+        input={
+            "steps": [
+                {"id": "c1", "kind": "chat", "model": "local-chat", "input": {"messages": []}}
+            ]
+        },
+    )
+    result = {"cost_known": True, "usage": {"billed_cost_usd": 0.0}}
+    assert billing.estimate_cost(request, "", result) == 0.0
+
+
 def test_embedding_batch_respects_backend_limit(monkeypatch) -> None:
     from tests.test_scheduler import FakeBackend
 
