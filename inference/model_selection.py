@@ -77,6 +77,28 @@ def benchmark_summary(*, limit: int = 500, tenant: str | None = None) -> list[di
     return sorted(result, key=lambda row: row["model"])
 
 
+def _profile_satisfies_capability(registry: Any, route: Any, capability: str) -> bool:
+    """Whether a semantic profile mapped to this route advertises capability."""
+    from inference.profiles import (
+        advertised_capabilities,
+        profile_for_capability,
+        profile_model_reference,
+    )
+
+    for profile in profile_for_capability(capability):
+        try:
+            reference = profile_model_reference(profile)
+            target = registry.route(reference)
+        except Exception:
+            target = None
+        if target is None or target.id != route.id:
+            continue
+        advertised = advertised_capabilities(profile, route.capabilities)
+        if capability in advertised:
+            return True
+    return False
+
+
 def select_model(capability: str, policy: str = "prefer_local", tenant: str | None = None) -> str:
     from inference.errors import InferenceError
     from inference.routing import normalize_policy
@@ -98,7 +120,10 @@ def select_model(capability: str, policy: str = "prefer_local", tenant: str | No
         "local_video",
     }
     for route in registry.routes.values():
-        if not route.supports(capability):
+        supports = route.supports(capability) or _profile_satisfies_capability(
+            registry, route, capability
+        )
+        if not supports:
             continue
         runtime = registry.provider(route.provider)
         if runtime is None:

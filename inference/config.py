@@ -513,15 +513,19 @@ class Settings:
             "complex_coding": {"role": "remote", "policy": "local_first"},
             "advanced_reasoning": {"role": "remote", "policy": "local_first"},
             "sensitive_private": {"role": "smaller", "policy": "local_only"},
+            "finance": {"profile": "finance", "policy": "local_first"},
         }
         doc = self.provider_document
         if doc is not None:
             for name, cfg in (doc.workloads or {}).items():
                 base = dict(defaults.get(name, {"role": "smaller", "policy": "local_first"}))
-                for k in ("role", "policy"):
+                for k in ("role", "policy", "profile"):
                     v = cfg.get(k)
                     if isinstance(v, str) and v.strip():
                         base[k] = v.strip()
+                if "profile" in base and base["profile"]:
+                    # A profile workload selects the profile target, not a role.
+                    base.pop("role", None)
                 defaults[name] = base
         return defaults
 

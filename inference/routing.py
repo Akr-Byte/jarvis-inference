@@ -112,18 +112,50 @@ def resolve_model_for_request(
     role: str | None = None,
     workload: str | None = None,
     policy: str | None = None,
+    profile: str | None = None,
 ) -> tuple[str | None, str, str | None, str | None]:
     """Return (model, policy, resolved_role, resolved_workload).
 
-    Precedence: explicit model > explicit role > workload role > None.
+    Precedence: explicit model > explicit profile > explicit role > workload
+    profile/role > None. A profile selects its configured gateway alias so
+    swapping the backing model remains a gateway-only configuration change.
     Policy precedence: explicit policy > workload policy > local_first.
     """
+    from inference.profiles import canonical_model_reference, resolve_profile
+
     workload_cfg = resolve_workload(workload)
     resolved_role = role or workload_cfg.get("role")
     resolved_policy = normalize_policy(policy or workload_cfg.get("policy") or "local_first")
+    resolved_profile_name = profile or workload_cfg.get("profile")
+
+    if resolved_profile_name:
+        if resolve_profile(resolved_profile_name) is None:
+            raise InferenceError(
+                "INVALID_PROFILE",
+                f"Unknown model profile '{resolved_profile_name}'",
+                False,
+                400,
+            )
 
     if model:
-        return model, resolved_policy, resolved_role, workload
+        return (
+            canonical_model_reference(model),
+            resolved_policy,
+            resolved_role,
+            workload,
+        )
+
+    if resolved_profile_name:
+        from inference.profiles import profile_model_reference
+
+        selected_profile = resolve_profile(resolved_profile_name)
+        assert selected_profile is not None
+        return (
+            profile_model_reference(selected_profile),
+            resolved_policy,
+            None,
+            workload,
+        )
 
     role_model = resolve_role_model(resolved_role) if resolved_role else None
     if role_model:
@@ -147,6 +179,18 @@ def resolve_model_for_request(
 
     # No explicit model/role: keep legacy default behavior.
     return None, resolved_policy, resolved_role, workload
+
+
+def resolve_profile_for_request(
+    *,
+    model: str | None = None,
+    profile: str | None = None,
+    workload: str | None = None,
+):
+    """Return the selected semantic profile, if any (see inference.profiles)."""
+    from inference.profiles import resolve_profile_for_request as _resolve
+
+    return _resolve(model=model, profile=profile, workload=workload)
 
 
 def explain_provider_locality(provider_type: str | None) -> bool | None:

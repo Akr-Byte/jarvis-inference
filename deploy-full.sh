@@ -51,7 +51,7 @@ if [[ "$BUILD_ENGINES" == "true" ]]; then
   echo "Building llama runtime image locally from modules/llama"
   docker build -t "${JARVIS_LLAMA_IMAGE:-ghcr.io/akr-byte/jarvis-llama:main}" modules/llama
 else
-  "${COMPOSE[@]}" "${PROFILES[@]}" pull llama-small-server llama-embed-server
+  "${COMPOSE[@]}" "${PROFILES[@]}" pull llama-small-server llama-finance-server llama-embed-server
 fi
 if [[ " ${PROFILES[*]} " == *"image-generation"* ]]; then
   sd_key="$(sed -n 's/^SD_SERVER_API_KEY=//p' .env | tail -n1 | tr -d '\r')"

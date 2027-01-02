@@ -67,14 +67,20 @@ class ModelManager:
         return ModelSpec(model, thinking=supports_thinking(model))
 
     def validate(self, model: str) -> ModelSpec:
-        resolved = settings.model_aliases.get(model, model)
+        from inference.profiles import canonical_model_reference
+
+        resolved = canonical_model_reference(model)
+        resolved = settings.model_aliases.get(resolved, resolved)
         return self._spec(resolved, settings.inference_models)
 
     def validate_chat(self, model: str) -> ModelSpec:
-        # Role aliases (providers.yaml `aliases:`) resolve to their concrete
-        # target here — the single gate every chat path funnels through —
-        # so alias requests validate against the target's concrete id.
-        resolved = settings.model_aliases.get(model, model)
+        # Role aliases (providers.yaml `aliases:`) and semantic profile
+        # selectors resolve to their concrete target here — the single gate
+        # every chat path funnels through.
+        from inference.profiles import canonical_model_reference
+
+        resolved = canonical_model_reference(model)
+        resolved = settings.model_aliases.get(resolved, resolved)
         return self._spec(resolved, settings.models)
 
     async def _fetch_models(self, backend: Any) -> tuple[set[str], set[str]]:

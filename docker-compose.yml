@@ -88,6 +88,55 @@ services:
       retries: 30
       start_period: 120s
 
+  # Dedicated finance assistant engine (always-on in the full deployment):
+  # Qwen3.5-4B Q4_K_M (~2.55GB weights), the only FINANCE profile model.
+  llama-finance-server:
+    image: ${JARVIS_LLAMA_IMAGE:-ghcr.io/akr-byte/jarvis-llama:main}
+    container_name: jarvis-llama-finance-server
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 30s
+    ports:
+      - "127.0.0.1:8089:8080"
+    volumes:
+      - ${MODEL_DIRECTORY:?Set MODEL_DIRECTORY to an absolute host path}:/models:ro
+    # Observed isolated eval: ~3.4GiB RSS (32K ctx, 1 slot), 8 threads.
+    cpus: ${FINANCE_CPUS:-8}
+    mem_limit: ${FINANCE_MEMORY:-8g}
+    pids_limit: 256
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      - LLAMACPP_SLEEP_IDLE_SECONDS=${LLAMACPP_SLEEP_IDLE_SECONDS:-0}
+      - LLAMA_MODEL_PATH=/models
+      - LLAMA_MODEL=${FINANCE_MODEL:-/models/qwen3.5-4b/Qwen3.5-4B-Q4_K_M.gguf}
+      - LLAMA_ALIAS=qwen3.5-4b
+      - LLAMA_CTX_SIZE=${FINANCE_CTX_SIZE:-32768}
+      - LLAMACPP_PARALLEL=1
+      - LLAMACPP_KV_UNIFIED=true
+      - LLAMACPP_THREADS=${FINANCE_THREADS:-8}
+      - LLAMACPP_BATCH_THREADS=${FINANCE_THREADS:-8}
+      - LLAMACPP_BATCH_SIZE=1024
+      - LLAMACPP_UBATCH_SIZE=512
+      - LLAMACPP_GPU_LAYERS=0
+      - LLAMACPP_CACHE_PROMPT=true
+      - LLAMACPP_CACHE_RAM_MIB=${FINANCE_CACHE_RAM_MIB:-512}
+      - LLAMACPP_CACHE_REUSE=256
+      - LLAMACPP_CACHE_TYPE_K=q8_0
+      - LLAMACPP_CACHE_TYPE_V=q8_0
+      - LLAMACPP_FLASH_ATTENTION=true
+      - LLAMACPP_JINJA=true
+      - LLAMACPP_METRICS=true
+      - LLAMACPP_MLOCK=false
+      - LLAMACPP_REASONING_FORMAT=none
+      - LLAMACPP_REASONING=off
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://127.0.0.1:8080/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 180s
+
   # Dedicated local embedding engine. Model weights stay on MODEL_DIRECTORY.
   llama-embed-server:
     image: ${JARVIS_LLAMA_IMAGE:-ghcr.io/akr-byte/jarvis-llama:main}

@@ -31,6 +31,7 @@ local model backend (Ollama, or an optional llama.cpp server) and speaks the Ope
 - [Install](#install)
 - [Configuration](#configuration)
 - [Production and constrained-host profiles](#production-and-constrained-host-profiles)
+- [Finance profile](#finance-profile)
 - [Queueing and CPU-only operation](#queueing-and-cpu-only-operation)
 - [Embedding efficiency](#embedding-efficiency)
 - [Reasoning models](#reasoning-models)
@@ -55,6 +56,8 @@ inference engine:
   reasoning content.
 - `POST /v1/embeddings` — embedding generation with batched backend submission.
 - `GET /v1/models` — model listing for the configured registry.
+- `GET /v1/profiles` and `/v1/profiles/{id}` — semantic model profiles and their capabilities/response schemas (including `FINANCE`).
+- `POST /v1/finance/tables/parse` — deterministic parsing of supplied markdown/CSV/TSV/aligned financial tables into extraction-schema rows.
 - `GET /v1/capabilities` — capability advertisement for clients.
 - `GET /v1/inference/status` — in-process inference/runtime status.
 - `GET /v1/runtime/status` and `/v1/runtime/capabilities` — authenticated engine process state and
@@ -263,6 +266,8 @@ Provider behavior:
   and provider ownership remain available in `/v1/capabilities` and `/v1/providers`.
 - Model `capabilities` use a canonical vocabulary: `chat`, `streaming`, `embeddings`, `tools`,
   `structured_output`, `vision`, `image_generation`, `audio_speech`, `audio_transcription`.
+  Semantic profiles (such as `FINANCE`) advertise profile-scoped capabilities filtered by their
+  mapped model route's capabilities; see [Finance profile](#finance-profile).
   Provider-specific aliases such as `function_calling`, `json_mode`, `image`, `tts` and `stt` are
   normalized when the provider document is parsed, including fallback compatibility checks, so
   clients always see the same names.
@@ -469,6 +474,7 @@ Both profiles preserve:
 Configured models:
 
 - `gemma3-4b` — default automation model (Gemma-3-4B Q4_K_M, native 128K context, reasoning off; llama-small-server)
+- `finance` alias / `FINANCE` profile — Qwen3.5-4B Q4_K_M on the dedicated full-deployment `llama-finance-server` (no cross-model fallback); see [Finance profile](#finance-profile)
 - `nemotron-30b-a3b` — on-demand coding model (MoE, compose profile `moe`; llama-moe-server)
 - `qwen3:1.7b`, `qwen3:4b`, `qwen3:8b` — optional legacy Ollama profiles, not loaded by default
 - embeddings — `nomic-embed-text` dedicated engine with `mean` pooling
@@ -499,6 +505,38 @@ curl -s -H "Authorization: Bearer $INFERENCE_API_KEY" http://127.0.0.1:8080/read
 
 Nomic embeddings are included as a separate, always-on service in both canonical deployments. The
 engine uses its own bounded CPU/memory budget and model file under `MODEL_DIRECTORY`.
+
+## Finance profile
+
+`FINANCE` is a semantic profile layered over the existing model-route registry. It maps **only** to
+**Qwen3.5-4B Q4_K_M** on the dedicated full-deployment `llama-finance-server` engine (no Gemma or
+other-model fallback). If the finance engine is unavailable, FINANCE requests fail closed rather
+than silently using another model. `config/providers.lightweight.yaml` has no second chat engine,
+so it declares the same Qwen3.5-4B finance route without a fallback: finance is unavailable there
+unless a finance engine is provided. Requests use the existing scheduler, queue, concurrency
+limits, memory admission, timeouts, circuit breaker and lifecycle.
+
+Discover and use it through the existing interfaces:
+
+```bash
+curl -sS http://127.0.0.1:8080/v1/profiles -H "Authorization: Bearer $INFERENCE_API_KEY"
+curl -sS http://127.0.0.1:8080/v1/chat/completions \
+  -H "Authorization: Bearer $INFERENCE_API_KEY" -H 'Content-Type: application/json' \
+  -d '{"model":"FINANCE","messages":[{"role":"user","content":"Explain supplied revenue of 100."}]}'
+```
+
+Selectors are `model: "FINANCE"`/`"finance"`, `profile: "FINANCE"`, or `workload: "finance"`.
+Capability-based routing resolves finance semantic capabilities to the profile's mapped route.
+The profile injects finance safety guardrails (untrusted supplied data, no fabricated figures or
+citations, explicit missing/contradictory evidence, no guaranteed returns, read-only approach to
+authoritative financial records) and provides validated JSON schemas (`finance_analysis`,
+`financial_extraction`). Qwen3.5-4B is the stronger 4B baseline found in evaluation; neither it nor
+Gemma 3 4B is a validated financial expert, and deterministic WealthOS
+accounting/valuation/FX/tax/Zakat services remain authoritative. See
+[docs/FINANCE_PROFILE.md](docs/FINANCE_PROFILE.md) for full scope, API examples, safety boundary,
+evaluation suite (`scripts/eval_finance.py` + `benchmarks/finance/cases.json`) and model-swap guide,
+and [docs/FINANCE_EVALUATION_RESULTS.md](docs/FINANCE_EVALUATION_RESULTS.md) for the recorded
+baseline, comparison and 4B-candidate benchmark results.
 
 ## Image generation and OCR
 

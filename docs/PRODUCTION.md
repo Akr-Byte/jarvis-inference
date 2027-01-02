@@ -32,6 +32,7 @@ export MODEL_DIRECTORY="$HOME/models"
 ./deploy-full.sh
 ```
 
+The full deployment includes the dedicated `llama-finance-server` (Qwen3.5-4B) for FINANCE.
 Optional capabilities can be enabled explicitly:
 
 ```bash
@@ -41,6 +42,9 @@ Optional capabilities can be enabled explicitly:
 ## Resource and security policy
 
 - Model weights remain on persistent host storage and are mounted read-only.
+- The semantic `FINANCE` profile maps only to Qwen3.5-4B on the dedicated full-deployment
+  `llama-finance-server` with no cross-model fallback; lightweight has no finance engine and fails
+  closed for FINANCE rather than using Gemma (see [FINANCE_PROFILE.md](FINANCE_PROFILE.md)).
 - Each service has CPU, memory and PID ceilings; limits are ceilings, not reservations.
 - Gateway queues, concurrency, request timeouts, circuit breakers and graceful shutdown are bounded.
 - OCR is a single-worker sidecar with upload and image-dimension limits.

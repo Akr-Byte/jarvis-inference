@@ -10,6 +10,8 @@
 services:
   llama-small-server:
     cpuset: "0-7"
+  llama-finance-server:
+    cpuset: "8-15"
   llama-moe-server:
     cpuset: "8-15"
   llama-coder-server:

@@ -132,6 +132,42 @@ def _apply_think_strip(result: dict[str, object]) -> None:
             message["content"] = _strip_empty_think(content if isinstance(content, str) else "")
 
 
+def _repair_messages(
+    messages: list[object], result: dict[str, object], instruction: str
+) -> list[dict[str, object]]:
+    """Build a role-alternating repair conversation.
+
+    Strict chat templates (for example Gemma's) reject consecutive user
+    messages. Include the rejected assistant turn before appending the repair
+    user instruction; if the conversation already ends with an assistant turn,
+    append the user instruction directly.
+    """
+    out = [dict(item) if isinstance(item, dict) else item for item in messages]
+    last_role = str(out[-1].get("role") or "") if out and isinstance(out[-1], dict) else ""
+    if last_role != "assistant":
+        choices = result.get("choices") or []
+        message: dict[str, object] = {}
+        if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+            raw_message = choices[0].get("message")
+            if isinstance(raw_message, dict):
+                message = raw_message
+        content = message.get("content")
+        tool_calls = message.get("tool_calls")
+        assistant: dict[str, object] = {
+            "role": "assistant",
+            "content": (
+                content
+                if isinstance(content, str) and content
+                else ("" if isinstance(tool_calls, list) and tool_calls else "[empty response]")
+            ),
+        }
+        if isinstance(tool_calls, list) and tool_calls:
+            assistant["tool_calls"] = tool_calls
+        out.append(assistant)
+    out.append({"role": "user", "content": instruction})
+    return out
+
+
 async def _chat_frontier(
     body: dict[str, object],
     *,
@@ -175,9 +211,10 @@ async def _chat_frontier(
             + ". If calling a tool, emit valid tool_calls with JSON arguments matching "
             "the function schema; honor tool_choice."
         )
+    strict_profile = bool(body.get("__jarvis_profile"))
+    remaining_problems = list(problems)
     if instruction:
-        msgs.append({"role": "user", "content": instruction})
-        repair_body["messages"] = msgs
+        repair_body["messages"] = _repair_messages(msgs, result, instruction)
         repair_body.pop("request_id", None)
         repair_body.pop("stream_options", None)
         repair_body["stream"] = False
@@ -198,13 +235,29 @@ async def _chat_frontier(
             )
             _apply_think_strip(retried)
             _sanitize_structured_output(body, retried)
-            # Re-validate the self-repair; only return it if it's actually clean.
+            # Re-validate the self-repair; only return it if it's actually clean
+            # (profile requests fail closed on any remaining validation problem).
             retried_problems = _frontier_output_problems(body, retried)
-            return (
-                retried if not retried_problems or len(retried_problems) < len(problems) else result
-            )
+            if not retried_problems or (
+                not strict_profile and len(retried_problems) < len(problems)
+            ):
+                return retried
+            remaining_problems = retried_problems
         except InferenceError:
-            return result
+            if strict_profile:
+                raise
+    if strict_profile:
+        code = (
+            "STRUCTURED_OUTPUT_INVALID"
+            if _has_structured_output(body)
+            else "MODEL_RESPONSE_INVALID"
+        )
+        raise InferenceError(
+            code,
+            "model response failed validation after repair: " + "; ".join(remaining_problems[:8]),
+            False,
+            502,
+        )
     return result
 
 

@@ -1,0 +1,88 @@
+name: Finance profile evaluation
+
+on:
+  schedule:
+    # Nightly opt-in run; disabled unless FINANCE_EVAL_ENABLED == 'true'.
+    - cron: "15 3 * * *"
+  workflow_dispatch:
+    inputs:
+      base_url:
+        description: "Gateway base URL including /v1 (optional; defaults to FINANCE_EVAL_BASE_URL variable)"
+        required: false
+        type: string
+      model:
+        description: "Profile/model selector (default FINANCE)"
+        required: false
+        default: "FINANCE"
+        type: string
+      strict:
+        description: "Fail the job when any deterministic fixture check fails"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  finance-eval:
+    # Opt-in nightly job. Manual dispatch always runs; scheduled runs require
+    # the repository/environment variable FINANCE_EVAL_ENABLED=true.
+    if: github.event_name == 'workflow_dispatch' || vars.FINANCE_EVAL_ENABLED == 'true'
+    runs-on: ${{ vars.FINANCE_EVAL_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: "3.11"
+      - name: Install evaluation dependencies
+        run: bash scripts/ci_pip_install.sh -e '.[dev]'
+      - name: Run Finance evaluation suite
+        env:
+          INFERENCE_BASE_URL: ${{ inputs.base_url || vars.FINANCE_EVAL_BASE_URL }}
+          INFERENCE_API_KEY: ${{ secrets.FINANCE_EVAL_API_KEY }}
+          FINANCE_EVAL_ADMIN_KEY: ${{ secrets.FINANCE_EVAL_ADMIN_KEY }}
+          FINANCE_EVAL_MODEL: ${{ inputs.model || vars.FINANCE_EVAL_MODEL || 'FINANCE' }}
+          FINANCE_EVAL_STRICT: ${{ inputs.strict || vars.FINANCE_EVAL_STRICT || 'false' }}
+          PYTHONPATH: ${{ github.workspace }}
+        run: |
+          set -euo pipefail
+          if [ -z "${INFERENCE_BASE_URL:-}" ]; then
+            echo "INFERENCE_BASE_URL / FINANCE_EVAL_BASE_URL is not configured" >&2
+            exit 2
+          fi
+          args=(--output finance-eval.json)
+          if [ "${FINANCE_EVAL_STRICT}" = "true" ]; then
+            args+=(--strict)
+          fi
+          python scripts/eval_finance.py "${args[@]}"
+      - name: Record evaluation summary
+        if: always()
+        run: |
+          if [ -f finance-eval.json ]; then
+            python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          report = json.load(open("finance-eval.json", encoding="utf-8"))
+          summary = report.get("summary", {})
+          metadata = report.get("metadata", {})
+          profile = metadata.get("profile") or {}
+          model = metadata.get("model") or {}
+          resources = metadata.get("resources") or {}
+          print("## FINANCE profile evaluation")
+          print(f"- Pass rate: {summary.get('passed')}/{summary.get('total')} ({summary.get('pass_rate')})")
+          print(f"- Latency seconds: {summary.get('latency_seconds')}")
+          print(f"- Model: {model.get('id')} quantization={model.get('quantization')} context={model.get('effective_context_limit')}")
+          print(f"- Profile target: {profile.get('model')} route={profile.get('route_reference')}")
+          print(f"- Host memory available (GiB): {resources.get('host_memory_available_gb')} cpu_count={resources.get('cpu_count')}")
+          print(f"- Failure modes: {summary.get('failure_modes')}")
+          PY
+          fi
+      - name: Upload evaluation report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: finance-eval-${{ github.sha }}
+          path: finance-eval.json
+          if-no-files-found: warn
+          retention-days: 30

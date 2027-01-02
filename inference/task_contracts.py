@@ -86,6 +86,7 @@ class TaskRequest(BaseModel):
     kind: TaskKind
     model: str | None = None
     model_role: Literal["smaller", "coding", "remote"] | None = None
+    profile: str | None = None
     workload: str | None = None
     input: dict[str, Any]
     constraints: TaskConstraints = Field(default_factory=TaskConstraints)

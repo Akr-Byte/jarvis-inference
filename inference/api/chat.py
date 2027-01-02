@@ -41,6 +41,7 @@ from inference.api.streaming import (
     _EmptyThinkFilter,
     _frontier_output_problems,
     _has_structured_output,
+    _repair_messages,
     _sanitize_structured_output,
     _stream_content_chunk,
     _strip_empty_think,
@@ -126,23 +127,37 @@ async def chat(
         **_attribution_headers(request),
     }
     body = payload.model_dump(exclude_none=True)
-    # Optional role/workload routing (additive). Explicit model wins.
-    from inference.routing import resolve_model_for_request
+    # Optional profile/role/workload routing (additive). Explicit model wins.
+    from inference.profiles import apply_profile_guardrails
+    from inference.routing import resolve_model_for_request, resolve_profile_for_request
 
+    original_model = body.get("model")
+    requested_profile = body.get("profile")
     resolved_model, routing_policy, resolved_role, resolved_workload = resolve_model_for_request(
-        model=body.get("model"),
+        model=original_model,
         role=body.get("model_role") or body.get("role"),
         workload=body.get("workload"),
         policy=body.get("routing_policy") or body.get("policy"),
+        profile=requested_profile if isinstance(requested_profile, str) else None,
+    )
+    selected_profile = resolve_profile_for_request(
+        model=original_model if isinstance(original_model, str) else None,
+        profile=requested_profile if isinstance(requested_profile, str) else None,
+        workload=resolved_workload,
     )
     body["model"] = resolved_model or settings.default_model
+    if selected_profile is not None:
+        body = apply_profile_guardrails(selected_profile, body)
+        body["__jarvis_profile"] = selected_profile.name
     body.pop("model_role", None)
     body.pop("routing_policy", None)
     body.pop("workload", None)
+    body.pop("profile", None)
     # Preserve legacy field name 'policy' only if it wasn't meant for routing; keep harmless.
     request.state.routing_policy = routing_policy
     request.state.model_role = resolved_role
     request.state.workload = resolved_workload
+    request.state.profile = selected_profile.name if selected_profile is not None else None
     # `developer` is an OpenAI alias for `system`; normalize to `system` so
     # backends whose chat template only knows `system` accept it.
     for _msg in body.get("messages") or []:
@@ -627,6 +642,8 @@ async def _stream_structured_buffered(
     out_content = full_content
     out_tool_calls = tool_calls
     out_finish = finish_reason or "stop"
+    strict_profile = bool(body.get("__jarvis_profile"))
+    remaining_problems = list(problems)
     if problems:
         # Single self-retry for structured output (buffered streaming).
         # NOT gated on include_usage: SDK clients routinely request usage,
@@ -636,8 +653,21 @@ async def _stream_structured_buffered(
         msgs = list(msgs_obj) if isinstance(msgs_obj, (list, tuple)) else []
         instruction = frontier.structured_output_repair_instruction(body, problems)  # type: ignore[arg-type]
         if instruction:
-            msgs.append({"role": "user", "content": instruction})
-            repair_body["messages"] = msgs
+            repair_body["messages"] = _repair_messages(
+                msgs,
+                {
+                    "choices": [
+                        {
+                            "message": {
+                                "role": "assistant",
+                                "content": full_content,
+                                **({"tool_calls": tool_calls} if tool_calls else {}),
+                            }
+                        }
+                    ]
+                },
+                instruction,
+            )
             repair_body.pop("request_id", None)
             repair_body.pop("stream_options", None)
             repair_body["stream"] = False
@@ -659,7 +689,13 @@ async def _stream_structured_buffered(
                 _apply_think_strip(retried)
                 _sanitize_structured_output(body, retried)
                 retried_problems = _frontier_output_problems(body, retried)  # type: ignore[arg-type]
-                if not retried_problems or len(retried_problems) < len(problems):
+                if retried_problems:
+                    remaining_problems = list(retried_problems)
+                else:
+                    remaining_problems = []
+                if not retried_problems or (
+                    not strict_profile and len(retried_problems) < len(problems)
+                ):
                     rchoices = retried.get("choices") or []  # type: ignore[union-attr]
                     repaired_content = ""
                     repaired_tools: list[object] = []
@@ -682,6 +718,26 @@ async def _stream_structured_buffered(
                         usage = ru
             except InferenceError:
                 pass
+    if strict_profile and remaining_problems:
+        code = "STRUCTURED_OUTPUT_INVALID"
+        lease.terminal_status = "error"
+        lease.error_code = code
+        yield format_sse_frame(
+            json.dumps(
+                {
+                    "error": {
+                        "code": code,
+                        "message": "model response failed validation after repair: "
+                        + "; ".join(remaining_problems[:8]),
+                        "retryable": False,
+                        "request_id": request_id,
+                        **({"correlation_id": correlation_id} if correlation_id else {}),
+                    }
+                }
+            )
+        )
+        yield format_sse_frame("[DONE]")
+        return
     # Emit: role chunk, content chunk(s), finish chunk, optional usage, [DONE].
     yield format_sse_frame(
         json.dumps(
