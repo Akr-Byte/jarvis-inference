@@ -1742,11 +1742,15 @@ class TaskManager:
             wall = 0.0
             if job.started_at is not None and job.completed_at is not None:
                 wall = max(0.0, (job.completed_at - job.started_at).total_seconds())
+            error_info = job.error if isinstance(job.error, dict) else {}
+            error_code = error_info.get("code")
+            error_message = error_info.get("message")
+            model_name = job.model or ("ocr" if job.kind == "ocr" else "batch")
             await arecord_run(
                 {
                     "run_id": job.id,
                     "request_id": job.id,
-                    "model": job.model or "batch",
+                    "model": model_name,
                     "provider": job.provider or "multi",
                     "kind": job.kind,
                     "status": job.status,
@@ -1762,6 +1766,9 @@ class TaskManager:
                     "wall_seconds": round(wall, 4),
                     "estimated_cost_usd": usage.estimated_cost_usd,
                     "billed_cost_usd": usage.billed_cost_usd,
+                    "error_code": error_code,
+                    "error_message": error_message,
+                    "error": error_message or error_code,
                     "usage": usage.model_dump(mode="json"),
                 },
                 dedupe=True,

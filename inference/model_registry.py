@@ -12,7 +12,7 @@ from inference.gguf import read_metadata
 from inference.models import model_manager
 
 SPLIT_SUFFIX = re.compile(r"^(?P<base>.+)-(?P<index>\d{5})-of-(?P<count>\d{5})$")
-QUANT = re.compile(r"(?i)(IQ[1-6]_[A-Z0-9]+|Q[2-8]_[A-Z0-9]+|F16|F32|BF16)")
+QUANT = re.compile(r"(?i)(IQ[1-6]_[A-Z0-9_]+|Q[2-8]_[A-Z0-9_]+|F16|F32|BF16)")
 
 # A short TTL avoids repeating a full rglob+stat on every status/metadata
 # request while still noticing models added or removed during operation.
@@ -113,12 +113,44 @@ def _estimated_memory_bytes(runtime_state: dict[str, object], model_id: str) -> 
         return None
 
 
+def _normalized_name(value: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", value.lower())
+
+
+def _match_discovered(
+    discovered: list[DiscoveredModel], model_id: str, route: object | None
+) -> DiscoveredModel | None:
+    upstream = getattr(route, "upstream_model", None)
+    candidates = [
+        _normalized_name(value)
+        for value in (
+            model_id,
+            upstream if isinstance(upstream, str) else "",
+        )
+        if value
+    ]
+    candidates = [candidate for candidate in candidates if candidate]
+    for entry in discovered:
+        names = [
+            _normalized_name(entry.id),
+            _normalized_name(Path(entry.path).name),
+        ]
+        for candidate in candidates:
+            if any(name.startswith(candidate) or candidate in name for name in names):
+                return entry
+    return None
+
+
 def model_details(model_id: str) -> dict[str, object] | None:
     from inference.llamacpp_runtime import runtime
 
     registered = model_id in settings.inference_models
-    discovered = {model.id: model for model in discover_gguf()}
+    all_discovered = discover_gguf()
+    discovered = {model.id: model for model in all_discovered}
     disk_model = discovered.get(model_id)
+    route = settings.model_routes.get(model_id)
+    if disk_model is None:
+        disk_model = _match_discovered(all_discovered, model_id, route)
     configured_path = settings.llamacpp_model_map.get(model_id)
     if configured_path:
         path = Path(configured_path).expanduser()
@@ -157,7 +189,6 @@ def model_details(model_id: str) -> dict[str, object] | None:
     architecture = str(metadata.get("general.architecture") or "llama")
     context_capability = metadata.get(f"{architecture}.context_length")
     runtime_state = runtime.status()
-    route = settings.model_routes.get(model_id)
     route_ctx = route.context_length if route is not None else None
     effective_context = (
         min(settings.max_context_length, route_ctx) if route_ctx else settings.max_context_length

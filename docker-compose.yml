@@ -514,6 +514,8 @@ services:
       # mount the gateway silently starts in single-provider mode (a bare
       # `docker compose up` used to drop it). The overlay files keep working.
       - ${INFERENCE_PROVIDERS_CONFIG_HOST:-./config/providers.yaml}:/etc/jarvis/providers.yaml:ro
+      # Read-only model tree for metadata/discovery endpoints (no execution here).
+      - ${MODEL_DIRECTORY:?Set MODEL_DIRECTORY to an absolute host path}:/models:ro
     logging:
       driver: json-file
       options:
@@ -557,6 +559,7 @@ services:
       WHISPER_SERVER_API_KEY: ${WHISPER_SERVER_API_KEY:-}
       WHISPER_TIMEOUT_SECONDS: ${WHISPER_TIMEOUT_SECONDS:-1800}
       INFERENCE_PROVIDERS_CONFIG: /etc/jarvis/providers.yaml
+      MODEL_DIRECTORY: /models
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/ready', timeout=3)"]
       interval: 15s

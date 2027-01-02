@@ -292,7 +292,12 @@ def _service_version() -> str:
     try:
         return package_version("jarvis-inference")
     except PackageNotFoundError:
-        return "0.0.0.dev0"
+        try:
+            from inference import __version__
+
+            return __version__
+        except Exception:
+            return "0.0.0.dev0"
 
 
 def _collect_system_stats_uncached() -> dict:

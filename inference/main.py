@@ -319,11 +319,16 @@ def _http_code(status: int) -> str:
 
 
 def _app_version() -> str:
-    """Track the installed package version instead of a hardcoded drift (GW-9)."""
+    """Track the packaged version, falling back to source metadata in images."""
     try:
         return package_version("jarvis-inference")
     except PackageNotFoundError:
-        return "0.0.0.dev0"
+        try:
+            from inference import __version__
+
+            return __version__
+        except Exception:
+            return "0.0.0.dev0"
 
 
 class RateLimitMiddleware:

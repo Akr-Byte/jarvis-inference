@@ -8,6 +8,8 @@
 - API/security: admin key now authenticates; shared-key admin separation enforced on runs/stats/tasks/operator routes; structured-output repair respects routing policy/tenant attribution and no longer forwards `request_id`; auth gate rejects unauthenticated requests before body parsing; upload body limits work per endpoint with streamed file forwarding; consistent OpenAI error envelopes and `Retry-After`; malformed tool/schema inputs return 400 instead of 500; verified tenant attribution on failures.
 - Clients/modules: Anthropic/Gemini multi-tool message translation, frontier schema validation edge cases, local video pooled HTTP client/catalog, hosted video health/cancel behavior, whisper non-blocking transcription, TTS timeout handling, embedding-server idle refresh, WAN worker auth/body cap, and deployment `.env` model directory handling.
 
+- Runtime/deploy: gateway containers now mount the read-only model tree for metadata discovery (`MODEL_DIRECTORY=/models`), model metadata matches discovered GGUF files by route/upstream alias, packaged version is reported inside the image (`inference.__version__` kept in sync by release checks), batch task cost resolves local zero-cost routes, and task run records include failed-task error fields and OCR model attribution.
+
 ### Added
 - Per-provider `max_batch_size` embedding batch limit (documented for the accelerated ONNX route).
 

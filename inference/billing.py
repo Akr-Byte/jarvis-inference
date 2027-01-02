@@ -103,14 +103,15 @@ def estimate_cost(
                 "reranking",
             }:
                 return None
+            explicit_child_model = step.get("model") or (model if model else None)
             child = TaskRequest(
                 kind=step["kind"],
-                model=step.get("model") or model,
+                model=explicit_child_model,
                 input=step.get("input") or {},
                 constraints=request.constraints.model_copy(),
             )
             child_model = child.model
-            if child_model is None and registry is not None:
+            if not child_model and registry is not None:
                 from inference.task_jobs import _route_task_model
 
                 child_model = _route_task_model(child)

@@ -187,7 +187,7 @@ read-only at `/models`. Highlights:
 | `LLAMACPP_MODEL` † / `LLAMACPP_ALIAS` † | `~/models/gemma3-4b/gemma-3-4b-it-Q4_K_M.gguf` / `gemma3-4b` | Native managed mode GGUF file or first split shard, and public model ID. |
 | `LLAMA_MODEL` † | `/models/gemma3-4b/gemma-3-4b-it-Q4_K_M.gguf` | Containerized engine's GGUF path **inside** the container (`/models/...`). Empty auto-selects the first GGUF; pin it to skip incompatible or split models. |
 | `LLAMACPP_MODEL_MAP` | *(empty)* | Optional `id=/path/model.gguf;id2=/path/other.gguf` profiles for managed model switching. |
-| `MODEL_DIRECTORY` † | `~/models` | Host directory mounted at `/models` in the engine container; also the recursive scan root for native managed mode. `~` is expanded to the OS home. |
+| `MODEL_DIRECTORY` | `~/models` | Host directory mounted at `/models` in engine and gateway containers; also the recursive scan root for native managed mode. `~` is expanded to the OS home; Compose sets `/models` inside the gateway. |
 | `LLAMACPP_THREADS` † / `LLAMACPP_BATCH_THREADS` † | physical cores | Generation and prompt-processing CPU threads; defaults avoid SMT oversubscription. |
 | `LLAMACPP_BATCH_SIZE` † / `LLAMACPP_UBATCH_SIZE` † | `1024` / `1024` | llama.cpp logical batch and micro-batch; larger values trade memory for prefill throughput. |
 | `LLAMACPP_PARALLEL` † | `4` | llama-server slots; keep `MAX_CONCURRENT_REQUESTS <= LLAMACPP_PARALLEL`. |

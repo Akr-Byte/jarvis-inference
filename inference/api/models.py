@@ -428,7 +428,12 @@ async def inference_status(
     try:
         ver = package_version("jarvis-inference")
     except PackageNotFoundError:
-        ver = "0.0.0.dev0"
+        try:
+            from inference import __version__
+
+            ver = __version__
+        except Exception:
+            ver = "0.0.0.dev0"
     import asyncio
 
     return {

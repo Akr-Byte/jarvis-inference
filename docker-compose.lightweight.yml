@@ -217,6 +217,7 @@ services:
       - /tmp:size=128m,noexec,nosuid
     volumes:
       - ${INFERENCE_PROVIDERS_CONFIG_HOST:-./config/providers.lightweight.yaml}:/etc/jarvis/providers.yaml:ro
+      - ${MODEL_DIRECTORY:?Set MODEL_DIRECTORY to an absolute host path}:/models:ro
     logging:
       driver: json-file
       options:
@@ -253,6 +254,7 @@ services:
       SD_CORS_ORIGIN: "${SD_CORS_ORIGIN:-http://sd-server:8080}"
       SD_CORS_ORIGINS: "${SD_CORS_ORIGINS:-http://127.0.0.1:8095,http://sd-server:8080}"
       INFERENCE_PROVIDERS_CONFIG: /etc/jarvis/providers.yaml
+      MODEL_DIRECTORY: /models
 
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/ready', timeout=3)"]
