@@ -180,7 +180,7 @@ read-only at `/models`. Highlights:
 | `QUEUE_TIMEOUT_SECONDS` | `300` | Waiting time before an unslotted request is rejected. |
 | `EMBEDDING_TIMEOUT_SECONDS` | `30` | Embedding request timeout. |
 | `CHAT_TIMEOUT_SECONDS` | `1800` | Non-streaming chat timeout (env-honored; code default 1800). |
-| `STREAM_TIMEOUT_SECONDS` | `600` | Maximum wait for the next upstream streaming chunk (idle timeout); total generation may run longer while chunks continue arriving. |
+| `STREAM_TIMEOUT_SECONDS` | `1800` | Maximum wait for the next upstream streaming chunk (idle timeout); total generation may run longer while chunks continue arriving. |
 | `SHUTDOWN_TIMEOUT_SECONDS` | `30` | Graceful-shutdown bound for the scheduler. |
 | `MODEL_REFRESH_SECONDS` | `15` | Model-state refresh cadence. |
 | `CIRCUIT_FAILURE_THRESHOLD` / `CIRCUIT_RECOVERY_SECONDS` | `3` / `15` | Circuit breaker thresholds. |
@@ -256,7 +256,11 @@ Provider behavior:
   `/v1/providers` shows each provider's `required` flag, and `/v1/models` still lists every
   configured route regardless of its runtime availability.
 - `timeout_seconds` bounds a provider request; `connect_timeout_seconds` bounds connection setup
-  for Ollama, llama.cpp, and OpenAI-compatible providers. Both can be set per provider.
+  for Ollama, llama.cpp, and OpenAI-compatible providers. Every active provider in the shipped
+  configs declares explicit positive timeouts; effective values are exposed in `/v1/providers`.
+- Heavy `qwen3-coder-30b-a3b` / `ik` routing is disabled on CPU-only hosts: the coding/big_coding
+  roles point to the active small Gemma model, and the coder container is not part of the default
+  stack.
   `max_batch_size` (optional, default 32 for embedding providers) bounds embedding inputs per
   upstream request; set it to 8 for the accelerated ONNX embedding route.
 - Admin/operator endpoints use the shared key, the optional `INFERENCE_ADMIN_API_KEY`, or insecure

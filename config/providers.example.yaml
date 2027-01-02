@@ -16,12 +16,12 @@ providers:
     base_url: http://llama-small-server:8080
     # required defaults to true; a required provider gates /ready unless every
     # route it serves has a usable, capability-compatible fallback.
-    # required: true
-    # timeout_seconds: 300
-    # connect_timeout_seconds: 10
-    # max_concurrency: 1
-    # circuit_failure_threshold: 3
-    # circuit_recovery_seconds: 15
+    required: true
+    max_concurrency: 2
+    timeout_seconds: 1800
+    connect_timeout_seconds: 10
+    circuit_failure_threshold: 3
+    circuit_recovery_seconds: 15
 
   # Dedicated FINANCE engine (full deployment):
   # Qwen3.5-4B Q4_K_M (~2.55GB weights). FINANCE requests route only here
@@ -31,6 +31,8 @@ providers:
     base_url: http://llama-finance-server:8080
     required: false
     max_concurrency: 1
+    timeout_seconds: 1800
+    connect_timeout_seconds: 10
 
   # Dedicated local embedding engine (docker-compose.yml / lightweight profile).
   embed:
@@ -38,6 +40,8 @@ providers:
     base_url: http://llama-embed-server:8080
     required: false
     max_concurrency: 4
+    timeout_seconds: 30
+    connect_timeout_seconds: 5
 
   # Optional sd-server image passthrough (single loaded checkpoint).
   sd:
@@ -45,6 +49,8 @@ providers:
     base_url: http://sd-server:8080
     required: false
     max_concurrency: 1
+    timeout_seconds: 600
+    connect_timeout_seconds: 10
     # sd-server rejects unauthenticated calls (incl. the gateway's
     # /health probe) when SD_SERVER_API_KEY is set on it; without this
     # the provider shows unhealthy forever in /ready and the UI.
@@ -56,14 +62,18 @@ providers:
     base_url: http://llama-moe-server:8080
     required: false
     max_concurrency: 2
+    timeout_seconds: 1800
+    connect_timeout_seconds: 10
 
-  # Big-coding engine (compose profile "coder"): Qwen3-Coder-30B-A3B,
-  # single-slot with ngram speculative decoding.
+  # Heavy coding engine providers are retained for topology/backend-type
+  # compatibility, but no default routes/aliases target them on CPU-only hosts.
   coder:
     type: llamacpp
     base_url: http://llama-coder-server:8080
     required: false
     max_concurrency: 1
+    timeout_seconds: 1800
+    connect_timeout_seconds: 10
 
   # Qwen4 engine (compose profile "qwen4"): 35B-A3B MoE, lazy n-gram
   # embeddings on SSD + MTP speculative decoding.
@@ -72,14 +82,17 @@ providers:
     base_url: http://llama-qwen4-server:8080
     required: false
     max_concurrency: 1
+    timeout_seconds: 1800
+    connect_timeout_seconds: 10
 
-  # ik_llama.cpp engine (compose profile "ik"): forked llama.cpp kernels
-  # serving the same GGUFs as the llamacpp type.
+  # ik_llama.cpp provider type coverage; no default route/alias targets it.
   ik:
     type: ik_llamacpp
     base_url: http://llama-ik-server:8080
     required: false
     max_concurrency: 1
+    timeout_seconds: 1800
+    connect_timeout_seconds: 10
 
   # Optional speech/transcription engines (see modules/tts-server and
   # modules/whisper-server). They are plain HTTP services with /health.
@@ -88,12 +101,16 @@ providers:
     base_url: http://tts-server:8080
     required: false
     max_concurrency: 1
+    timeout_seconds: 300
+    connect_timeout_seconds: 10
     api_key_env: TTS_SERVER_API_KEY
   whisper:
     type: llamacpp
     base_url: http://whisper-server:8080
     required: false
     max_concurrency: 1
+    timeout_seconds: 1800
+    connect_timeout_seconds: 10
     api_key_env: WHISPER_SERVER_API_KEY
 
   # Optional remote OpenAI-compatible provider. An unhealthy optional provider
@@ -156,6 +173,8 @@ providers:
     api_key_env: KLING_API_KEY
     required: false
     max_concurrency: 2
+    timeout_seconds: 120
+    connect_timeout_seconds: 20
 
   # Optional Runway video generation. Configure RUNWAYML_API_SECRET securely.
   runway:
@@ -164,6 +183,8 @@ providers:
     api_key_env: RUNWAYML_API_SECRET
     required: false
     max_concurrency: 2
+    timeout_seconds: 120
+    connect_timeout_seconds: 20
 
   # Optional local Wan video pipeline. Install `.[video]` and provide a GPU
   # runtime with the model downloaded or available from the model hub.
@@ -173,6 +194,8 @@ providers:
     model_path: Wan-AI/Wan2.1-T2V-1.3B-Diffusers
     required: false
     max_concurrency: 1
+    timeout_seconds: 1800
+    connect_timeout_seconds: 10
 
   # Native (non-OpenAI-compatible) providers. Credentials never go in this
   # document: use api_key_env or api_key_file as with any other provider.
@@ -182,12 +205,16 @@ providers:
     api_key_env: ANTHROPIC_API_KEY
     required: false
     max_concurrency: 4
+    timeout_seconds: 600
+    connect_timeout_seconds: 30
   gemini:
     type: gemini
     base_url: https://generativelanguage.googleapis.com/v1beta
     api_key_env: GOOGLE_API_KEY
     required: false
     max_concurrency: 4
+    timeout_seconds: 600
+    connect_timeout_seconds: 30
 
 models:
   local-chat:
@@ -213,14 +240,6 @@ models:
       temperature: 0.1
     context_length: 16384
 
-  qwen3-coder-30b-a3b:
-    provider: coder
-    upstream_model: qwen3-coder-30b-a3b
-    capabilities: [chat, streaming, tools, structured_output]
-    sampling:
-      temperature: 0.1
-    context_length: 32768
-
   qwen4-35b-a3b:
     provider: qwen4
     upstream_model: qwen4-35b-a3b
@@ -229,14 +248,6 @@ models:
       temperature: 0.1
       min_p: 0.01
       presence_penalty: 1.5
-    context_length: 32768
-
-  qwen3-coder-30b-a3b-ik:
-    provider: ik
-    upstream_model: qwen3-coder-30b-a3b-ik
-    capabilities: [chat, streaming, tools, structured_output]
-    sampling:
-      temperature: 0.1
     context_length: 32768
 
   nomic-embed-text:
@@ -315,14 +326,16 @@ models:
 aliases:
   default: local-chat
   automation: local-chat
-  coding: qwen3-coder-30b-a3b
+  # Heavy Qwen3-Coder-30B routes are disabled for CPU-only hosts;
+  # coding consumers continue on the active small model.
+  coding: local-chat
   review: local-chat
   # Semantic FINANCE profile target (Qwen3.5-4B only; no model fallback).
   # Repoint this alias to another route later; consumers keep requesting
   # the FINANCE profile.
   finance: qwen3.5-4b
-  big_coding: qwen3-coder-30b-a3b
-  big_coding_ik: qwen3-coder-30b-a3b-ik
+  big_coding: local-chat
+  big_coding_ik: local-chat
   frontier_local: qwen4-35b-a3b
   embeddings: nomic-embed-text
   image: sd-image
@@ -334,7 +347,7 @@ aliases:
 # default; remote is opt-in and must never replace local roles.
 model_roles:
   smaller: local-chat
-  coding: qwen3-coder-30b-a3b
+  coding: local-chat
   # remote: gemini-chat   # uncomment when a hosted remote role is configured
 
 # Workload defaults (scheduled/background remain local-only).

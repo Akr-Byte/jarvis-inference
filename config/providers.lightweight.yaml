@@ -14,6 +14,8 @@ providers:
     base_url: http://llama-small-server:8080
     required: true
     max_concurrency: 1
+    timeout_seconds: 1800
+    connect_timeout_seconds: 10
 
   # Dedicated FINANCE engine is not part of the 8GiB lightweight stack;
   # configured as optional so FINANCE fails closed instead of using Gemma.
@@ -22,18 +24,24 @@ providers:
     base_url: http://llama-finance-server:8080
     required: false
     max_concurrency: 1
+    timeout_seconds: 1800
+    connect_timeout_seconds: 10
 
   embed:
     type: llamacpp
     base_url: http://llama-embed-server:8080
     required: false
     max_concurrency: 2
+    timeout_seconds: 30
+    connect_timeout_seconds: 5
 
   sd:
     type: llamacpp
     base_url: http://sd-server:8080
     required: false
     max_concurrency: 1
+    timeout_seconds: 600
+    connect_timeout_seconds: 10
     api_key_env: SD_SERVER_API_KEY
 
 models:

@@ -22,4 +22,4 @@ def test_optiplex_defaults(monkeypatch) -> None:
     # single-turn generations; streaming stays idle-based (per-chunk gap).
     assert configured.chat_timeout_seconds == 1800.0
     assert configured.backend_http_timeout_seconds == 1800.0
-    assert configured.stream_timeout_seconds == 600.0
+    assert configured.stream_timeout_seconds == 1800.0
