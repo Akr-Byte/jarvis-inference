@@ -590,7 +590,7 @@ services:
       MODEL_REFRESH_SECONDS: "15"
       QUEUE_TIMEOUT_SECONDS: "300"
       SHUTDOWN_TIMEOUT_SECONDS: "30"
-      STREAM_TIMEOUT_SECONDS: "600"
+      STREAM_TIMEOUT_SECONDS: "1800"
       # llama-server runs as a separate container, so the gateway connects over HTTP
       # instead of spawning its own managed llama-server process.
       LLAMACPP_URL: http://llama-small-server:8080

@@ -68,6 +68,8 @@ class ProviderRuntime:
     last_health_at: float | None = None
     models: list[str] = field(default_factory=list)
     required: bool = True
+    timeout_seconds: float | None = None
+    connect_timeout_seconds: float | None = None
 
     @property
     def name(self) -> str:
@@ -86,6 +88,8 @@ class ProviderRuntime:
             "models": list(self.models),
             "max_concurrency": self.config.max_concurrency,
             "concurrency_limit": self.config.max_concurrency,
+            "timeout_seconds": self.timeout_seconds,
+            "connect_timeout_seconds": self.connect_timeout_seconds,
             "required": self.required,
             "health": self.last_health,
             "health_checked_seconds_ago": (
@@ -128,6 +132,7 @@ class ProviderRegistry:
         for config in self.document.providers.values():
             api_key = _read_secret(config)
             timeout = config.timeout_seconds or settings.backend_http_timeout_seconds
+            connect_timeout = config.connect_timeout_seconds or min(10.0, timeout)
             connections = config.max_concurrency or settings.max_concurrent_requests
             backend: Any
             if config.type == "ollama":
@@ -224,6 +229,8 @@ class ProviderRegistry:
                 cache_key=f"provider:{config.name}",
                 models=models,
                 required=required,
+                timeout_seconds=timeout,
+                connect_timeout_seconds=connect_timeout,
             )
 
     def provider(self, name: str) -> ProviderRuntime | None:

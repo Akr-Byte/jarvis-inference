@@ -288,11 +288,33 @@ def test_two_chat_engine_topology_small_plus_coding() -> None:
     assert providers["models"]["qwen3.5-4b"]["upstream_model"] == "qwen3.5-4b"
     assert "fallback" not in providers["models"]["qwen3.5-4b"]
     assert providers["aliases"]["finance"] == "qwen3.5-4b"
+    # Heavy coder/ik routes are disabled on CPU-only hosts; coding uses the small model.
+    assert providers["providers"]["coder"]["required"] is False
+    assert providers["providers"]["ik"]["type"] == "ik_llamacpp"
+    assert "qwen3-coder-30b-a3b" not in providers["models"]
+    assert "qwen3-coder-30b-a3b-ik" not in providers["models"]
+    assert providers["aliases"]["coding"] == "local-chat"
+    assert providers["aliases"]["big_coding"] == "local-chat"
+    assert providers["model_roles"]["coding"] == "local-chat"
     assert services["llama-coder-server"]["profiles"] == ["coder"]
     assert services["llama-qwen4-server"]["profiles"] == ["qwen4"]
     assert services["llama-ik-server"]["profiles"] == ["ik"]
     deploy_full = (ROOT / "deploy-full.sh").read_text(encoding="utf-8")
     assert "llama-finance-server" in deploy_full
+
+    # Every active provider must carry explicit request/connect timeouts.
+    for provider_name, provider in providers["providers"].items():
+        assert provider.get("timeout_seconds", 0) > 0, provider_name
+        assert provider.get("connect_timeout_seconds", 0) > 0, provider_name
+
+    lightweight = yaml.safe_load(
+        (ROOT / "config" / "providers.lightweight.yaml").read_text(encoding="utf-8")
+    )
+    assert "coder" not in lightweight["providers"]
+    assert lightweight["aliases"]["coding"] == "gemma3-4b"
+    for provider_name, provider in lightweight["providers"].items():
+        assert provider.get("timeout_seconds", 0) > 0, provider_name
+        assert provider.get("connect_timeout_seconds", 0) > 0, provider_name
 
     dockerfile = (ROOT / "modules" / "llama" / "Dockerfile").read_text(encoding="utf-8")
     # b13146+ is required for Qwen4 GGUFs (qwen4 tokenizer); b12671 fails load.

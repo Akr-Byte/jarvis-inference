@@ -127,6 +127,11 @@ models:
     assert registry.providers["remote"].backend._client.timeout.connect == 4.0
     assert registry.providers["local"].status()["required"] is True
     assert registry.providers["remote"].status()["required"] is True
+    assert registry.providers["local"].status()["timeout_seconds"] == (
+        settings.backend_http_timeout_seconds
+    )
+    assert registry.providers["local"].status()["connect_timeout_seconds"] == 2.0
+    assert registry.providers["remote"].status()["connect_timeout_seconds"] == 4.0
 
 
 def test_registry_status_never_exposes_secrets(tmp_path: Path, monkeypatch) -> None:
