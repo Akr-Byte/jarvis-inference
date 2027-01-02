@@ -1,8 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.9.1
 
 ### Changed
+- Bump `jarvis-agent-core` pin to `0.25.1` (published PyPI release).
 - Split `inference/shared_store.py` (previously ~1,476 lines) into cohesive modules behind the unchanged `SharedStore`/accessor public API: `shared_store_base` (schema/connection lifecycle), `shared_store_kv` (KV, counters, admission leases, sliding-window hits), `shared_store_tasks` (task/idempotency/lease/budget records), and `shared_store_runs` (durable run history/aggregation). No behavior change.
 
 ### Fixed
