@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import binascii
 import inspect
 import ipaddress
 import json
@@ -101,7 +102,12 @@ def register_task_adapter(kind: str, adapter: TaskAdapter) -> None:
 def _store():
     from inference.shared_store import require_shared_store
 
-    return require_shared_store()
+    try:
+        return require_shared_store()
+    except Exception:
+        # Store unavailability is a handled state for workers/retention loops;
+        # callers that require a durable store check shared_store_path().
+        return None
 
 
 def _prune_memory() -> None:
@@ -319,6 +325,10 @@ def _route_task_model(request: TaskRequest) -> str:
             continue
         candidates.append((route, local))
     if not candidates:
+        if request.kind == "ocr" and not request.model:
+            # The bundled OCR sidecar does not require an LLM route; adapter
+            # handles local OCR directly when no vision-capable route exists.
+            return ""
         raise InferenceError(
             "ROUTE_UNAVAILABLE", f"No {capability} route satisfies policy '{policy}'", False, 400
         )
@@ -435,13 +445,13 @@ def _require_local_service_provider(model: str, kind: str) -> None:
         )
 
 
-async def _notify_callback(url: str | None, job: TaskJob) -> None:
+async def _notify_callback(url: str | None, job: TaskJob) -> bool:
     """Deliver callbacks over HTTPS to a pinned, globally routable address."""
     if not url:
-        return
+        return True
     if any(ord(character) < 0x20 or ord(character) == 0x7F for character in url):
         logger.warning("task callback URL contains control characters")
-        return
+        return False
     writer: asyncio.StreamWriter | None = None
     try:
         parsed = urlsplit(url)
@@ -452,7 +462,7 @@ async def _notify_callback(url: str | None, job: TaskJob) -> None:
             or parsed.password
             or parsed.fragment
         ):
-            return
+            return False
         port = parsed.port or 443
         try:
             host_ip = ipaddress.ip_address(parsed.hostname)
@@ -473,10 +483,10 @@ async def _notify_callback(url: str | None, job: TaskJob) -> None:
             address = ipaddress.ip_address(item[4][0])
             if not address.is_global:
                 logger.warning("task callback blocked for non-public address: %s", tls_hostname)
-                return
+                return False
             resolved.append(str(address))
         if not resolved:
-            return
+            return False
         pinned_ip = resolved[0]
         payload = {
             "id": job.id,
@@ -520,8 +530,11 @@ async def _notify_callback(url: str | None, job: TaskJob) -> None:
                 raise OSError("invalid HTTP response from task callback")
             if status_code >= 400:
                 logger.warning("task callback returned HTTP %s for %s", status_code, job.id)
+                return False
+        return True
     except Exception:
         logger.warning("task callback delivery failed for %s", job.id, exc_info=True)
+        return False
     finally:
         if writer is not None:
             writer.close()
@@ -540,6 +553,7 @@ class TaskManager:
         self._worker_id = uuid.uuid4().hex
         self._execution_limit = asyncio.Semaphore(max(1, min(4, settings.max_concurrent_requests)))
         self._retention_task: asyncio.Task[None] | None = None
+        self._retry_tasks: set[asyncio.Task[None]] = set()
         self._last_shared_poll = 0.0
         self._last_stale_recovery = 0.0
 
@@ -598,13 +612,16 @@ class TaskManager:
                     continue
                 _MEMORY[job.id] = value
                 if job.status == "queued":
+                    if store is not None and self._queue.full():
+                        # Leave overflow jobs durable (and do not load their
+                        # potentially large inputs into memory); idle workers
+                        # discover them after the local queue drains.
+                        continue
                     input_value = _INPUTS.get(job.id)
                     if input_value is None and store is not None:
                         input_value = store.kv_get(f"inference_task_input:{job.id}")
                     if isinstance(input_value, dict):
                         _INPUTS[job.id] = input_value
-                        # Leave overflow jobs durable; idle workers discover them
-                        # through next_queued_task_id after the local queue drains.
                         if not self._queue.full():
                             self._queue.put_nowait(job.id)
                     else:
@@ -668,6 +685,11 @@ class TaskManager:
 
     async def close(self) -> None:
         self._closed = True
+        for retry in tuple(self._retry_tasks):
+            retry.cancel()
+        if self._retry_tasks:
+            await asyncio.gather(*self._retry_tasks, return_exceptions=True)
+            self._retry_tasks.clear()
         if self._retention_task is not None:
             self._retention_task.cancel()
             await asyncio.gather(self._retention_task, return_exceptions=True)
@@ -809,44 +831,91 @@ class TaskManager:
         self._queue.put_nowait(job.id)
         return job
 
-    def get(self, job_id: str, tenant: str | None) -> TaskJob | None:
+    def get(self, job_id: str, tenant: str | None, *, is_admin: bool = True) -> TaskJob | None:
         job = _load(job_id)
         if job is None:
             return None
         owner = job.metadata.get("tenant") or None
-        return job if tenant is None or owner == tenant else None
+        if tenant is not None:
+            return job if owner == tenant else None
+        if is_admin:
+            return job
+        # Non-admin shared key can only see unscoped jobs.
+        return job if owner is None else None
 
     def _touch_heartbeat(self, job_id: str) -> None:
-        job = _load(job_id)
-        if job is None or job.status in _TERMINAL:
-            return
-        job.metadata = {
-            **job.metadata,
-            "heartbeat_at": datetime.now(UTC).isoformat(),
+        now = datetime.now(UTC).isoformat()
+        patch = {
+            "heartbeat_at": now,
             "worker_pid": str(os.getpid()),
             "worker_id": self._worker_id,
         }
+        store = _store()
+        if store is not None:
+            try:
+                updated = store.update_task(
+                    job_id,
+                    lambda cur: (
+                        cur.update(metadata={**(cur.get("metadata") or {}), **patch})
+                        if str(cur.get("status")) not in _TERMINAL
+                        else None
+                    ),
+                )
+                if isinstance(updated, dict):
+                    _MEMORY[job_id] = updated
+                return
+            except Exception:
+                logger.warning("heartbeat persistence failed for %s", job_id, exc_info=True)
+        job = _load(job_id)
+        if job is None or job.status in _TERMINAL:
+            return
+        job.metadata = {**job.metadata, **patch}
         _save(job)
 
     def update_progress(self, job_id: str, status: str, detail: dict[str, Any]) -> None:
+        def mutate(cur: dict[str, Any]) -> None:
+            if str(cur.get("status")) in _TERMINAL:
+                return
+            current_progress = float(cur.get("progress") or 0.0)
+            requested = detail.get("progress")
+            if isinstance(requested, (int, float)) and not isinstance(requested, bool):
+                new_progress = max(current_progress, min(0.99, max(0.0, float(requested))))
+            else:
+                new_progress = 0.5 if status.lower() == "processing" else max(current_progress, 0.1)
+            meta = dict(cur.get("metadata") or {})
+            meta.update(
+                {
+                    "heartbeat_at": datetime.now(UTC).isoformat(),
+                    "worker_pid": str(os.getpid()),
+                    "worker_id": self._worker_id,
+                }
+            )
+            provider_task_id = detail.get("provider_task_id") or detail.get("id")
+            if provider_task_id and status.lower() in {
+                "submitted",
+                "processing",
+                "queued",
+                "running",
+            }:
+                meta["provider_task_id"] = str(provider_task_id)
+            cur["progress"] = new_progress
+            cur["metadata"] = meta
+
+        store = _store()
+        if store is not None:
+            try:
+                updated = store.update_task(job_id, mutate)
+                if isinstance(updated, dict):
+                    _MEMORY[job_id] = updated
+                return
+            except Exception:
+                logger.warning("progress persistence failed for %s", job_id, exc_info=True)
         job = _load(job_id)
         if job is None or job.status in _TERMINAL:
             return
-        requested = detail.get("progress")
-        if isinstance(requested, (int, float)):
-            job.progress = max(job.progress, min(0.99, max(0.0, float(requested))))
-        else:
-            job.progress = 0.5 if status.lower() == "processing" else max(job.progress, 0.1)
-        meta = {
-            **job.metadata,
-            "heartbeat_at": datetime.now(UTC).isoformat(),
-            "worker_pid": str(os.getpid()),
-            "worker_id": self._worker_id,
-        }
-        provider_task_id = detail.get("provider_task_id") or detail.get("id")
-        if provider_task_id and status.lower() in {"submitted", "processing", "queued", "running"}:
-            meta["provider_task_id"] = str(provider_task_id)
-        job.metadata = meta
+        raw = job.model_dump(mode="json")
+        mutate(raw)
+        job = TaskJob.model_validate(raw)
         _save(job)
 
     async def _cancel_upstream(self, job: TaskJob) -> None:
@@ -863,8 +932,17 @@ class TaskManager:
         except Exception:
             logger.warning("upstream cancel failed for %s", job.id, exc_info=True)
 
-    def cancel(self, job_id: str, tenant: str | None) -> TaskJob | None:
-        job = self.get(job_id, tenant)
+    def _get_compat(
+        self, job_id: str, tenant: str | None, *, is_admin: bool = True
+    ) -> TaskJob | None:
+        try:
+            return self.get(job_id, tenant, is_admin=is_admin)
+        except TypeError:
+            # Backward compatibility for monkeypatched/legacy 2-arg get().
+            return self.get(job_id, tenant)
+
+    def cancel(self, job_id: str, tenant: str | None, *, is_admin: bool = True) -> TaskJob | None:
+        job = self._get_compat(job_id, tenant, is_admin=is_admin)
         if job is None:
             return None
         if job.status in _TERMINAL:
@@ -875,9 +953,26 @@ class TaskManager:
         remote_owner = (
             task is None and was_active and owner is not None and owner != self._worker_id
         )
-        job.status = "cancelled"
-        job.completed_at = datetime.now(UTC)
-        _save(job)
+        store = _store()
+        if store is not None:
+
+            def mutate(cur: dict[str, Any]) -> None:
+                if str(cur.get("status")) in _TERMINAL:
+                    return
+                cur["status"] = "cancelled"
+                cur["completed_at"] = datetime.now(UTC).isoformat()
+
+            try:
+                updated = store.update_task(job_id, mutate)
+                if isinstance(updated, dict):
+                    _MEMORY[job_id] = updated
+                job = self._get_compat(job_id, tenant, is_admin=is_admin) or job
+            except Exception:
+                logger.warning("cancel persistence failed for %s", job_id, exc_info=True)
+        if job.status not in _TERMINAL:
+            job.status = "cancelled"
+            job.completed_at = datetime.now(UTC)
+            _save(job)
         if task is not None:
             task.cancel()
         asyncio.create_task(self._cancel_upstream(job))
@@ -902,8 +997,9 @@ class TaskManager:
     async def _work(self) -> None:
         while True:
             from_local_queue = True
+            job_id: str | None = None
             try:
-                job_id: str | None = await asyncio.wait_for(self._queue.get(), timeout=1.0)
+                job_id = await asyncio.wait_for(self._queue.get(), timeout=1.0)
             except TimeoutError:
                 from_local_queue = False
                 store = _store()
@@ -986,6 +1082,12 @@ class TaskManager:
                         await asyncio.sleep(0.1)
                         continue
             assert job_id is not None
+            if job_id in self._running:
+                # Duplicate delivery (e.g. local queue vs shared poll); let the
+                # current runner own it and drop this queue token.
+                if from_local_queue:
+                    self._queue.task_done()
+                continue
             try:
                 task = asyncio.create_task(self._execute(job_id), name=f"task-{job_id}")
                 self._running[job_id] = task
@@ -1023,7 +1125,8 @@ class TaskManager:
                             job_id, stranded, callback_url, settle_budget=True
                         )
                 finally:
-                    self._running.pop(job_id, None)
+                    if self._running.get(job_id) is task:
+                        self._running.pop(job_id, None)
             finally:
                 if from_local_queue:
                     self._queue.task_done()
@@ -1077,7 +1180,13 @@ class TaskManager:
             else None
         )
         provider_limit = runtime.config.max_concurrency if runtime is not None else None
-        provider_semaphore = route.semaphore if route is not None else None
+        provider_semaphore = (
+            getattr(runtime, "semaphore", None)
+            if runtime is not None
+            else getattr(route, "semaphore", None)
+        )
+        if provider_semaphore is None and route is not None:
+            provider_semaphore = getattr(route, "semaphore", None)
         deadline = asyncio.get_running_loop().time() + settings.queue_timeout_seconds
 
         ttl = (
@@ -1107,26 +1216,46 @@ class TaskManager:
         # Acquire shared lease first so local capacity is not held while waiting on
         # cross-worker coordination.
         if store is not None:
-            while True:
-                for scope, limit, lease_weight in scope_limits:
-                    if store.acquire_admission_lease(scope, owner, limit, ttl, weight=lease_weight):
-                        acquired_scopes.append(scope)
-                    else:
+            try:
+                while True:
+                    for scope, limit, lease_weight in scope_limits:
+                        acquired = await asyncio.to_thread(
+                            store.acquire_admission_lease,
+                            scope,
+                            owner,
+                            limit,
+                            ttl,
+                            lease_weight,
+                        )
+                        if acquired:
+                            acquired_scopes.append(scope)
+                        else:
+                            break
+                    if len(acquired_scopes) == len(scope_limits):
                         break
-                if len(acquired_scopes) == len(scope_limits):
-                    break
+                    for acquired_scope in acquired_scopes:
+                        await asyncio.to_thread(
+                            store.release_admission_lease, acquired_scope, owner
+                        )
+                    acquired_scopes.clear()
+                    remaining = deadline - asyncio.get_running_loop().time()
+                    if remaining <= 0:
+                        raise InferenceError(
+                            "QUEUE_TIMEOUT",
+                            "Shared inference capacity wait exceeded the queue timeout",
+                            True,
+                            429,
+                        )
+                    await asyncio.sleep(min(0.1, remaining))
+            except BaseException:
                 for acquired_scope in acquired_scopes:
-                    store.release_admission_lease(acquired_scope, owner)
-                acquired_scopes.clear()
-                remaining = deadline - asyncio.get_running_loop().time()
-                if remaining <= 0:
-                    raise InferenceError(
-                        "QUEUE_TIMEOUT",
-                        "Shared inference capacity wait exceeded the queue timeout",
-                        True,
-                        429,
-                    )
-                await asyncio.sleep(min(0.1, remaining))
+                    try:
+                        await asyncio.to_thread(
+                            store.release_admission_lease, acquired_scope, owner
+                        )
+                    except Exception:
+                        pass
+                raise
 
         local_weight = None
         controller = None
@@ -1237,88 +1366,52 @@ class TaskManager:
                 if provider_semaphore is not None:
                     provider_semaphore.release()
 
-    async def _execute(self, job_id: str) -> None:
+    async def _execute(self, job_id: str, *, preclaimed: dict[str, Any] | None = None) -> None:
         store = _store()
         if store is None and shared_store_path():
             # Never downgrade a configured multi-worker deployment to
             # process-local task state when its durable store is unavailable.
             return
-        # Acquire shared admission before local execution limit so local slots are
-        # not held while waiting on cross-worker coordination.
         execution_started = False
-        heartbeat_task: asyncio.Task[None] | None = None
         try:
-            async with self._shared_admission(job_id):
-                async with self._execution_limit:
-                    if store is not None:
-                        claimed = store.claim_task(job_id, os.getpid(), self._worker_id)
-                        if claimed is None:
-                            return
-                        job = TaskJob.model_validate(claimed)
-                        _MEMORY[job_id] = claimed
+            async with self._execution_limit:
+                if store is not None:
+                    if (
+                        isinstance(preclaimed, dict)
+                        and preclaimed.get("status") == "routing"
+                        and (preclaimed.get("metadata") or {}).get("worker_id") == self._worker_id
+                    ):
+                        claimed = preclaimed
                     else:
-                        loaded_job = _load(job_id)
-                        if loaded_job is None or loaded_job.status != "queued":
-                            return
-                        job = loaded_job
-                        job.status = "routing"
-                        job.started_at = datetime.now(UTC)
-                        job.metadata = {
-                            **job.metadata,
-                            "heartbeat_at": datetime.now(UTC).isoformat(),
-                            "worker_pid": str(os.getpid()),
-                            "worker_id": self._worker_id,
-                        }
-                        _save(job)
-
-                    request_task = asyncio.current_task()
-
-                    async def admission_heartbeat() -> None:
-                        while True:
-                            await asyncio.sleep(5)
-                            latest = _load(job_id)
-                            if latest is None:
-                                if request_task is not None and not request_task.done():
-                                    request_task.cancel()
-                                return
-                            if latest.status in {"cancelled", "failed"}:
-                                if latest.metadata.get("worker_id") != self._worker_id:
-                                    if request_task is not None and not request_task.done():
-                                        request_task.cancel()
-                                return
-                            if latest.status == "succeeded":
-                                return
-                            self._touch_heartbeat(job_id)
-
-                    heartbeat_task = asyncio.create_task(
-                        admission_heartbeat(), name=f"task-admission-heartbeat-{job_id}"
-                    )
-                    try:
-                        heartbeat_task.cancel()
-                        await asyncio.gather(heartbeat_task, return_exceptions=True)
-                        heartbeat_task = None
-                        latest = _load(job_id)
-                        if latest is None:
-                            return
-                        if latest.status in _TERMINAL:
-                            await self._finalize_terminal_before_execution(job_id, latest)
-                            return
-                        execution_started = True
-                        await self._execute_claimed(job_id, job, store)
-                    except asyncio.CancelledError:
-                        latest = _load(job_id)
-                        if (
-                            not execution_started
-                            and latest is not None
-                            and latest.status in _TERMINAL
-                        ):
-                            await self._finalize_terminal_before_execution(job_id, latest)
-                            return
-                        raise
-                    finally:
-                        if heartbeat_task is not None:
-                            heartbeat_task.cancel()
-                            await asyncio.gather(heartbeat_task, return_exceptions=True)
+                        claimed = await asyncio.to_thread(
+                            store.claim_task, job_id, os.getpid(), self._worker_id
+                        )
+                    if claimed is None:
+                        return
+                    job = TaskJob.model_validate(claimed)
+                    _MEMORY[job_id] = claimed
+                else:
+                    loaded_job = _load(job_id)
+                    if loaded_job is None or loaded_job.status != "queued":
+                        return
+                    job = loaded_job
+                    job.status = "routing"
+                    job.started_at = datetime.now(UTC)
+                    job.metadata = {
+                        **job.metadata,
+                        "heartbeat_at": datetime.now(UTC).isoformat(),
+                        "worker_pid": str(os.getpid()),
+                        "worker_id": self._worker_id,
+                    }
+                    _save(job)
+                latest = _load(job_id)
+                if latest is None:
+                    return
+                if latest.status in _TERMINAL:
+                    await self._finalize_terminal_before_execution(job_id, latest)
+                    return
+                execution_started = True
+                await self._execute_claimed(job_id, job, store)
         except asyncio.CancelledError:
             latest = _load(job_id)
             if not execution_started and latest is not None and latest.status in _TERMINAL:
@@ -1363,15 +1456,44 @@ class TaskManager:
                 return
             _FINALIZING.add(job_id)
         try:
-            if settle_budget and store is not None:
+            if settle_budget:
                 try:
-                    store.settle_budget(job_id, 0)
+                    if store is not None:
+                        await asyncio.to_thread(store.settle_budget, job_id, 0)
+                    else:
+                        from inference import billing
+
+                        await asyncio.to_thread(
+                            billing.settle,
+                            job.metadata.get("tenant") or None,
+                            job_id,
+                            0,
+                        )
                 except Exception:
                     logger.warning(
                         "budget settle failed for terminal task %s", job_id, exc_info=True
                     )
             await self._record_run(job)
-            await _notify_callback(callback_url, job)
+            delivered = await _notify_callback(callback_url, job)
+            if delivered is False:
+                attempts = int(job.metadata.get("callback_attempts") or 0) + 1
+                delay = min(300.0, 5.0 * (2 ** min(6, attempts - 1)))
+                if store is not None:
+                    try:
+                        await asyncio.to_thread(
+                            store.defer_task_finalization,
+                            job_id,
+                            owner,
+                            delay,
+                            "callback delivery failed",
+                        )
+                    except Exception:
+                        logger.warning(
+                            "unable to defer callback retry for %s", job_id, exc_info=True
+                        )
+                else:
+                    self._schedule_memory_retry(job_id, delay)
+                return
             # Keep the input (including callback URL) until delivery and the
             # durable completion marker both succeed, so recovery can retry safely.
             if store is not None:
@@ -1398,6 +1520,44 @@ class TaskManager:
         finally:
             _FINALIZING.discard(job_id)
 
+    def _persist_if_not_terminal(self, job: TaskJob) -> TaskJob:
+        """Persist a non-terminal transition without overwriting a concurrent cancel."""
+        value = job.model_dump(mode="json")
+        store = _store()
+        if store is not None:
+
+            def mutate(cur: dict[str, Any]) -> None:
+                if str(cur.get("status")) in _TERMINAL:
+                    return
+                cur.clear()
+                cur.update(value)
+
+            try:
+                updated = store.update_task(job.id, mutate)
+                if isinstance(updated, dict):
+                    _MEMORY[job.id] = updated
+                    return TaskJob.model_validate(updated)
+            except Exception:
+                logger.warning("task state persistence failed for %s", job.id, exc_info=True)
+        _MEMORY[job.id] = value
+        return job
+
+    def _schedule_memory_retry(self, job_id: str, delay: float) -> None:
+        async def _retry() -> None:
+            try:
+                await asyncio.sleep(delay)
+                current = _load(job_id)
+                if current is not None:
+                    await self._finalize_terminal_before_execution(job_id, current)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.warning("memory callback retry failed for %s", job_id, exc_info=True)
+
+        task = asyncio.create_task(_retry(), name=f"task-callback-retry-{job_id}")
+        self._retry_tasks.add(task)
+        task.add_done_callback(lambda finished: self._retry_tasks.discard(finished))
+
     async def _finalize_terminal_before_execution(self, job_id: str, job: TaskJob) -> None:
         request_data = _INPUTS.get(job_id)
         store = _store()
@@ -1414,30 +1574,45 @@ class TaskManager:
     async def _execute_claimed(self, job_id: str, job: TaskJob, store: Any | None) -> None:
         request_data = _INPUTS.get(job_id)
         if request_data is None and store is not None:
-            request_data = store.kv_get(f"inference_task_input:{job_id}")
+            request_data = await asyncio.to_thread(store.kv_get, f"inference_task_input:{job_id}")
         tenant = job.metadata.get("tenant") or None
         callback_url = None
         from inference import billing
+
+        def _safe_tokens(usage: dict[str, Any], *keys: str) -> int:
+            for key in keys:
+                if key in usage and usage.get(key) is not None:
+                    return max(0, billing._safe_int(usage.get(key), 0))
+            return 0
+
+        async def _settle(amount: float | None) -> None:
+            try:
+                await asyncio.to_thread(billing.settle, tenant, job_id, amount)
+            except Exception:
+                logger.warning("budget settle failed for %s", job_id, exc_info=True)
 
         request_task = asyncio.current_task()
 
         async def _heartbeat_loop() -> None:
             while True:
                 await asyncio.sleep(5)
-                latest = _load(job_id)
-                if latest is None:
-                    if request_task is not None and not request_task.done():
-                        request_task.cancel()
-                    return
-                if latest.status in {"cancelled", "failed"}:
-                    owner = latest.metadata.get("worker_id")
-                    if owner != self._worker_id:
+                try:
+                    latest = _load(job_id)
+                    if latest is None:
                         if request_task is not None and not request_task.done():
                             request_task.cancel()
-                    return
-                if latest.status in {"succeeded"}:
-                    return
-                self._touch_heartbeat(job_id)
+                        return
+                    if latest.status in {"cancelled", "failed"}:
+                        # A terminal transition from any worker (including a
+                        # cross-worker DELETE) must cancel local execution.
+                        if request_task is not None and not request_task.done():
+                            request_task.cancel()
+                        return
+                    if latest.status == "succeeded":
+                        return
+                    self._touch_heartbeat(job_id)
+                except Exception:
+                    logger.warning("task heartbeat failed for %s", job_id, exc_info=True)
 
         heartbeat_task = asyncio.create_task(_heartbeat_loop(), name=f"heartbeat-{job_id}")
         try:
@@ -1452,19 +1627,21 @@ class TaskManager:
                 "worker_pid": str(os.getpid()),
                 "worker_id": self._worker_id,
             }
-            _save(job)
+            job = self._persist_if_not_terminal(job)
             if request.kind != "batch":
                 await self._admit_resources(request, job.provider)
-            estimate = billing.reserve(tenant, job_id, request, request.model)
+            estimate = await asyncio.to_thread(
+                billing.reserve, tenant, job_id, request, request.model
+            )
             job.usage.estimated_cost_usd = estimate
-            _save(job)
+            job = self._persist_if_not_terminal(job)
             adapter = _ADAPTERS.get(request.kind)
             if adapter is None:
                 raise InferenceError(
                     "CAPABILITY_UNSUPPORTED", f"No adapter for {request.kind}", False, 400
                 )
             job.status = "running"
-            _save(job)
+            job = self._persist_if_not_terminal(job)
             if request.constraints.max_latency_seconds is not None:
                 try:
                     result = await asyncio.wait_for(
@@ -1479,7 +1656,7 @@ class TaskManager:
                 result = await adapter(request, job.id, tenant)
             latest = _load(job.id)
             if latest is not None and latest.status == "cancelled":
-                billing.settle(tenant, job_id, 0)
+                await _settle(0)
                 return
             actual = billing.estimate_cost(request, request.model, result)
             if actual is None:
@@ -1487,23 +1664,27 @@ class TaskManager:
             job.usage.billed_cost_usd = actual
             usage = result.get("usage") if isinstance(result, dict) else None
             if isinstance(usage, dict):
-                job.usage.input_tokens = int(
-                    usage.get("prompt_tokens") or usage.get("input_tokens") or 0
-                )
-                job.usage.output_tokens = int(
-                    usage.get("completion_tokens") or usage.get("output_tokens") or 0
-                )
-                job.usage.audio_seconds = float(usage.get("audio_seconds") or 0)
-                job.usage.video_seconds = float(usage.get("video_seconds") or 0)
+                job.usage.input_tokens = _safe_tokens(usage, "prompt_tokens", "input_tokens")
+                job.usage.output_tokens = _safe_tokens(usage, "completion_tokens", "output_tokens")
+                for field in ("audio_seconds", "video_seconds"):
+                    if field in usage and usage.get(field) is not None:
+                        value = max(0.0, billing._safe_num(usage.get(field), 0.0))
+                        setattr(job.usage, field, value)
+                if usage.get("output_images") is not None:
+                    job.usage.output_images = max(
+                        0, billing._safe_int(usage.get("output_images"), 0)
+                    )
             if request.kind in {"image_generation", "image_editing"} and isinstance(result, dict):
-                job.usage.output_images = len(result.get("images") or [])
+                images = result.get("images")
+                job.usage.output_images = len(images) if isinstance(images, list) else 0
             if request.kind in {"video_generation", "text_to_video", "image_to_video"}:
-                job.usage.video_seconds = float(
-                    (request.input.get("settings") or {}).get("duration")
-                    or request.input.get("duration")
-                    or 0
-                )
-            billing.settle(tenant, job_id, actual)
+                inner = request.input.get("settings")
+                inner_dict = inner if isinstance(inner, dict) else {}
+                raw_duration = inner_dict.get("duration")
+                if raw_duration is None:
+                    raw_duration = request.input.get("duration")
+                job.usage.video_seconds = max(0.0, billing._safe_num(raw_duration, 0.0))
+            await _settle(actual)
             if (
                 request.constraints.max_cost_usd is not None
                 and actual is not None
@@ -1516,38 +1697,34 @@ class TaskManager:
                     "retryable": False,
                 }
                 job.completed_at = datetime.now(UTC)
-                _save(job)
+                self._persist_if_not_terminal(job)
                 return
             job.result = result
             job.progress = 1
             job.status = "succeeded"
             job.completed_at = datetime.now(UTC)
-            _save(job)
+            self._persist_if_not_terminal(job)
         except asyncio.CancelledError:
-            billing.settle(tenant, job_id, 0)
+            await _settle(0)
             current = _load(job_id)
-            if current is not None:
-                if current.status not in _TERMINAL:
-                    current.status = "cancelled"
-                    current.completed_at = datetime.now(UTC)
-                    _save(current)
-                # cancel() and cross-worker recovery may have persisted a terminal
-                # state before cancelling this coroutine; the finalizer in the
-                # finally block owns run accounting and callback delivery.
+            if current is not None and current.status not in _TERMINAL:
+                current.status = "cancelled"
+                current.completed_at = datetime.now(UTC)
+                self._persist_if_not_terminal(current)
             raise
         except InferenceError as exc:
-            billing.settle(tenant, job_id, 0)
+            await _settle(0)
             job.status = "failed"
             job.error = {"code": exc.code, "message": exc.message, "retryable": exc.retryable}
             job.completed_at = datetime.now(UTC)
-            _save(job)
+            self._persist_if_not_terminal(job)
         except Exception as exc:
-            billing.settle(tenant, job_id, 0)
+            await _settle(0)
             logger.exception("task execution failed: %s", job_id)
             job.status = "failed"
             job.error = {"code": "TASK_EXECUTION_FAILED", "message": type(exc).__name__}
             job.completed_at = datetime.now(UTC)
-            _save(job)
+            self._persist_if_not_terminal(job)
         finally:
             heartbeat_task.cancel()
             try:
@@ -1586,7 +1763,8 @@ class TaskManager:
                     "estimated_cost_usd": usage.estimated_cost_usd,
                     "billed_cost_usd": usage.billed_cost_usd,
                     "usage": usage.model_dump(mode="json"),
-                }
+                },
+                dedupe=True,
             )
         except Exception:
             logger.debug("task run accounting failed for %s", job.id, exc_info=True)
@@ -1669,6 +1847,7 @@ async def _embedding_adapter(
         source="unified-task",
         **_supported_kwargs(scheduler.embeddings, record=False),
     )
+    estimated_tokens = max(1, sum(max(1, (len(t.encode("utf-8")) + 2) // 3) for t in texts))
     return {
         "object": "list",
         "data": [
@@ -1676,6 +1855,7 @@ async def _embedding_adapter(
             for i, vector in enumerate(vectors)
         ],
         "model": model,
+        "usage": {"prompt_tokens": estimated_tokens, "total_tokens": estimated_tokens},
     }
 
 
@@ -1703,8 +1883,14 @@ async def _http_adapter(request: TaskRequest, job_id: str, tenant: str | None) -
     model = request.model or ("image" if kind.startswith("image") else "speech")
     scheduler.validate_service_capability(model, capability)
     _require_local_service_provider(model, kind)
+    weight = 2 if kind in {"image_generation", "image_editing"} else 1
     async with scheduler.admit_service_task(
-        model=model, request_id=job_id, kind=kind, tenant=tenant, source="unified-task"
+        model=model,
+        request_id=job_id,
+        kind=kind,
+        tenant=tenant,
+        source="unified-task",
+        weight=weight,
     ):
         response = await _client().post(
             f"{base}{path}",
@@ -1737,6 +1923,11 @@ async def _transcription_adapter(
     model = request.model or "transcription"
     scheduler.validate_service_capability(model, "audio_transcription")
     _require_local_service_provider(model, "audio_transcription")
+    form = {"model": model}
+    for field in ("language", "prompt", "response_format"):
+        value = request.input.get(field)
+        if value is not None:
+            form[field] = str(value)
     async with scheduler.admit_service_task(
         model=model,
         request_id=job_id,
@@ -1747,7 +1938,7 @@ async def _transcription_adapter(
         response = await _client().post(
             f"{settings.whisper_server_url}/v1/audio/transcriptions",
             files={"file": ("audio.bin", audio, "application/octet-stream")},
-            data={"model": model},
+            data=form,
             headers={"Authorization": f"Bearer {settings.whisper_server_api_key}"}
             if settings.whisper_server_api_key
             else {},
@@ -1757,7 +1948,9 @@ async def _transcription_adapter(
         raise InferenceError(
             "UPSTREAM_ERROR", "transcription provider returned an error", True, 502
         )
-    return response.json()
+    if "application/json" in response.headers.get("content-type", "application/json"):
+        return response.json()
+    return {"text": response.text}
 
 
 async def _kling_adapter(request: TaskRequest, job_id: str, tenant: str | None) -> dict[str, Any]:
@@ -1830,10 +2023,14 @@ async def _kling_adapter(request: TaskRequest, job_id: str, tenant: str | None) 
             progress=progress,
         )
 
-    if runtime.semaphore is None:
-        return await generate()
-
-    async with runtime.semaphore:
+    async with scheduler.admit_service_task(
+        model=request.model or "",
+        request_id=job_id,
+        kind=kind,
+        tenant=tenant,
+        source="unified-task",
+        weight=3,
+    ):
         return await generate()
 
 
@@ -1844,8 +2041,74 @@ async def _ocr_adapter(request: TaskRequest, job_id: str, tenant: str | None) ->
         raise InferenceError(
             "INVALID_TASK_INPUT", "image_url or image_base64 is required", False, 400
         )
+    image_text = str(image)
+    raw_bytes: bytes | None = None
+    try:
+        if image_text.startswith("data:"):
+            _, _, encoded = image_text.partition(",")
+            raw_bytes = base64.b64decode(encoded, validate=True)
+        elif image_text.startswith(("http://", "https://")):
+            url = await _validate_remote_media_url_async(image_text, field="image_url")
+            response = await _client().get(url, timeout=30.0)
+            if response.status_code >= 400:
+                raise InferenceError(
+                    "INVALID_TASK_INPUT", "image_url could not be fetched", False, 400
+                )
+            raw_bytes = response.content
+        else:
+            raw_bytes = base64.b64decode(image_text, validate=True)
+    except (ValueError, binascii.Error) as exc:
+        raise InferenceError(
+            "INVALID_TASK_INPUT", "image input is not valid base64/data", False, 400
+        ) from exc
+    if raw_bytes is None:
+        raise InferenceError("INVALID_TASK_INPUT", "image input could not be decoded", False, 400)
+    # Prefer the bundled Tesseract OCR sidecar when available/configured; it
+    # needs no vision-capable chat route in the default deployment.
+    if settings.ocr_server_url:
+        url = settings.ocr_server_url.rstrip("/")
+        headers = (
+            {"Authorization": f"Bearer {settings.ocr_api_key}"} if settings.ocr_api_key else {}
+        )
+        lang = str(payload.get("lang") or payload.get("language") or "eng")
+        try:
+            response = await _client().post(
+                f"{url}/ocr",
+                params={"lang": lang},
+                headers=headers,
+                files={"file": ("upload", raw_bytes, "application/octet-stream")},
+                timeout=settings.ocr_timeout_seconds,
+            )
+        except httpx.HTTPError as exc:
+            raise InferenceError("OCR_UNAVAILABLE", "OCR sidecar unreachable", True, 502) from exc
+        if response.status_code >= 400:
+            from inference.errors import safe_text
+
+            detail = ""
+            try:
+                body = response.json()
+                if isinstance(body, dict):
+                    detail = str(body.get("detail") or body.get("error") or "")
+            except ValueError:
+                detail = response.text
+            raise InferenceError(
+                "OCR_ERROR",
+                safe_text(detail, [settings.ocr_api_key], limit=300)
+                or f"OCR sidecar returned HTTP {response.status_code}",
+                response.status_code >= 500,
+                response.status_code if 400 <= response.status_code < 600 else 502,
+            )
+        try:
+            result = response.json()
+        except ValueError as exc:
+            raise InferenceError(
+                "OCR_BAD_RESPONSE", "OCR sidecar returned invalid JSON", True, 502
+            ) from exc
+        return result if isinstance(result, dict) else {"result": result}
     image_url = (
-        image if str(image).startswith(("http", "data:")) else f"data:image/png;base64,{image}"
+        image_text
+        if image_text.startswith(("http", "data:"))
+        else f"data:image/png;base64,{image_text}"
     )
     instruction = str(
         payload.get("instruction") or "Extract all visible text exactly and preserve reading order."
@@ -1958,6 +2221,11 @@ async def _batch_adapter(request: TaskRequest, job_id: str, tenant: str | None) 
     results: dict[str, Any] = {}
     total_cost = 0.0
     cost_unknown = False
+    total_prompt = 0
+    total_completion = 0
+    total_images = 0
+    total_audio_seconds = 0.0
+    total_video_seconds = 0.0
     pending = set(by_id)
     errors: dict[str, Any] = {}
 
@@ -2004,23 +2272,12 @@ async def _batch_adapter(request: TaskRequest, job_id: str, tenant: str | None) 
                         "kind": step["kind"],
                         "model": step.get("model") or None,
                         "input": _resolve_refs(step.get("input") or {}, results),
+                        "constraints": request.constraints.model_copy(),
                     }
                 )
                 child = child.model_copy(update={"model": _route_task_model(child)})
                 await task_manager._admit_resources(child, task_manager._provider_for(child.model))
-                if child.kind in {
-                    "image_generation",
-                    "image_editing",
-                    "video_generation",
-                    "text_to_video",
-                    "image_to_video",
-                    "audio_speech",
-                    "audio_transcription",
-                }:
-                    async with task_manager._shared_admission(f"{job_id}_{key}", request=child):
-                        result = await _ADAPTERS[step["kind"]](child, f"{job_id}_{key}", tenant)
-                else:
-                    result = await _ADAPTERS[step["kind"]](child, f"{job_id}_{key}", tenant)
+                result = await _ADAPTERS[step["kind"]](child, f"{job_id}_{key}", tenant)
                 from inference.billing import estimate_cost
 
                 cost = estimate_cost(child, child.model, result)
@@ -2063,6 +2320,48 @@ async def _batch_adapter(request: TaskRequest, job_id: str, tenant: str | None) 
                 total_cost += cost
             else:
                 cost_unknown = True
+            step = by_id[key]
+            kind = str(step.get("kind") or "")
+            usage = result.get("usage") if isinstance(result, dict) else None
+            usage = usage if isinstance(usage, dict) else {}
+            from inference.billing import _safe_int, _safe_num
+
+            total_prompt += max(
+                0,
+                _safe_int(
+                    usage.get("prompt_tokens")
+                    if "prompt_tokens" in usage
+                    else usage.get("input_tokens"),
+                    0,
+                ),
+            )
+            total_completion += max(
+                0,
+                _safe_int(
+                    usage.get("completion_tokens")
+                    if "completion_tokens" in usage
+                    else usage.get("output_tokens"),
+                    0,
+                ),
+            )
+            images = result.get("images") if isinstance(result, dict) else None
+            if isinstance(images, list):
+                total_images += len(images)
+            elif usage.get("output_images") is not None:
+                total_images += max(0, _safe_int(usage.get("output_images"), 0))
+            if usage.get("audio_seconds") is not None:
+                total_audio_seconds += max(0.0, _safe_num(usage.get("audio_seconds"), 0.0))
+            raw_video_seconds = usage.get("video_seconds")
+            if raw_video_seconds is None and kind in {
+                "video_generation",
+                "text_to_video",
+                "image_to_video",
+            }:
+                step_input = step.get("input") if isinstance(step.get("input"), dict) else {}
+                inner = step_input.get("settings")
+                inner_dict = inner if isinstance(inner, dict) else {}
+                raw_video_seconds = inner_dict.get("duration") or step_input.get("duration")
+            total_video_seconds += max(0.0, _safe_num(raw_video_seconds, 0.0))
         done = len(results) + len(errors)
         task_manager.update_progress(job_id, "processing", {"progress": done / len(by_id)})
 
@@ -2071,7 +2370,16 @@ async def _batch_adapter(request: TaskRequest, job_id: str, tenant: str | None) 
         "step_count": len(results),
         "errors": errors,
         "failed_steps": len(errors),
-        "usage": {"billed_cost_usd": None if cost_unknown else total_cost},
+        "cost_known": not cost_unknown,
+        "usage": {
+            "prompt_tokens": total_prompt,
+            "completion_tokens": total_completion,
+            "total_tokens": total_prompt + total_completion,
+            "output_images": total_images,
+            "audio_seconds": total_audio_seconds,
+            "video_seconds": total_video_seconds,
+            "billed_cost_usd": None if cost_unknown else total_cost,
+        },
     }
     if errors and not results:
         raise InferenceError("BATCH_FAILED", "All batch steps failed", False, 502)

@@ -8,11 +8,12 @@ compatible endpoints.
 
 from __future__ import annotations
 
+import math
 from datetime import UTC, datetime
 from typing import Any, Literal
 from uuid import uuid4
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 TaskKind = Literal[
     "chat",
@@ -52,10 +53,22 @@ ExecutionPolicy = Literal[
 ]
 
 
+def _reject_nonfinite(value: Any) -> None:
+    if isinstance(value, float) and not math.isfinite(value):
+        raise ValueError("non-finite numbers are not allowed")
+    if isinstance(value, dict):
+        for key, item in value.items():
+            _reject_nonfinite(key)
+            _reject_nonfinite(item)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            _reject_nonfinite(item)
+
+
 class TaskConstraints(BaseModel):
     """Execution constraints applied before provider admission."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     policy: ExecutionPolicy = "prefer_local"
     max_cost_usd: float | None = Field(default=None, ge=0)
@@ -68,7 +81,7 @@ class TaskConstraints(BaseModel):
 class TaskRequest(BaseModel):
     """Vendor-neutral request accepted by a future unified task endpoint."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     kind: TaskKind
     model: str | None = None
@@ -76,20 +89,28 @@ class TaskRequest(BaseModel):
     workload: str | None = None
     input: dict[str, Any]
     constraints: TaskConstraints = Field(default_factory=TaskConstraints)
-    callback_url: str | None = None
+    callback_url: str | None = Field(default=None, max_length=2048)
     idempotency_key: str | None = Field(default=None, max_length=128)
     metadata: dict[str, str] = Field(default_factory=dict)
 
+    @field_validator("input")
+    @classmethod
+    def _input_must_be_finite(cls, value: dict[str, Any]) -> dict[str, Any]:
+        _reject_nonfinite(value)
+        return value
+
 
 class TaskUsage(BaseModel):
-    input_tokens: int = 0
-    output_tokens: int = 0
-    input_images: int = 0
-    output_images: int = 0
-    audio_seconds: float = 0
-    video_seconds: float = 0
-    estimated_cost_usd: float | None = None
-    billed_cost_usd: float | None = None
+    model_config = ConfigDict(allow_inf_nan=False)
+
+    input_tokens: int = Field(default=0, ge=0)
+    output_tokens: int = Field(default=0, ge=0)
+    input_images: int = Field(default=0, ge=0)
+    output_images: int = Field(default=0, ge=0)
+    audio_seconds: float = Field(default=0, ge=0)
+    video_seconds: float = Field(default=0, ge=0)
+    estimated_cost_usd: float | None = Field(default=None, ge=0)
+    billed_cost_usd: float | None = Field(default=None, ge=0)
 
 
 class TaskJob(BaseModel):

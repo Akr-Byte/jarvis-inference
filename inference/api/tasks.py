@@ -6,6 +6,7 @@ job identifier. Tenant ownership is enforced on every read/mutation.
 
 from __future__ import annotations
 
+import asyncio
 import time
 from urllib.parse import urlsplit
 
@@ -22,7 +23,10 @@ from inference.task_jobs import task_manager
 def _validate_callback_url(url: str | None) -> None:
     if not url:
         return
-    parsed = urlsplit(url)
+    try:
+        parsed = urlsplit(url)
+    except ValueError as exc:
+        raise HTTPException(422, "callback_url is not a valid URL") from exc
     if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
         raise HTTPException(422, "callback_url must be an HTTPS URL without credentials")
 
@@ -36,6 +40,10 @@ async def submit_task(request: Request, authorization: str | None = Header(defau
     except Exception as exc:
         raise HTTPException(422, "invalid task request") from exc
     _validate_callback_url(task.callback_url)
+    if task.callback_url:
+        from inference.task_jobs import _validate_remote_media_url_async
+
+        await _validate_remote_media_url_async(task.callback_url, field="callback_url")
     source = _source_from_user_agent(request.headers.get("user-agent")) or "unknown"
     return task_manager.submit(task, tenant, source)
 
@@ -43,7 +51,8 @@ async def submit_task(request: Request, authorization: str | None = Header(defau
 @router.get("/v1/tasks/{job_id}")
 async def get_task(job_id: str, request: Request, authorization: str | None = Header(default=None)):
     tenant = await _auth(_bearer(authorization), request)
-    job = task_manager.get(job_id, tenant)
+    is_admin = bool(getattr(request.state, "is_admin", False))
+    job = await asyncio.to_thread(task_manager.get, job_id, tenant, is_admin=is_admin)
     if job is None:
         raise HTTPException(404, "task not found")
     return job
@@ -54,7 +63,8 @@ async def cancel_task(
     job_id: str, request: Request, authorization: str | None = Header(default=None)
 ):
     tenant = await _auth(_bearer(authorization), request)
-    job = task_manager.cancel(job_id, tenant)
+    is_admin = bool(getattr(request.state, "is_admin", False))
+    job = task_manager.cancel(job_id, tenant, is_admin=is_admin)
     if job is None:
         raise HTTPException(404, "task not found")
     return job
@@ -63,9 +73,13 @@ async def cancel_task(
 @router.get("/v1/benchmarks")
 async def list_benchmarks(request: Request, authorization: str | None = Header(default=None)):
     tenant = await _auth(_bearer(authorization), request)
+    is_admin = bool(getattr(request.state, "is_admin", False))
+    if tenant is None and not is_admin:
+        raise HTTPException(403, "benchmarks require admin or tenant credentials")
     from inference.model_selection import benchmark_summary
 
-    return {"object": "list", "data": benchmark_summary(tenant=tenant)}
+    rows = await asyncio.to_thread(benchmark_summary, tenant=tenant)
+    return {"object": "list", "data": rows}
 
 
 @router.get("/v1/usage/budget")
@@ -75,7 +89,7 @@ async def tenant_budget(request: Request, authorization: str | None = Header(def
         raise HTTPException(403, "tenant budget is available only for tenant credentials")
     from inference.billing import budget_status
 
-    return budget_status(tenant) or {"configured": False}
+    return await asyncio.to_thread(budget_status, tenant) or {"configured": False}
 
 
 @router.post("/v1/benchmarks/run")

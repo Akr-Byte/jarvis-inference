@@ -82,6 +82,27 @@ from inference.shared_store import get_shared_store, shared_store_path
 logger = logging.getLogger(__name__)
 
 
+def _circuit_success(circuit: Any, token: Any = 0) -> None:
+    if hasattr(circuit, "resolve_success"):
+        circuit.resolve_success(token)
+    else:
+        circuit.success()
+
+
+def _circuit_failure(circuit: Any, token: Any = 0) -> None:
+    if hasattr(circuit, "resolve_failure"):
+        circuit.resolve_failure(token)
+    else:
+        circuit.failure()
+
+
+def _circuit_abandon(circuit: Any, token: Any = 0) -> None:
+    if hasattr(circuit, "abandon_trial_if"):
+        circuit.abandon_trial_if(token)
+    elif token:
+        circuit.abandon_trial()
+
+
 class StreamLine(str):
     """A raw SSE line carrying its decoded JSON event for downstream reuse."""
 
@@ -114,9 +135,11 @@ class StreamLease:
     tenant: str | None = None
     actor: str | None = None
     source: str | None = None
-    circuit_trial_started: bool = False
+    circuit_trial_started: int = 0
     terminal_status: str | None = None
     error_code: str | None = None
+    route_context_length: int | None = None
+    allow_fallback: bool = True
 
     def cancel(self) -> None:
         """Cancel the task driving this stream, if it is still running."""
@@ -354,6 +377,7 @@ class Scheduler:
         actor: str | None = None,
         source: str | None = None,
         deadline: float | None = None,
+        weight: int = 1,
     ) -> str:
         # One deadline governs both waits (and any fallback re-acquire):
         # previously each wait got a fresh queue_timeout budget, so worst-case
@@ -406,16 +430,25 @@ class Scheduler:
             try:
                 while True:
                     for scope, limit in scope_limits:
-                        if shared_store.acquire_admission_lease(
-                            scope, shared_lease_owner, limit, shared_lease_ttl
-                        ):
+                        acquired = await asyncio.to_thread(
+                            shared_store.acquire_admission_lease,
+                            scope,
+                            shared_lease_owner,
+                            limit,
+                            shared_lease_ttl,
+                        )
+                        if acquired:
                             acquired_scopes.append(scope)
                         else:
                             break
                     if len(acquired_scopes) == len(scope_limits):
                         break
                     for acquired_scope in acquired_scopes:
-                        shared_store.release_admission_lease(acquired_scope, shared_lease_owner)
+                        await asyncio.to_thread(
+                            shared_store.release_admission_lease,
+                            acquired_scope,
+                            shared_lease_owner,
+                        )
                     acquired_scopes.clear()
                     remaining = deadline - asyncio.get_running_loop().time()
                     if remaining <= 0:
@@ -424,7 +457,14 @@ class Scheduler:
                 shared_lease_scopes = tuple(acquired_scopes)
             except TimeoutError as exc:
                 for acquired_scope in acquired_scopes:
-                    shared_store.release_admission_lease(acquired_scope, shared_lease_owner)
+                    try:
+                        await asyncio.to_thread(
+                            shared_store.release_admission_lease,
+                            acquired_scope,
+                            shared_lease_owner,
+                        )
+                    except Exception:
+                        pass
                 QUEUE_WAIT.labels(model=model).observe(time.perf_counter() - enqueued)
                 QUEUE_TIMEOUTS.inc()
                 REQUESTS.labels(model=model, status="error").inc()
@@ -434,9 +474,34 @@ class Scheduler:
                     True,
                     429,
                 ) from exc
+            except InferenceError:
+                raise
+            except Exception as exc:
+                for acquired_scope in acquired_scopes:
+                    try:
+                        await asyncio.to_thread(
+                            shared_store.release_admission_lease,
+                            acquired_scope,
+                            shared_lease_owner,
+                        )
+                    except Exception:
+                        pass
+                raise InferenceError(
+                    "SHARED_STORE_UNAVAILABLE",
+                    "Shared admission storage is temporarily unavailable",
+                    True,
+                    503,
+                ) from exc
             except BaseException:
                 for acquired_scope in acquired_scopes:
-                    shared_store.release_admission_lease(acquired_scope, shared_lease_owner)
+                    try:
+                        await asyncio.to_thread(
+                            shared_store.release_admission_lease,
+                            acquired_scope,
+                            shared_lease_owner,
+                        )
+                    except Exception:
+                        pass
                 raise
 
         local_admission_weight: int | None = None
@@ -482,7 +547,7 @@ class Scheduler:
             local_admission = get_local_admission_controller(settings.max_concurrent_requests)
             try:
                 local_admission_weight = await local_admission.acquire(
-                    1,
+                    weight,
                     timeout=max(0.0, deadline - asyncio.get_running_loop().time()),
                 )
             except TimeoutError as exc:
@@ -505,7 +570,11 @@ class Scheduler:
             if shared_store is not None and shared_lease_owner:
                 for acquired_scope in shared_lease_scopes:
                     try:
-                        shared_store.release_admission_lease(acquired_scope, shared_lease_owner)
+                        await asyncio.to_thread(
+                            shared_store.release_admission_lease,
+                            acquired_scope,
+                            shared_lease_owner,
+                        )
                     except Exception:
                         logger.exception(
                             "failed to release shared admission lease after local wait failure: %s",
@@ -524,6 +593,7 @@ class Scheduler:
                 ),
                 name=f"admission-lease-{shared_lease_owner}",
             )
+        # Publish the weight used by weighted local admission in the active entry.
         provider = route.provider if route is not None else self.backend.name
         QUEUE_WAIT.labels(model=model).observe(time.perf_counter() - enqueued)
         # Unique internal slot key: a caller-supplied `request_id` may collide
@@ -543,6 +613,7 @@ class Scheduler:
             "provider_semaphore": provider_semaphore,
             "local_admission": local_admission,
             "local_admission_weight": local_admission_weight,
+            "weight": weight,
             "shared_lease_owner": shared_lease_owner,
             "shared_lease_task": shared_lease_task,
             "shared_lease_scopes": shared_lease_scopes,
@@ -744,8 +815,15 @@ class Scheduler:
                 # the embedding call's own timeout starts.
                 if now - started <= 1.1 * (settings.embedding_timeout_seconds + prepare_budget):
                     continue
-            elif now - started <= 1.1 * (prepare_budget + settings.chat_timeout_seconds):
-                continue
+            else:
+                execution_limit = {
+                    "image": settings.sd_timeout_seconds,
+                    "audio_speech": settings.tts_timeout_seconds,
+                    "audio_transcription": settings.whisper_timeout_seconds,
+                    "ocr": settings.ocr_timeout_seconds,
+                }.get(kind, settings.chat_timeout_seconds)
+                if now - started <= 1.1 * (prepare_budget + execution_limit):
+                    continue
             model = entry["model"]
             self._active.pop(slot_key, None)
             self._semaphore.release()
@@ -808,18 +886,21 @@ class Scheduler:
     async def _sweep_loop(self) -> None:
         while True:
             await asyncio.sleep(min(30.0, max(5.0, self.stale_request_seconds / 10.0)))
-            self.sweep_stale()
+            try:
+                self.sweep_stale()
+            except Exception:
+                logger.exception("stale request sweep failed; continuing")
 
     def _backend_failure(
         self,
         exc: InferenceError,
         route: ResolvedRoute | None = None,
         *,
-        owns_trial: bool = False,
+        owns_trial: int = 0,
     ) -> None:
         provider = route.provider if route is not None else self.backend.name
         circuit = route.circuit if route is not None else self.circuit
-        if exc.code in {
+        health_codes = {
             "BACKEND_ERROR",
             "BACKEND_UNAVAILABLE",
             "PROVIDER_UNAVAILABLE",
@@ -829,20 +910,21 @@ class Scheduler:
             # A truncated/incomplete stream is a backend health signal, not a
             # success: repeated incomplete streams must trip the circuit.
             "STREAM_INCOMPLETE",
-        }:
+        }
+        if exc.code in health_codes:
             # Only trip the circuit for provider-side failures. Non-retryable
             # 4xx errors (bad input/oversized prompt, schema/validation) are
             # caller faults and must not open the circuit for healthy traffic.
             if exc.retryable or exc.status_code >= 500 or exc.code == "STREAM_INCOMPLETE":
-                circuit.failure()
+                _circuit_failure(circuit, owns_trial)
             else:
-                # No health verdict: release the half-open trial only when
-                # this request started it — abandoning unconditionally
-                # would kill another in-flight trial on the same circuit.
-                if owns_trial:
-                    circuit.abandon_trial()
+                _circuit_abandon(circuit, owns_trial)
             BACKEND_ERRORS.labels(backend=provider, code=exc.code).inc()
             PROVIDER_ERRORS.labels(provider=provider, code=exc.code).inc()
+        elif owns_trial:
+            # Non-health failure (e.g. context limit/module unavailable) still
+            # must resolve a half-open trial this request consumed.
+            _circuit_abandon(circuit, owns_trial)
         self._record_circuit(circuit, provider)
 
     def _record_circuit(
@@ -857,8 +939,8 @@ class Scheduler:
 
     def _check_circuit(
         self, circuit: CircuitBreaker | None = None, provider: str | None = None
-    ) -> bool:
-        """Admit via circuit; return True iff this call consumed the half-open trial."""
+    ) -> int:
+        """Admit via circuit; return the consumed half-open trial token (0 if none)."""
         circuit = circuit or self.circuit
         provider = provider or self.backend.name
         was_half_open = circuit.state is CircuitState.HALF_OPEN
@@ -873,7 +955,11 @@ class Scheduler:
                 503,
                 safe_to_retry=True,
             ) from exc
-        return was_half_open
+        if not was_half_open:
+            return 0
+        if hasattr(circuit, "current_trial_token"):
+            return circuit.current_trial_token()
+        return 1
 
     @staticmethod
     async def _record_inference_metrics(
@@ -954,7 +1040,7 @@ class Scheduler:
             }
         )
 
-    async def _prepare(self, model: str, *, chat: bool = True) -> tuple[bool, bool]:
+    async def _prepare(self, model: str, *, chat: bool = True) -> tuple[bool, int]:
         route = self._resolve_model(model) if chat else self._resolve_embedding(model)
         if chat:
             model_manager.validate_chat(model)
@@ -974,17 +1060,17 @@ class Scheduler:
                 else min(settings.chat_timeout_seconds, 300.0),
             )
             return warm, was_half_open
+        except asyncio.CancelledError:
+            if was_half_open:
+                _circuit_abandon(route.circuit, was_half_open)
+                self._record_circuit(route.circuit, route.provider)
+            raise
         except TimeoutError as exc:
             error = InferenceError("MODEL_TIMEOUT", "model preparation timed out", True, 504)
-            self._backend_failure(error, route)
-            route.circuit.abandon_trial()
+            self._backend_failure(error, route, owns_trial=was_half_open)
             raise error from exc
         except InferenceError as exc:
-            self._backend_failure(exc, route)
-            # `_check_circuit` already started a half-open trial on this
-            # circuit; a non-backend failure here produces no verdict, so
-            # release the trial instead of leaving it armed (GW-15).
-            route.circuit.abandon_trial()
+            self._backend_failure(exc, route, owns_trial=was_half_open)
             raise
 
     async def _embed_inputs(self, route: ResolvedRoute, inputs: list[str]) -> list[list[float]]:
@@ -1022,7 +1108,8 @@ class Scheduler:
             # but issue the single-piece calls concurrently (bounded) instead of
             # serializing hundreds of pieces under the total embedding timeout.
             chunked = any(len(chunks) > 1 for chunks in pending.values())
-            embed_batch = 1 if chunked else 32
+            backend_batch_limit = max(1, int(getattr(route.backend, "max_batch_size", 32) or 32))
+            embed_batch = 1 if chunked else min(32, backend_batch_limit)
             batches = [flat[_off : _off + embed_batch] for _off in range(0, len(flat), embed_batch)]
             if len(batches) == 1:
                 vectors.extend(await route.backend.embeddings(route.upstream_model, batches[0]))
@@ -1033,7 +1120,15 @@ class Scheduler:
                     async with semaphore:
                         return await route.backend.embeddings(route.upstream_model, batch)
 
-                for batch_vectors in await asyncio.gather(*[_embed_batch(b) for b in batches]):
+                tasks = [asyncio.create_task(_embed_batch(batch)) for batch in batches]
+                try:
+                    results_batches = await asyncio.gather(*tasks)
+                except BaseException:
+                    for sibling in tasks:
+                        sibling.cancel()
+                    await asyncio.gather(*tasks, return_exceptions=True)
+                    raise
+                for batch_vectors in results_batches:
                     vectors.extend(batch_vectors)
             if len(vectors) != len(flat):
                 raise InferenceError(
@@ -1155,12 +1250,13 @@ class Scheduler:
                                 "latency_ms": int((time.perf_counter() - _hit_started) * 1000),
                                 "kind": "embeddings",
                                 "source": source or "unknown",
+                                "tenant": tenant,
+                                "actor": actor,
                             }
                         )
                     except Exception:
                         logger.debug("record_run failed for cached embeddings", exc_info=True)
-                route.circuit.success()
-                self._record_circuit(route.circuit, route.provider)
+                # Cache hits do not exercise the backend; never mutate circuit state.
                 REQUESTS.labels(model=model, status="success").inc()
                 PROVIDER_REQUESTS.labels(
                     provider=route.provider, model=model, status="success"
@@ -1170,7 +1266,7 @@ class Scheduler:
         enqueued = time.perf_counter()
         acquired = False
         queued = True
-        trial_started = False
+        trial_started = 0
         started = time.perf_counter()
         try:
             try:
@@ -1197,7 +1293,7 @@ class Scheduler:
                     # produces no verdict, so release the trial (GW-15).
                     RESOURCE_REJECTIONS.inc()
                     if trial_started:
-                        route.circuit.abandon_trial()
+                        _circuit_abandon(route.circuit, trial_started)
                     raise
                 model_manager.activate(model, warm)
                 self._activate_model(model)
@@ -1231,7 +1327,7 @@ class Scheduler:
                             )
                         except Exception:
                             pass
-                    route.circuit.success()
+                    _circuit_success(route.circuit, trial_started)
                     self._record_circuit(route.circuit, route.provider)
                     self._record_loaded(route)
                     REQUESTS.labels(model=model, status="success").inc()
@@ -1259,6 +1355,8 @@ class Scheduler:
                                     "status": "failed",
                                     "kind": "embeddings",
                                     "source": source or "unknown",
+                                    "tenant": tenant,
+                                    "actor": actor,
                                     "error": exc.code,
                                     "latency_ms": int((time.perf_counter() - started) * 1000),
                                 }
@@ -1303,8 +1401,8 @@ class Scheduler:
                 except asyncio.CancelledError:
                     CANCELLED_REQUESTS.labels(kind="embedding").inc()
                     if trial_started:
-                        route.circuit.abandon_trial()
-                        trial_started = False
+                        _circuit_abandon(route.circuit, trial_started)
+                        trial_started = 0
                     raise
                 except Exception as exc:
                     error = InferenceError("INFERENCE_ERROR", _safe_exc_text(exc), True, 503)
@@ -1342,7 +1440,7 @@ class Scheduler:
                 if not acquired:
                     CANCELLED_REQUESTS.labels(kind="queued").inc()
                 if trial_started:
-                    route.circuit.abandon_trial()
+                    _circuit_abandon(route.circuit, trial_started)
                 raise
         finally:
             if acquired:
@@ -1371,23 +1469,28 @@ class Scheduler:
         model_manager.validate_chat(model)
         route = self._resolve_model(model)
         _enforce_request_capabilities(route, payload)
-        payload = await _admit_context_window(
-            payload,
-            route.backend,
-            model=route.upstream_model,
-            metric_model=model,
-            route_context_length=(route.route.context_length if route.route else None),
-        )
-        payload = dict(payload)
-        payload.setdefault("max_tokens", settings.max_output_tokens)
         request_id = request_id or self._new_request_id()
         attempted = {route.model}
+        base_payload = dict(payload)
+        pending_candidates = list(route.fallback)
+        required_capabilities = tuple(route.capabilities)
         compacted_after_overflow = False
         while True:
+            in_backend = False
             try:
+                route_payload = await _admit_context_window(
+                    dict(base_payload),
+                    route.backend,
+                    model=route.upstream_model,
+                    metric_model=route.model,
+                    route_context_length=(route.route.context_length if route.route else None),
+                )
+                route_payload = dict(route_payload)
+                route_payload.setdefault("max_tokens", settings.max_output_tokens)
+                in_backend = True
                 return await self._chat_once(
                     route,
-                    payload,
+                    route_payload,
                     request_id,
                     tenant=tenant,
                     actor=actor,
@@ -1396,17 +1499,33 @@ class Scheduler:
                     record=record,
                 )
             except InferenceError as exc:
-                if exc.code == "CONTEXT_LIMIT_EXCEEDED" and not compacted_after_overflow:
+                if (
+                    in_backend
+                    and exc.code == "CONTEXT_LIMIT_EXCEEDED"
+                    and not compacted_after_overflow
+                ):
+                    route_ctx = route.route.context_length if route.route else None
+                    effective, output_budget = _context_limits(base_payload, route_ctx)
                     compacted = _compact_payload(
-                        payload,
-                        route_context_length=(route.route.context_length if route.route else None),
+                        base_payload, effective, output_budget, force_drop=True
                     )
                     if compacted is not None:
                         compacted_after_overflow = True
-                        payload = dict(compacted)
-                        payload.setdefault("max_tokens", settings.max_output_tokens)
+                        base_payload = dict(compacted)
                         continue
-                fallback = self._fallback_route(route, attempted, exc) if allow_fallback else None
+                allow_unsafe_fallback = (not in_backend) or exc.code == "CONTEXT_LIMIT_EXCEEDED"
+                fallback = (
+                    self._fallback_route(
+                        route,
+                        attempted,
+                        exc,
+                        candidates=pending_candidates,
+                        required_capabilities=required_capabilities,
+                        require_safe=not allow_unsafe_fallback,
+                    )
+                    if allow_fallback
+                    else None
+                )
                 if fallback is None:
                     raise
                 FALLBACKS.labels(
@@ -1415,37 +1534,43 @@ class Scheduler:
                     reason=exc.code,
                 ).inc()
                 attempted.add(fallback.model)
+                pending_candidates = [c for c in pending_candidates if c != fallback.model]
+                for candidate in fallback.fallback:
+                    if candidate not in attempted and candidate not in pending_candidates:
+                        pending_candidates.append(candidate)
                 route = fallback
-                # A fallback may target a different upstream model, so its
-                # context window must be admitted independently.
-                payload = await _admit_context_window(
-                    payload,
-                    route.backend,
-                    model=route.upstream_model,
-                    metric_model=route.model,
-                    route_context_length=(route.route.context_length if route.route else None),
-                )
-                payload = dict(payload)
-                payload.setdefault("max_tokens", settings.max_output_tokens)
+                compacted_after_overflow = False
 
     def _fallback_route(
         self,
         route: ResolvedRoute,
         attempted: set[str],
         exc: InferenceError,
+        *,
+        candidates: list[str] | None = None,
+        required_capabilities: tuple[str, ...] | None = None,
+        require_safe: bool = True,
     ) -> ResolvedRoute | None:
-        # Only a failure that provably happened before generation started is
-        # eligible. Timeouts, read failures and post-stream errors are
-        # ambiguous and are never replayed.
-        if not exc.safe_to_retry or not route.fallback:
+        # Only failures that provably happened before generation started are
+        # eligible by default. Timeouts, read failures and post-stream errors
+        # are ambiguous and are never replayed.
+        if require_safe and not exc.safe_to_retry:
             return None
-        for candidate in route.fallback:
+        pool = list(candidates) if candidates is not None else list(route.fallback)
+        if not pool:
+            return None
+        required = (
+            required_capabilities
+            if required_capabilities is not None
+            else tuple(route.capabilities)
+        )
+        for candidate in pool:
             if candidate in attempted:
                 continue
             target = self._registry.route(candidate) if self._registry else None
             source = route.route
             if target is None or (
-                source is not None and not target.supports_capabilities(source.capabilities)
+                source is not None and not target.supports_capabilities(required)
             ):
                 continue
             try:
@@ -1467,12 +1592,13 @@ class Scheduler:
         record: bool = True,
     ) -> dict[str, Any]:
         model = route.model
+        payload = {key: value for key, value in payload.items() if not str(key).startswith("__")}
         payload = self._apply_sampling_defaults(payload, route)
         self._enqueue()
         enqueued = time.perf_counter()
         acquired = False
         queued = True
-        trial_started = False
+        trial_started = 0
         started = time.perf_counter()
         try:
             try:
@@ -1506,7 +1632,7 @@ class Scheduler:
                     # produces no verdict, so release the trial (GW-15).
                     RESOURCE_REJECTIONS.inc()
                     if trial_started:
-                        route.circuit.abandon_trial()
+                        _circuit_abandon(route.circuit, trial_started)
                     raise
                 model_manager.activate(model, warm)
                 self._activate_model(model)
@@ -1515,7 +1641,7 @@ class Scheduler:
                         route.backend.chat(route.upstream_model, payload),
                         timeout=settings.chat_timeout_seconds,
                     )
-                    route.circuit.success()
+                    _circuit_success(route.circuit, trial_started)
                     self._record_circuit(route.circuit, route.provider)
                     self._record_loaded(route)
                     usage = result.get("usage", {}) if isinstance(result.get("usage"), dict) else {}
@@ -1527,20 +1653,23 @@ class Scheduler:
                         TOKENS.labels(model=model, kind="completion").inc(int(completion_n) or 0)
                     except (TypeError, ValueError):
                         pass
-                    self._observe_estimate_ratio(model, payload, prompt_n)
-                    await self._record_inference_metrics(
-                        model,
-                        result,
-                        request_id=request_id,
-                        provider=route.provider,
-                        tenant=tenant,
-                        source=source,
-                        actor=actor,
-                        wall_seconds=max(0.0, time.perf_counter() - started),
-                        queue_seconds=max(0.0, time.perf_counter() - enqueued),
-                        kind=kind,
-                        record=record,
-                    )
+                    try:
+                        self._observe_estimate_ratio(model, payload, prompt_n)
+                        await self._record_inference_metrics(
+                            model,
+                            result,
+                            request_id=request_id,
+                            provider=route.provider,
+                            tenant=tenant,
+                            source=source,
+                            actor=actor,
+                            wall_seconds=max(0.0, time.perf_counter() - started),
+                            queue_seconds=max(0.0, time.perf_counter() - enqueued),
+                            kind=kind,
+                            record=record,
+                        )
+                    except Exception:
+                        logger.warning("run accounting failed after successful chat", exc_info=True)
                     REQUESTS.labels(model=model, status="success").inc()
                     PROVIDER_REQUESTS.labels(
                         provider=route.provider, model=model, status="success"
@@ -1558,8 +1687,8 @@ class Scheduler:
                     # unconditional abandon could kill another request's
                     # in-flight trial (the outer handler guards on the flag).
                     if trial_started:
-                        route.circuit.abandon_trial()
-                        trial_started = False
+                        _circuit_abandon(route.circuit, trial_started)
+                        trial_started = 0
                     raise
                 except InferenceError as exc:
                     self._backend_failure(exc, route, owns_trial=trial_started)
@@ -1596,7 +1725,7 @@ class Scheduler:
                 if not acquired:
                     CANCELLED_REQUESTS.labels(kind="queued").inc()
                 if trial_started:
-                    route.circuit.abandon_trial()
+                    _circuit_abandon(route.circuit, trial_started)
                 raise
         finally:
             if acquired:
@@ -1632,6 +1761,7 @@ class Scheduler:
         tenant: str | None = None,
         actor: str | None = None,
         source: str | None = None,
+        weight: int = 1,
     ) -> AsyncIterator[None]:
         """Admit a non-backend task (e.g. an sd-server render) through the slots.
 
@@ -1663,6 +1793,7 @@ class Scheduler:
                 tenant=tenant,
                 actor=actor,
                 source=source,
+                weight=weight,
             )
             acquired = True
             self._dequeue()
@@ -1690,23 +1821,19 @@ class Scheduler:
         model_manager.validate_chat(model)
         route = self._resolve_model(model)
         _require_capability(route, "streaming", "stream=true")
-        payload = await _admit_context_window(
-            payload,
-            route.backend,
-            model=route.upstream_model,
-            metric_model=model,
-            route_context_length=(route.route.context_length if route.route else None),
-        )
-        payload = dict(payload)
-        payload.setdefault("max_tokens", settings.max_output_tokens)
+        _enforce_request_capabilities(route, payload)
         request_id = request_id or self._new_request_id()
+        base_payload = dict(payload)
         self._enqueue()
         enqueued = time.perf_counter()
         queue_deadline = asyncio.get_running_loop().time() + settings.queue_timeout_seconds
         acquired = False
         queued = True
         lease_created = False
-        trial_started = False
+        trial_started = 0
+        attempted = {route.model}
+        pending_candidates = list(route.fallback)
+        required_capabilities = tuple(route.capabilities)
         try:
             slot_key = await self._acquire_slot(
                 route.model,
@@ -1722,19 +1849,42 @@ class Scheduler:
             acquired = True
             self._dequeue()
             queued = False
-            # Mirror chat()'s fallback loop: replay provably-safe preparation
-            # failures across every capability-compatible fallback, re-admitting
-            # the context window per fallback backend (its window may differ).
-            attempted = {route.model}
+            # Mirror chat()'s fallback loop, keeping each candidate's original
+            # payload so a smaller primary window cannot permanently truncate
+            # context for a larger fallback window.
             while True:
+                in_prepare = False
                 try:
+                    admitted = await _admit_context_window(
+                        dict(base_payload),
+                        route.backend,
+                        model=route.upstream_model,
+                        metric_model=route.model,
+                        route_context_length=(route.route.context_length if route.route else None),
+                    )
+                    admitted = dict(admitted)
+                    admitted.setdefault("max_tokens", settings.max_output_tokens)
+                    in_prepare = True
                     warm, trial_started = await self._prepare(route.model)
+                    payload = admitted
                     break
+                except asyncio.CancelledError:
+                    if trial_started:
+                        _circuit_abandon(route.circuit, trial_started)
+                        trial_started = 0
+                    raise
                 except InferenceError as exc:
-                    # `_prepare` records `_backend_failure` + releases the
-                    # half-open trial; nothing more to record here (GW-15).
                     fallback = (
-                        self._fallback_route(route, attempted, exc) if allow_fallback else None
+                        self._fallback_route(
+                            route,
+                            attempted,
+                            exc,
+                            candidates=pending_candidates,
+                            required_capabilities=required_capabilities,
+                            require_safe=in_prepare,
+                        )
+                        if allow_fallback
+                        else None
                     )
                     if fallback is None:
                         REQUESTS.labels(model=route.model, status="error").inc()
@@ -1746,18 +1896,15 @@ class Scheduler:
                         model=route.model, fallback=fallback.model, reason=exc.code
                     ).inc()
                     attempted.add(fallback.model)
-                    self._release_slot(slot_key, route.model)
-                    acquired = False
+                    pending_candidates = [c for c in pending_candidates if c != fallback.model]
+                    for candidate in fallback.fallback:
+                        if candidate not in attempted and candidate not in pending_candidates:
+                            pending_candidates.append(candidate)
+                    trial_started = 0
+                    if acquired:
+                        self._release_slot(slot_key, route.model)
+                        acquired = False
                     route = fallback
-                    payload = await _admit_context_window(
-                        payload,
-                        route.backend,
-                        model=route.upstream_model,
-                        metric_model=route.model,
-                        route_context_length=(route.route.context_length if route.route else None),
-                    )
-                    payload = dict(payload)
-                    payload.setdefault("max_tokens", settings.max_output_tokens)
                     # Re-enter the queue for the fallback route and keep the
                     # original deadline so failover cannot extend queueing
                     # beyond queue_timeout_seconds. The queue token is
@@ -1785,7 +1932,7 @@ class Scheduler:
                 # produces no verdict, so release the trial (GW-15).
                 RESOURCE_REJECTIONS.inc()
                 if trial_started:
-                    route.circuit.abandon_trial()
+                    _circuit_abandon(route.circuit, trial_started)
                 raise
             model_manager.activate(route.model, warm)
             self._activate_model(route.model)
@@ -1804,6 +1951,8 @@ class Scheduler:
                 actor=actor,
                 source=source,
                 circuit_trial_started=trial_started,
+                route_context_length=(route.route.context_length if route.route else None),
+                allow_fallback=allow_fallback,
             )
             lease.lease_key = f"{request_id}#{uuid.uuid4().hex}"
             lease.slot_key = slot_key
@@ -1815,7 +1964,7 @@ class Scheduler:
             if not acquired:
                 CANCELLED_REQUESTS.labels(kind="queued").inc()
             if trial_started:
-                route.circuit.abandon_trial()
+                _circuit_abandon(route.circuit, trial_started)
             raise
         finally:
             # Preparation failures must not leak the semaphore or queue token.
@@ -1865,20 +2014,26 @@ class Scheduler:
             except InferenceError as exc:
                 if emitted or tried_compaction or exc.code != "CONTEXT_LIMIT_EXCEEDED":
                     raise
-                route_ctx = current_lease.route.context_length if current_lease.route else None
-                compacted = _compact_payload(current_payload, route_context_length=route_ctx)
+                route_ctx = current_lease.route_context_length
+                effective, output_budget = _context_limits(current_payload, route_ctx)
+                compacted = _compact_payload(
+                    current_payload, effective, output_budget, force_drop=True
+                )
                 if compacted is None:
                     raise
                 tried_compaction = True
                 compacted = dict(compacted)
                 compacted.setdefault("max_tokens", settings.max_output_tokens)
+                retry_payload = dict(compacted)
+                retry_payload["model"] = current_lease.model
                 # Re-admit so reservation/output budget match the compacted prompt.
                 current_lease = await self.prepare_stream(
-                    compacted,
+                    retry_payload,
                     current_lease.request_id,
                     tenant=current_lease.tenant,
                     actor=current_lease.actor,
                     source=current_lease.source,
+                    allow_fallback=current_lease.allow_fallback,
                 )
                 current_payload = current_lease.payload or compacted
 
@@ -1900,6 +2055,8 @@ class Scheduler:
             else self._resolve_model(lease.model)
         )
         payload = dict(payload)
+        for key in [key for key in payload if str(key).startswith("__")]:
+            payload.pop(key, None)
         payload.setdefault("max_tokens", settings.max_output_tokens)
         started: float | None = None
         first_token: float | None = None
@@ -2023,7 +2180,7 @@ class Scheduler:
                         True,
                         502,
                     )
-                route.circuit.success()
+                _circuit_success(route.circuit, lease.circuit_trial_started)
                 self._record_circuit(route.circuit, route.provider)
                 self._record_loaded(route)
                 REQUESTS.labels(model=model, status="success").inc()
@@ -2073,7 +2230,7 @@ class Scheduler:
             except asyncio.CancelledError:
                 CANCELLED_REQUESTS.labels(kind="stream").inc()
                 if lease.circuit_trial_started:
-                    route.circuit.abandon_trial()
+                    _circuit_abandon(route.circuit, lease.circuit_trial_started)
                 raise
             except InferenceError as exc:
                 self._backend_failure(exc, route, owns_trial=lease.circuit_trial_started)
@@ -2247,15 +2404,21 @@ class Scheduler:
                     # as open until the trial reports a verdict.
                     pass
 
-        refreshed: dict[str, bool] = {}
-        available_by_provider: dict[str, set[str]] = {}
-        for runtime in runtimes:
+        async def _refresh_provider(runtime: ProviderRuntime) -> tuple[str, bool]:
             try:
                 ok = await model_manager.refresh(runtime.backend, cache_key=runtime.cache_key)
             except Exception:  # a broken catalog is unusable, not a crash
                 ok = False
-            refreshed[runtime.name] = ok
-            available_by_provider[runtime.name] = (
+            return runtime.name, ok
+
+        refresh_results = await asyncio.gather(
+            *(_refresh_provider(runtime) for runtime in runtimes)
+        )
+        refreshed: dict[str, bool] = {}
+        available_by_provider: dict[str, set[str]] = {}
+        for runtime, (name, ok) in zip(runtimes, refresh_results, strict=True):
+            refreshed[name] = ok
+            available_by_provider[name] = (
                 set(model_manager.available_models_for(runtime.cache_key)) if ok else set()
             )
         open_providers = {
@@ -2417,6 +2580,10 @@ class Scheduler:
                 await task
             except asyncio.CancelledError:
                 pass
+        # Cancel abandoned/in-flight stream tasks and release their leases.
+        for lease in list(self._leases.values()):
+            lease.cancel()
+            self.release_stream(lease)
         await self._ollama.close()
         await self._llama.close()
         if self._registry is not None:

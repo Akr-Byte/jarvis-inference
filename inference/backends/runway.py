@@ -24,7 +24,13 @@ class RunwayVideoBackend:
         )
 
     async def health(self) -> bool:
-        return bool(self.api_key)
+        if not self.api_key:
+            return False
+        try:
+            response = await self._client.get(self.base_url, timeout=3)
+            return response.status_code < 500
+        except httpx.HTTPError:
+            return False
 
     async def close(self) -> None:
         await self._client.aclose()
@@ -115,4 +121,14 @@ class RunwayVideoBackend:
                 )
             except httpx.HTTPError:
                 pass
+            raise
+        except InferenceError as exc:
+            if exc.code == "PROVIDER_TIMEOUT":
+                try:
+                    await self._client.delete(
+                        f"{self.base_url}/v1/tasks/{quote(str(task_id), safe='')}",
+                        headers=self._headers(),
+                    )
+                except httpx.HTTPError:
+                    pass
             raise

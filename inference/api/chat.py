@@ -86,6 +86,32 @@ def _merge_tool_call_deltas(accumulated: list[object], incoming: list[object]) -
     return accumulated
 
 
+def _normalize_ollama_tool_calls(tool_calls: list[object], request_id: str) -> list[dict]:
+    normalized: list[dict] = []
+    for position, call in enumerate(tool_calls):
+        if not isinstance(call, dict):
+            continue
+        function = call.get("function")
+        function = function if isinstance(function, dict) else {}
+        arguments = function.get("arguments", {})
+        normalized.append(
+            {
+                "index": position,
+                "id": call.get("id") or f"{request_id}-call-{position}",
+                "type": "function",
+                "function": {
+                    "name": str(function.get("name") or ""),
+                    "arguments": (
+                        arguments
+                        if isinstance(arguments, str)
+                        else json.dumps(arguments, ensure_ascii=False)
+                    ),
+                },
+            }
+        )
+    return normalized
+
+
 @router.post("/v1/chat/completions")
 async def chat(
     payload: ChatCompletionRequest,
@@ -241,6 +267,7 @@ async def chat(
         )
     except InferenceError as exc:
         return _error_response(exc, request_id, correlation_id, request)
+    requested_tool_choice = body.get("tool_choice")
     if eff_tools:
         body["tools"] = eff_tools
     else:
@@ -249,6 +276,11 @@ async def chat(
         body["tool_choice"] = eff_choice
     else:
         body.pop("tool_choice", None)
+        if (
+            isinstance(requested_tool_choice, str)
+            and requested_tool_choice.strip().lower() == "none"
+        ):
+            body["__jarvis_tool_choice_none"] = True
     # Reasoning controls.
     try:
         body = frontier.normalize_reasoning(body)
@@ -294,7 +326,10 @@ async def chat(
         except InferenceError as exc:
             return _error_response(exc, request_id, correlation_id, request)
         started = time.perf_counter()
-        tenant, actor = _attribution(request)
+        tenant = (
+            _safe_attribution(getattr(request.state, "tenant", None)) or _attribution(request)[0]
+        )
+        actor = _attribution(request)[1]
         source = _request_source(request)
 
         async def _recorded_stream():
@@ -309,7 +344,13 @@ async def chat(
             except InferenceError as exc:
                 status = (
                     "timeout"
-                    if exc.code in {"TIMEOUT", "QUEUE_TIMEOUT", "STREAM_TIMEOUT"}
+                    if exc.code
+                    in {
+                        "TIMEOUT",
+                        "MODEL_TIMEOUT",
+                        "STREAM_TIMEOUT",
+                        "QUEUE_TIMEOUT",
+                    }
                     else "error"
                 )
                 error_code = exc.code
@@ -359,7 +400,8 @@ async def chat(
             background=BackgroundTask(scheduler.release_stream, lease),
         )
     started = time.perf_counter()
-    tenant, actor = _attribution(request)
+    tenant = _safe_attribution(getattr(request.state, "tenant", None)) or _attribution(request)[0]
+    actor = _attribution(request)[1]
     source = _request_source(request)
     try:
         result = await _await_until_disconnect(
@@ -407,7 +449,14 @@ async def chat(
                 "model": str(body.get("model") or "unknown"),
                 "provider": "",
                 "status": "timeout"
-                if exc.code in {"TIMEOUT", "QUEUE_TIMEOUT", "STREAM_TIMEOUT"}
+                if exc.code
+                in {
+                    "TIMEOUT",
+                    "MODEL_TIMEOUT",
+                    "EMBEDDING_TIMEOUT",
+                    "QUEUE_TIMEOUT",
+                    "STREAM_TIMEOUT",
+                }
                 else "error",
                 "kind": "chat",
                 "stream": False,
@@ -488,7 +537,7 @@ async def _stream_structured_buffered(
                         if filtered:
                             content_parts.append(filtered)
                     if message.get("tool_calls"):
-                        tool_calls = message["tool_calls"]
+                        tool_calls = _normalize_ollama_tool_calls(message["tool_calls"], request_id)
                 if data.get("done"):
                     finish_reason = "tool_calls" if tool_calls else data.get("done_reason", "stop")
                     if data.get("eval_count") is not None:
@@ -533,7 +582,9 @@ async def _stream_structured_buffered(
                         usage = eu
     except InferenceError as exc:
         lease.terminal_status = (
-            "timeout" if exc.code in {"TIMEOUT", "QUEUE_TIMEOUT", "STREAM_TIMEOUT"} else "error"
+            "timeout"
+            if exc.code in {"TIMEOUT", "MODEL_TIMEOUT", "STREAM_TIMEOUT", "QUEUE_TIMEOUT"}
+            else "error"
         )
         lease.error_code = exc.code
         error_event = {
@@ -587,11 +638,19 @@ async def _stream_structured_buffered(
         if instruction:
             msgs.append({"role": "user", "content": instruction})
             repair_body["messages"] = msgs
-            repair_body["request_id"] = request_id
+            repair_body.pop("request_id", None)
+            repair_body.pop("stream_options", None)
+            repair_body["stream"] = False
             try:
-                _repair_kwargs: dict[str, Any] = (
-                    {"source": lease.source} if _accepts_kwarg(scheduler.chat, "source") else {}
-                )
+                _repair_kwargs: dict[str, Any] = {}
+                if _accepts_kwarg(scheduler.chat, "source"):
+                    _repair_kwargs["source"] = lease.source
+                if _accepts_kwarg(scheduler.chat, "tenant"):
+                    _repair_kwargs["tenant"] = lease.tenant
+                if _accepts_kwarg(scheduler.chat, "actor"):
+                    _repair_kwargs["actor"] = lease.actor
+                if _accepts_kwarg(scheduler.chat, "allow_fallback"):
+                    _repair_kwargs["allow_fallback"] = lease.allow_fallback
                 retried = await scheduler.chat(
                     repair_body,
                     request_id=f"{request_id}-repair",
@@ -602,16 +661,22 @@ async def _stream_structured_buffered(
                 retried_problems = _frontier_output_problems(body, retried)  # type: ignore[arg-type]
                 if not retried_problems or len(retried_problems) < len(problems):
                     rchoices = retried.get("choices") or []  # type: ignore[union-attr]
+                    repaired_content = ""
+                    repaired_tools: list[object] = []
+                    repaired_finish = "stop"
                     if rchoices and isinstance(rchoices[0], dict):
                         rmsg = rchoices[0].get("message") or {}
                         if isinstance(rmsg, dict):
                             rc = rmsg.get("content")
-                            if isinstance(rc, str):
-                                out_content = rc
-                            if rmsg.get("tool_calls"):
-                                out_tool_calls = rmsg["tool_calls"]
-                        if rchoices[0].get("finish_reason"):
-                            out_finish = rchoices[0]["finish_reason"]
+                            repaired_content = rc if isinstance(rc, str) else ""
+                            rtools = rmsg.get("tool_calls")
+                            repaired_tools = rtools if isinstance(rtools, list) else []
+                        repaired_finish = rchoices[0].get("finish_reason") or (
+                            "tool_calls" if repaired_tools else "stop"
+                        )
+                    out_content = repaired_content
+                    out_tool_calls = repaired_tools
+                    out_finish = str(repaired_finish)
                     ru = retried.get("usage")
                     if isinstance(ru, dict) and ru:
                         usage = ru
@@ -698,7 +763,6 @@ async def _stream(
     # Structured output tracking for streaming repair
     structured_requested = _has_structured_output(body)
     accumulated_content: list[str] = []
-    repair_initiated = False
     _done_seen = False
     # _EmptyThinkFilter holds back a possible partial `<think>` tag; its
     # trailing buffered text must be emitted BEFORE the terminal
@@ -747,29 +811,9 @@ async def _stream(
                 if message.get("tool_calls"):
                     # Ollama streams complete tool_calls objects; OpenAI-SDK
                     # stream parsers expect indexed deltas (GW-8).
-                    delta["tool_calls"] = [
-                        {
-                            "index": position,
-                            "id": f"{request_id}-call-{position}",
-                            "type": "function",
-                            "function": {
-                                "name": str((call.get("function") or {}).get("name") or ""),
-                                "arguments": (
-                                    json.dumps(
-                                        (call.get("function") or {}).get("arguments", {}),
-                                        ensure_ascii=False,
-                                    )
-                                    if not isinstance(
-                                        (call.get("function") or {}).get("arguments"),
-                                        str,
-                                    )
-                                    else (call["function"]["arguments"] or "")
-                                ),
-                            },
-                        }
-                        for position, call in enumerate(message["tool_calls"])
-                        if isinstance(call, dict)
-                    ]
+                    delta["tool_calls"] = _normalize_ollama_tool_calls(
+                        message["tool_calls"], request_id
+                    )
                 finish_reason: str | None = None
                 usage = None
                 if data.get("done"):
@@ -913,7 +957,9 @@ async def _stream(
         # Once SSE headers are committed, communicate backend failures as an
         # OpenAI-compatible error event rather than abruptly truncating the stream.
         lease.terminal_status = (
-            "timeout" if exc.code in {"TIMEOUT", "QUEUE_TIMEOUT", "STREAM_TIMEOUT"} else "error"
+            "timeout"
+            if exc.code in {"TIMEOUT", "MODEL_TIMEOUT", "STREAM_TIMEOUT", "QUEUE_TIMEOUT"}
+            else "error"
         )
         lease.error_code = exc.code
         error_event = {
@@ -930,61 +976,5 @@ async def _stream(
         return
     finally:
         await _aclose_quietly(stream)
-    # --- Structured output repair on SSE (streaming) ---
-    if structured_requested and not repair_initiated:
-        # Only attempt repair when structured output was requested.
-        problems = _frontier_output_problems(
-            body,
-            {"choices": [{"message": {"content": "".join(accumulated_content)}}]},
-        )
-        if problems:
-            # Single self-retry for structured output (streaming).
-            repair_body = dict(body)
-            msgs_obj = repair_body.get("messages") or []
-            msgs = list(msgs_obj) if isinstance(msgs_obj, (list, tuple)) else []
-            instruction = frontier.structured_output_repair_instruction(body, problems)  # type: ignore[arg-type]
-            if instruction:
-                msgs.append({"role": "user", "content": instruction})
-                repair_body["messages"] = msgs
-                repair_body["request_id"] = request_id
-                try:
-                    _repair_kwargs: dict[str, Any] = (
-                        {"source": lease.source} if _accepts_kwarg(scheduler.chat, "source") else {}
-                    )
-                    retried = await scheduler.chat(
-                        repair_body,
-                        request_id=f"{request_id}-repair",
-                        **_repair_kwargs,
-                    )
-                    _apply_think_strip(retried)
-                    _sanitize_structured_output(body, retried)
-                    retried_problems = _frontier_output_problems(body, retried)
-                    if not retried_problems or len(retried_problems) < len(problems):
-                        # Stream the repaired response
-                        _stream_kwargs2: dict[str, Any] = (
-                            {"source": lease.source}
-                            if _accepts_kwarg(scheduler.stream, "source")
-                            else {}
-                        )
-                        retried_stream = await scheduler.stream(
-                            repair_body,
-                            request_id=f"{request_id}-repair",
-                            tenant=lease.tenant,
-                            actor=lease.actor,
-                            **_stream_kwargs2,
-                        )
-                        try:
-                            async for rline in retried_stream:
-                                yield rline
-                        finally:
-                            await _aclose_quietly(retried_stream)
-                    else:
-                        yield format_sse_frame("[DONE]")
-                except InferenceError:
-                    yield format_sse_frame("[DONE]")
-            else:
-                yield format_sse_frame("[DONE]")
-        else:
-            yield format_sse_frame("[DONE]")
-    elif not structured_requested and not _done_seen:
+    if not structured_requested and not _done_seen:
         yield format_sse_frame("[DONE]")

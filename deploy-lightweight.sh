@@ -28,6 +28,9 @@ if [[ ! -f .env ]]; then
 fi
 api_key="$(sed -n 's/^INFERENCE_API_KEY=//p' .env | tail -n1 | tr -d '\r')"
 [[ -n "$api_key" && "$api_key" != *'<'* ]] || fail "Set a real INFERENCE_API_KEY in .env."
+if [[ -z "${MODEL_DIRECTORY:-}" && -f .env ]]; then
+  MODEL_DIRECTORY="$(sed -n 's/^MODEL_DIRECTORY=//p' .env | tail -n1 | tr -d '\r')"
+fi
 MODEL_DIRECTORY="${MODEL_DIRECTORY:-$HOME/models}"
 [[ "$MODEL_DIRECTORY" = /* ]] || fail "MODEL_DIRECTORY must be an absolute path."
 export MODEL_DIRECTORY

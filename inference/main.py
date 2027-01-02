@@ -7,7 +7,7 @@ from contextlib import asynccontextmanager
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as package_version
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
@@ -15,10 +15,14 @@ from jarvis_core import (
     RedactingFilter,
     SecurityHeadersMiddleware,
     SlidingWindowRateLimiter,
+    bearer_token,
     error_payload,
+    keys_equal,
+    retry_after_seconds,
     safe_request_id,
 )
 from starlette.datastructures import Headers
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from inference.api import _setup_log_file_permissions, router
 from inference.api.audio import close_audio_clients
@@ -90,6 +94,82 @@ def _is_gateway_post_path(path: str) -> bool:
     return path.startswith("/v1/") or path.startswith("/sdapi/v1")
 
 
+def _body_limit_bytes(path: str) -> int:
+    """Per-route body limits: multipart uploads have explicit endpoint caps."""
+    if path == "/v1/audio/transcriptions":
+        return 100 * 1024 * 1024 + 64 * 1024
+    if path == "/v1/ocr":
+        return max(1, int(settings.ocr_max_upload_mib)) * 1024 * 1024 + 64 * 1024
+    return int(settings.max_request_body_mib * 1024 * 1024)
+
+
+class _AuthGateMiddleware:
+    """Reject missing/invalid credentials before FastAPI parses JSON/multipart bodies."""
+
+    PUBLIC_PATHS = frozenset({"/", "/ui", "/health", "/ready", "/docs", "/redoc", "/openapi.json"})
+
+    def __init__(self, app) -> None:
+        self.app = app
+
+    @staticmethod
+    def _protected(path: str) -> bool:
+        if path in _AuthGateMiddleware.PUBLIC_PATHS:
+            return False
+        return (
+            path == "/stats"
+            or path.startswith("/v1/")
+            or path == "/v1"
+            or path in {"/metrics", "/runs"}
+            or path.startswith("/runs/")
+            or path.startswith("/sdapi/")
+        )
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+        path = str(scope.get("path") or "")
+        if not self._protected(path):
+            await self.app(scope, receive, send)
+            return
+        from inference.config import _parse_tenant_keys
+
+        tenant_keys = _parse_tenant_keys(settings.tenant_api_keys_raw)
+        admin_key = (settings.admin_api_key or "").strip()
+        if not settings.api_key and not tenant_keys and not admin_key:
+            # Let the route handler produce the consistent fail-closed 503.
+            await self.app(scope, receive, send)
+            return
+        headers = Headers(scope=scope)
+        token = bearer_token(headers.get("authorization"))
+        authorized = False
+        if token is not None and token.isascii():
+            for configured in (settings.api_key, admin_key, *tenant_keys.keys()):
+                if not configured:
+                    continue
+                try:
+                    if keys_equal(token, configured):
+                        authorized = True
+                        break
+                except TypeError:
+                    continue
+        if authorized:
+            await self.app(scope, receive, send)
+            return
+        _req_id, _corr_id = _ids_from_header_getter(headers.get)
+        payload = error_payload(
+            "UNAUTHORIZED",
+            "Invalid inference API key",
+            request_id=_req_id,
+        )
+        payload["detail"] = "Invalid inference API key"
+        await JSONResponse(
+            status_code=401,
+            content=_inject_correlation(payload, _corr_id),
+            headers=_with_id_headers({"WWW-Authenticate": "Bearer"}, _req_id, _corr_id),
+        )(scope, receive, send)
+
+
 class BodyLimitMiddleware:
     """Reject oversized POST bodies before pydantic validation (GW-5).
 
@@ -136,7 +216,8 @@ class BodyLimitMiddleware:
                 length = -1
         except ValueError:
             length = -1
-        limit = int(settings.max_request_body_mib * 1024 * 1024)
+        path = str(scope.get("path") or "")
+        limit = _body_limit_bytes(path)
         too_long = length < 0 or length > limit
         if too_long:
             _req_id, _corr_id = _ids_from_header_getter(headers.get)
@@ -145,7 +226,7 @@ class BodyLimitMiddleware:
                 content=_inject_correlation(
                     error_payload(
                         "REQUEST_TOO_LARGE",
-                        f"request body exceeds the {settings.max_request_body_mib:g} MiB limit",
+                        f"request body exceeds the {limit / (1024 * 1024):g} MiB limit",
                         request_id=_req_id,
                     ),
                     _corr_id,
@@ -168,15 +249,25 @@ async def lifespan(_: FastAPI):
     scheduler.start_sweeper()
     task_manager.start()
     yield
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + settings.shutdown_timeout_seconds
+
+    async def _remaining() -> float:
+        return max(0.01, deadline - loop.time())
+
     try:
-        await asyncio.wait_for(task_manager.close(), timeout=settings.shutdown_timeout_seconds)
+        await asyncio.wait_for(task_manager.close(), timeout=await _remaining())
     except TimeoutError:
         pass
     try:
-        await asyncio.wait_for(scheduler.close(), timeout=settings.shutdown_timeout_seconds)
+        await asyncio.wait_for(scheduler.close(), timeout=await _remaining())
     except TimeoutError:
         pass
-    await runtime.stop()
+    remaining = max(0.1, deadline - loop.time())
+    try:
+        await runtime.stop(timeout=remaining)
+    except Exception:
+        pass
     try:
         await close_sd_clients()
     except Exception:
@@ -191,6 +282,12 @@ async def lifespan(_: FastAPI):
         pass
     try:
         await close_task_clients()
+    except Exception:
+        pass
+    try:
+        from inference.shared_store import close_shared_store
+
+        close_shared_store()
     except Exception:
         pass
 
@@ -265,10 +362,20 @@ class RateLimitMiddleware:
         shared = _shared_rate_store()
         if shared is not None:
             # The shared store is SQLite: a lock wait must not freeze the loop.
-            blocked = not await asyncio.to_thread(
-                shared.hit, key, _time.time(), window, settings.rate_limit_requests
-            )
-            retry_after = max(1, int(window) + 1)
+            try:
+                blocked = not await asyncio.to_thread(
+                    shared.hit, key, _time.time(), window, settings.rate_limit_requests
+                )
+                retry_after = max(1, int(window) + 1)
+            except Exception:
+                decision = self._limiter.check_and_hit(
+                    key,
+                    limit=settings.rate_limit_requests,
+                    window_seconds=window,
+                    now=now,
+                )
+                blocked = not decision.allowed
+                retry_after = max(1, int(decision.retry_after_seconds))
         else:
             decision = self._limiter.check_and_hit(
                 key,
@@ -313,8 +420,9 @@ for _logger_name in ("jarvis.api", "inference.llamacpp_runtime"):
     logging.getLogger(_logger_name).addFilter(RedactingFilter())
 
 app.add_middleware(BodyLimitMiddleware)
-app.add_middleware(SecurityHeadersMiddleware)
+app.add_middleware(_AuthGateMiddleware)
 app.add_middleware(RateLimitMiddleware)
+app.add_middleware(SecurityHeadersMiddleware)
 _cors = [o.strip() for o in settings.cors_allow_origins_raw.split(",") if o.strip()]
 if _cors:
     # Opt-in browser CORS; `*` still requires no-credentials. Disabled by default.
@@ -345,8 +453,8 @@ if _cors:
 app.include_router(router)
 
 
-@app.exception_handler(HTTPException)
-async def _http_exception_handler(request: Request, exc: HTTPException):
+@app.exception_handler(StarletteHTTPException)
+async def _http_exception_handler(request: Request, exc: StarletteHTTPException):
     """Uniform OpenAI-compatible error envelope for auth/protocol/404 errors."""
     request_id, correlation_id = _handler_ids(request)
     headers = getattr(exc, "headers", None)
@@ -359,10 +467,17 @@ async def _http_exception_handler(request: Request, exc: HTTPException):
     _inject_correlation(content, correlation_id)
     # Preserve FastAPI-style `detail` for backward compatibility.
     content["detail"] = exc.detail
+    retry_header = {}
+    if exc.status_code in (429, 503, 504):
+        retry_header["Retry-After"] = "1"
     return JSONResponse(
         status_code=exc.status_code,
         content=content,
-        headers=_with_id_headers(dict(headers) if headers else None, request_id, correlation_id),
+        headers=_with_id_headers(
+            {**retry_header, **(dict(headers) if headers else {})},
+            request_id,
+            correlation_id,
+        ),
     )
 
 
@@ -394,6 +509,10 @@ async def _inference_error_handler(request: Request, exc: InferenceError):
     try/except (e.g. a `frontier` validation error or `_context_limits`).
     """
     request_id, correlation_id = _handler_ids(request)
+    headers: dict[str, str] = {}
+    retry_after = retry_after_seconds(exc.code)
+    if retry_after is not None:
+        headers["Retry-After"] = str(retry_after)
     return JSONResponse(
         status_code=exc.status_code,
         content=_inject_correlation(
@@ -401,6 +520,24 @@ async def _inference_error_handler(request: Request, exc: InferenceError):
                 exc.code,
                 exc.message,
                 retryable=exc.retryable,
+                request_id=request_id,
+            ),
+            correlation_id,
+        ),
+        headers=_with_id_headers(headers, request_id, correlation_id),
+    )
+
+
+@app.exception_handler(Exception)
+async def _unhandled_exception_handler(request: Request, exc: Exception):
+    """Return an OpenAI-compatible envelope for unexpected server failures."""
+    request_id, correlation_id = _handler_ids(request)
+    return JSONResponse(
+        status_code=500,
+        content=_inject_correlation(
+            error_payload(
+                "INTERNAL_ERROR",
+                "Internal server error",
                 request_id=request_id,
             ),
             correlation_id,

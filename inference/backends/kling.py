@@ -25,7 +25,13 @@ class KlingVideoBackend:
         )
 
     async def health(self) -> bool:
-        return bool(self.api_key)
+        if not self.api_key:
+            return False
+        try:
+            response = await self._client.get(self.base_url, timeout=3)
+            return response.status_code < 500
+        except httpx.HTTPError:
+            return False
 
     async def close(self) -> None:
         await self._client.aclose()
@@ -140,6 +146,7 @@ class KlingVideoBackend:
                     False,
                     409,
                 )
+        await self.cancel(task_id)
         raise InferenceError(
             "PROVIDER_TIMEOUT", "Kling generation exceeded the task deadline", True, 504
         )

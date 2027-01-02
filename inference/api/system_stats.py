@@ -178,8 +178,11 @@ def _slots_for_url(base_url: str) -> dict:
         for entry in raw:
             if not isinstance(entry, dict):
                 continue
-            n_ctx = int(entry.get("n_ctx") or 0)
-            used = int(entry.get("n_prompt_tokens") or 0)
+            try:
+                n_ctx = int(entry.get("n_ctx") or 0)
+                used = int(entry.get("n_prompt_tokens") or 0)
+            except (TypeError, ValueError, OverflowError):
+                continue
             slots.append(
                 {
                     "slot_id": entry.get("id"),
@@ -400,6 +403,9 @@ def collect_system_stats() -> dict:
 @router.get("/v1/inference/system-stats")
 async def system_stats(request: Request, authorization: str | None = Header(default=None)) -> dict:
     await _auth(_bearer(authorization), request)
+    from inference.api.auth import _require_admin
+
+    _require_admin(request)
     # psutil sampling, nvidia-smi probes and sync HTTP slot reads must never
     # stall the gateway's event loop (chat/stream traffic shares it).
     return await asyncio.to_thread(collect_system_stats)

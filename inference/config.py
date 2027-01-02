@@ -751,6 +751,28 @@ def validate_security_config() -> None:
             raise RuntimeError(
                 f"INFERENCE_API_KEY must be at least {_MIN_API_KEY_LENGTH} characters"
             )
+    admin_key = (settings.admin_api_key or "").strip()
+    if admin_key:
+        if not admin_key.isascii():
+            raise RuntimeError("INFERENCE_ADMIN_API_KEY must be ASCII")
+        if admin_key.startswith("<"):
+            raise RuntimeError(
+                "INFERENCE_ADMIN_API_KEY still contains a placeholder; set a real secret"
+            )
+        if len(admin_key) < _MIN_API_KEY_LENGTH:
+            raise RuntimeError(
+                f"INFERENCE_ADMIN_API_KEY must be at least {_MIN_API_KEY_LENGTH} characters"
+            )
+    if (
+        not settings.allow_insecure_no_auth
+        and settings.api_key
+        and not settings.shared_key_is_admin
+        and not admin_key
+    ):
+        raise RuntimeError(
+            "INFERENCE_SHARED_KEY_ADMIN=false requires INFERENCE_ADMIN_API_KEY "
+            "so admin operations remain reachable"
+        )
 
 
 # Minimum shared-key length to reject trivially weak keys at startup.

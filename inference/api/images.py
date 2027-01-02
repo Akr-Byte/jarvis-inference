@@ -25,11 +25,15 @@ from fastapi.responses import JSONResponse
 from inference.api._common import (
     _await_until_disconnect,
     _ClientDisconnected,
+    _correlation_id,
+    _error_response,
+    _request_id,
     _source_from_user_agent,
     router,
 )
 from inference.api.auth import _auth, _bearer
 from inference.config import settings
+from inference.errors import InferenceError, safe_text
 from inference.runs import arecord_run
 
 
@@ -94,7 +98,7 @@ async def _sd_post_txt2img(payload: dict) -> tuple[int, object]:
     try:
         body = resp.json()
     except ValueError:
-        body = {"detail": resp.text[:500]}
+        body = {"detail": safe_text(resp.text, [settings.sd_server_api_key], limit=300)}
     return resp.status_code, body
 
 
@@ -188,7 +192,16 @@ async def sd_txt2img(request: Request, authorization: str | None = Header(defaul
     from inference.scheduler import scheduler
 
     admission_model = recorded_model if recorded_model != "sd-server" else "image"
-    try:
+
+    def _sd_error(code: str, message: str, status: int, *, retryable: bool = False):
+        return _error_response(
+            InferenceError(code, message, retryable, status),
+            _request_id(request),
+            _correlation_id(request),
+            request,
+        )
+
+    async def _run() -> tuple[int, object]:
         async with scheduler.admit_service_task(
             model=admission_model,
             request_id=run_id,
@@ -196,23 +209,37 @@ async def sd_txt2img(request: Request, authorization: str | None = Header(defaul
             tenant=tenant,
             source=source or "unknown",
         ):
-            status_code, body = await _await_until_disconnect(request, _sd_post_txt2img(payload))
+            return await _sd_post_txt2img(payload)
+
+    try:
+        status_code, body = await _await_until_disconnect(request, _run())
     except _ClientDisconnected:
         await _record("failed", "client disconnected")
-        return JSONResponse(
-            status_code=499, content={"detail": "client disconnected; request cancelled"}
-        )
+        return _sd_error("CLIENT_DISCONNECTED", "client disconnected; request cancelled", 499)
+    except InferenceError as exc:
+        await _record("failed", exc.code)
+        return _error_response(exc, _request_id(request), _correlation_id(request), request)
     except httpx.TimeoutException:
         await _record("failed", "sd-server timed out")
-        return JSONResponse(status_code=504, content={"detail": "sd-server timed out"})
+        return _sd_error("SD_TIMEOUT", "sd-server timed out", 504, retryable=True)
     except httpx.HTTPError as exc:
         await _record("failed", type(exc).__name__)
-        return JSONResponse(
-            status_code=502,
-            content={"detail": f"sd-server unreachable: {type(exc).__name__}"},
+        return _sd_error(
+            "SD_UNAVAILABLE",
+            f"sd-server unreachable: {type(exc).__name__}",
+            502,
+            retryable=True,
         )
     await _record(
         "succeeded" if status_code < 400 else "failed",
         None if status_code < 400 else f"HTTP {status_code}",
     )
+    if status_code >= 400:
+        if isinstance(body, dict):
+            detail = body.get("detail")
+            if isinstance(detail, str):
+                body = {
+                    **body,
+                    "detail": safe_text(detail, [settings.sd_server_api_key], limit=300),
+                }
     return JSONResponse(status_code=status_code, content=body)

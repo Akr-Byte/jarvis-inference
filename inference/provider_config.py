@@ -116,6 +116,7 @@ _PROVIDER_KEYS = frozenset(
         "api_key_env",
         "api_key_file",
         "max_concurrency",
+        "max_batch_size",
         "circuit_failure_threshold",
         "circuit_recovery_seconds",
         "timeout_seconds",
@@ -157,6 +158,7 @@ class ProviderConfig:
     api_key_env: str | None = None
     api_key_file: str | None = None
     max_concurrency: int | None = None
+    max_batch_size: int | None = None
     circuit_failure_threshold: int | None = None
     circuit_recovery_seconds: float | None = None
     timeout_seconds: float | None = None
@@ -362,6 +364,9 @@ def _parse_provider(name: str, raw: Any, source: str | None) -> ProviderConfig:
         api_key_file=api_key_file,
         max_concurrency=_positive_int(
             data.get("max_concurrency"), f"providers.{name}.max_concurrency", source
+        ),
+        max_batch_size=_positive_int(
+            data.get("max_batch_size"), f"providers.{name}.max_batch_size", source
         ),
         circuit_failure_threshold=_positive_int(
             data.get("circuit_failure_threshold"),
@@ -695,7 +700,11 @@ def load_provider_document(path: Path | None) -> ProviderDocument | None:
             return cached[1]
     try:
         raw = yaml.safe_load(resolved.read_text(encoding="utf-8"))
-    except (OSError, yaml.YAMLError) as exc:
+    except OSError as exc:
+        raise ProviderConfigError(
+            f"unable to read provider configuration '{resolved}': {exc}"
+        ) from exc
+    except yaml.YAMLError as exc:
         raise ProviderConfigError(
             f"unable to parse provider configuration '{resolved}': {exc}"
         ) from exc

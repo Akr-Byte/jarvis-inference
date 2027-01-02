@@ -41,16 +41,15 @@ async def embeddings(
     model = payload.model or settings.default_embedding_model
     inputs = [payload.input] if isinstance(payload.input, str) else payload.input
     started = time.perf_counter()
-    tenant, actor = _attribution(request)
+    tenant = _safe_attribution(getattr(request.state, "tenant", None)) or _attribution(request)[0]
+    actor = _attribution(request)[1]
     source = _request_source(request)
     try:
         _emb_kwargs: dict[str, object] = {}
         if _accepts_kwarg(scheduler.embeddings, "source"):
             _emb_kwargs["source"] = source
         if _accepts_kwarg(scheduler.embeddings, "tenant"):
-            _emb_kwargs["tenant"] = (
-                _safe_attribution(getattr(request.state, "tenant", None)) or tenant
-            )
+            _emb_kwargs["tenant"] = tenant
         if _accepts_kwarg(scheduler.embeddings, "actor"):
             _emb_kwargs["actor"] = actor
         vectors = await _await_until_disconnect(

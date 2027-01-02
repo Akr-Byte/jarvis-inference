@@ -137,6 +137,7 @@ class ProviderRegistry:
                     max_connections=connections,
                     api_key=api_key,
                     connect_timeout_seconds=config.connect_timeout_seconds,
+                    max_batch_size=config.max_batch_size,
                 )
             elif config.type == "llamacpp":
                 backend = LlamaCppBackend(
@@ -145,6 +146,7 @@ class ProviderRegistry:
                     max_connections=connections,
                     api_key=api_key,
                     connect_timeout_seconds=config.connect_timeout_seconds,
+                    max_batch_size=config.max_batch_size,
                 )
             elif config.type == "ik_llamacpp":
                 backend = IkLlamaCppBackend(
@@ -153,6 +155,7 @@ class ProviderRegistry:
                     max_connections=connections,
                     api_key=api_key,
                     connect_timeout_seconds=config.connect_timeout_seconds,
+                    max_batch_size=config.max_batch_size,
                 )
             elif config.type == "anthropic":
                 backend = AnthropicBackend(
@@ -162,6 +165,7 @@ class ProviderRegistry:
                     connect_timeout_seconds=config.connect_timeout_seconds,
                     max_connections=connections,
                     name=config.name,
+                    max_batch_size=config.max_batch_size,
                 )
             elif config.type == "kling":
                 backend = KlingVideoBackend(
@@ -176,6 +180,7 @@ class ProviderRegistry:
                     config.model_path or "wan-local",
                     timeout_seconds=timeout,
                     base_url=config.base_url,
+                    api_key=api_key or "",
                 )
             elif config.type == "gemini":
                 backend = GeminiBackend(
@@ -185,6 +190,7 @@ class ProviderRegistry:
                     connect_timeout_seconds=config.connect_timeout_seconds,
                     max_connections=connections,
                     name=config.name,
+                    max_batch_size=config.max_batch_size,
                 )
             else:
                 backend = OpenAICompatibleBackend(
@@ -194,6 +200,7 @@ class ProviderRegistry:
                     connect_timeout_seconds=config.connect_timeout_seconds,
                     max_connections=connections,
                     name=config.name,
+                    max_batch_size=config.max_batch_size,
                 )
             circuit = CircuitBreaker(
                 config.circuit_failure_threshold or settings.circuit_failure_threshold,

@@ -126,18 +126,32 @@ def _context_limits(
 
 
 def _prompt_payload(payload: dict[str, Any]) -> dict[str, Any]:
-    return {key: value for key, value in payload.items() if key not in _NON_PROMPT_KEYS}
+    return {
+        key: value
+        for key, value in payload.items()
+        if key not in _NON_PROMPT_KEYS and not str(key).startswith("__")
+    }
 
 
 def _compact_payload(
-    payload: dict[str, Any], effective: int, output_budget: int
+    payload: dict[str, Any],
+    effective: int,
+    output_budget: int,
+    *,
+    force_drop: bool = False,
 ) -> dict[str, Any] | None:
-    result = _compact_payload_with_estimate(payload, effective, output_budget)
+    result = _compact_payload_with_estimate(
+        payload, effective, output_budget, force_drop=force_drop
+    )
     return result[0] if result is not None else None
 
 
 def _compact_payload_with_estimate(
-    payload: dict[str, Any], effective: int, output_budget: int
+    payload: dict[str, Any],
+    effective: int,
+    output_budget: int,
+    *,
+    force_drop: bool = False,
 ) -> tuple[dict[str, Any], int] | None:
     """Return a suffix-only candidate that fits the heuristic budget, if one exists.
 
@@ -153,7 +167,10 @@ def _compact_payload_with_estimate(
     conversation = [msg for msg in messages if msg.get("role") != "system"]
     if not conversation:
         return None
-    base = sum(estimate_prompt_tokens([msg]) for msg in system) + output_budget
+    non_message_tokens = estimate_prompt_tokens(
+        _prompt_payload({key: value for key, value in payload.items() if key != "messages"})
+    )
+    base = sum(estimate_prompt_tokens([msg]) for msg in system) + non_message_tokens + output_budget
     # Newest message must always survive; compact only the oldest turns.
     newest = conversation[-1]
     newest_tokens = estimate_prompt_tokens([newest])
@@ -161,7 +178,32 @@ def _compact_payload_with_estimate(
         return None
     running = newest_tokens
     kept_newest_first: list[dict[str, Any]] = [newest]
+    # If the newest message is a tool result, preserve the assistant tool_calls
+    # message that owns it so orphan-tool cleanup cannot drop the newest turn.
+    if newest.get("role") == "tool":
+        call_id = newest.get("tool_call_id")
+        # Find the matching assistant message in the original conversation.
+        newest_original_index = messages.index(newest) if newest in messages else -1
+        assistant_owner = None
+        for candidate in reversed(messages[: max(0, newest_original_index)]):
+            if candidate.get("role") != "assistant":
+                continue
+            calls = candidate.get("tool_calls") or []
+            if any(
+                isinstance(call, dict) and (call_id is None or str(call.get("id")) == str(call_id))
+                for call in calls
+            ):
+                assistant_owner = candidate
+                break
+        if assistant_owner is not None and assistant_owner not in kept_newest_first:
+            owner_tokens = estimate_prompt_tokens([assistant_owner])
+            if base + running + owner_tokens > effective:
+                return None
+            kept_newest_first.append(assistant_owner)
+            running += owner_tokens
     for msg in reversed(conversation[:-1]):
+        if msg in kept_newest_first:
+            continue
         msg_tokens = estimate_prompt_tokens([msg])
         if base + running + msg_tokens > effective:
             break
@@ -175,6 +217,16 @@ def _compact_payload_with_estimate(
         if base + running + first_tokens <= effective and first not in kept_newest_first:
             kept_newest_first.append(first)
             running += first_tokens
+    if force_drop and len(kept_newest_first) > 1:
+        # Backend rejected the prompt even though the heuristic fit: force at
+        # least one oldest conversation turn to be dropped.
+        oldest_candidate = None
+        for candidate in reversed(kept_newest_first):
+            if candidate is not newest:
+                oldest_candidate = candidate
+                break
+        if oldest_candidate is not None:
+            kept_newest_first = [item for item in kept_newest_first if item is not oldest_candidate]
     compacted_messages = _drop_orphan_tool_results(system + list(reversed(kept_newest_first)))
     if len(compacted_messages) >= len(messages):
         return None
@@ -393,14 +445,21 @@ def split_embedding_chunks(text: str, budget: int = EMBEDDING_CHUNK_TOKEN_BUDGET
             chunks.append(" ".join(current))
             current = []
             current_tokens = 0
-        # A single over-budget word is hard-split by characters.
+        # A single over-budget word is hard-split by UTF-8 bytes (~3 bytes/token).
         while word_tokens > budget:
-            cut = max(1, (budget * 3) // 3)
-            chunks.append(word[:cut])
-            word = word[cut:]
-            word_tokens = rough_token_estimate(word)
-        current.append(word)
-        current_tokens += word_tokens
+            byte_budget = max(3, budget * 3)
+            encoded = word.encode("utf-8")
+            piece_bytes = encoded[:byte_budget]
+            piece = piece_bytes.decode("utf-8", errors="ignore") or word[:1]
+            if not piece or piece == word:
+                cut = max(1, len(word) // 2)
+                piece = word[:cut]
+            chunks.append(piece)
+            word = word[len(piece) :]
+            word_tokens = rough_token_estimate(word) if word else 0
+        if word:
+            current.append(word)
+            current_tokens += word_tokens
     if current:
         chunks.append(" ".join(current))
     return chunks or [text]

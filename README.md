@@ -254,6 +254,11 @@ Provider behavior:
   configured route regardless of its runtime availability.
 - `timeout_seconds` bounds a provider request; `connect_timeout_seconds` bounds connection setup
   for Ollama, llama.cpp, and OpenAI-compatible providers. Both can be set per provider.
+  `max_batch_size` (optional, default 32 for embedding providers) bounds embedding inputs per
+  upstream request; set it to 8 for the accelerated ONNX embedding route.
+- Admin/operator endpoints use the shared key, the optional `INFERENCE_ADMIN_API_KEY`, or insecure
+  mode. Set `INFERENCE_SHARED_KEY_ADMIN=false` with `INFERENCE_ADMIN_API_KEY` to prevent the shared
+  inference key from loading/unloading models or reading cross-tenant runs/tasks/status metadata.
 - `/v1/models` lists every configured public route, including embedding-only models. Capabilities
   and provider ownership remain available in `/v1/capabilities` and `/v1/providers`.
 - Model `capabilities` use a canonical vocabulary: `chat`, `streaming`, `embeddings`, `tools`,

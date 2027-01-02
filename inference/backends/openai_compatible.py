@@ -36,8 +36,10 @@ class OpenAICompatibleBackend:
         connect_timeout_seconds: float | None = None,
         max_connections: int = 4,
         name: str = "openai-compatible",
+        max_batch_size: int | None = None,
     ) -> None:
         self.name = name
+        self.max_batch_size = max_batch_size or 32
         self._base_url = base_url.rstrip("/")
         self._api_key = api_key or ""
         timeout = httpx.Timeout(
@@ -172,6 +174,9 @@ class OpenAICompatibleBackend:
     async def chat(self, model: str, payload: dict[str, Any]) -> dict[str, Any]:
         body = dict(payload)
         body.pop("num_ctx", None)  # gateway/Ollama-only param; strict providers 400 on it
+        body.pop("stream_options", None)  # only valid alongside stream=true
+        for key in [key for key in body if str(key).startswith("__")]:
+            body.pop(key, None)
         body["model"] = model
         body["stream"] = False
         try:

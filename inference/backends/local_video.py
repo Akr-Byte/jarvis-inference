@@ -52,21 +52,44 @@ class LocalVideoBackend:
         timeout_seconds: float = 1800,
         *,
         base_url: str = "",
+        api_key: str = "",
     ) -> None:
         self.model_id = model_id
         self.base_url = base_url.rstrip("/")
+        self._api_key = api_key or ""
         self.timeout_seconds = timeout_seconds
         self._pipeline: Any = None
         self._pipeline_kind = ""
         self._lock = Lock()
+        self._client: Any = None
+
+    async def available_models(self) -> list[str]:
+        # The route's public id is configured separately; expose the configured
+        # model path and its basename so model-state refresh succeeds.
+        if not self.model_id:
+            return []
+        return [self.model_id, self.model_id.rstrip("/").split("/")[-1]]
+
+    async def loaded_models(self) -> list[str]:
+        return await self.available_models()
+
+    def _http_client(self) -> Any:
+        import httpx
+
+        if self._client is None or self._client.is_closed:
+            headers = {"Authorization": f"Bearer {self._api_key}"} if self._api_key else None
+            self._client = httpx.AsyncClient(
+                timeout=self.timeout_seconds + 30,
+                trust_env=False,
+                headers=headers,
+            )
+        return self._client
 
     async def health(self) -> bool:
         if self.base_url:
             try:
-                import httpx
-
-                async with httpx.AsyncClient(timeout=5.0) as client:
-                    resp = await client.get(f"{self.base_url}/health")
+                client = self._http_client()
+                resp = await client.get(f"{self.base_url}/health", timeout=5.0)
                 return resp.status_code == 200
             except Exception:  # noqa: BLE001 - health probe boundary
                 return False
@@ -83,16 +106,17 @@ class LocalVideoBackend:
 
         timeout = min(timeout_seconds, self.timeout_seconds)
         try:
-            async with httpx.AsyncClient(timeout=timeout + 30) as client:
-                resp = await client.post(
-                    f"{self.base_url}/generate",
-                    json={
-                        "kind": kind,
-                        "model": model,
-                        "payload": payload,
-                        "timeout_seconds": timeout,
-                    },
-                )
+            client = self._http_client()
+            resp = await client.post(
+                f"{self.base_url}/generate",
+                json={
+                    "kind": kind,
+                    "model": model,
+                    "payload": payload,
+                    "timeout_seconds": timeout,
+                },
+                timeout=timeout + 30,
+            )
         except httpx.HTTPError as exc:
             raise InferenceError(
                 "PROVIDER_UNAVAILABLE", "Wan worker unreachable", True, 503
@@ -110,6 +134,9 @@ class LocalVideoBackend:
 
     async def close(self) -> None:
         self._pipeline = None
+        if self._client is not None:
+            await self._client.aclose()
+            self._client = None
 
     def _load_pipeline(self, image_to_video: bool) -> Any:
         kind = "i2v" if image_to_video else "t2v"

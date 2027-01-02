@@ -78,6 +78,10 @@ def benchmark_summary(*, limit: int = 500, tenant: str | None = None) -> list[di
 
 
 def select_model(capability: str, policy: str = "prefer_local", tenant: str | None = None) -> str:
+    from inference.errors import InferenceError
+    from inference.routing import normalize_policy
+
+    normalized_policy = normalize_policy(policy)
     registry = getattr(scheduler, "_registry", None)
     if registry is None:
         return settings.default_model
@@ -100,27 +104,39 @@ def select_model(capability: str, policy: str = "prefer_local", tenant: str | No
         if runtime is None:
             continue
         local = runtime.config.type in local_types
-        if policy == "local_only" and not local:
+        if normalized_policy == "local_only" and not local:
             continue
-        if policy == "hosted_only" and local:
+        if normalized_policy == "hosted_only" and local:
             continue
         sample = stats.get(route.id, {})
-        # Historical quality/latency dominates once enough samples exist;
-        # deterministic locality is the cold-start tie-breaker.
         success = float(sample.get("success_rate") or 0)
         latency = float(sample.get("median_latency_ms") or 1e9)
         tps = float(sample.get("median_tokens_per_second") or 0)
         locality = (
             0
-            if (policy in {"prefer_local", "local_only"} and local)
-            or (policy in {"prefer_hosted", "hosted_only"} and not local)
+            if (normalized_policy in {"prefer_local", "local_first", "local_only"} and local)
+            or (normalized_policy in {"prefer_hosted", "hosted_only"} and not local)
             else 1
         )
-        candidates.append((route.id, success, tps, latency, locality, sample.get("samples", 0)))
+        samples = int(sample.get("samples") or 0)
+        candidates.append((route.id, success, tps, latency, locality, samples))
     if not candidates:
-        raise ValueError(f"no route supports {capability} under policy {policy}")
-    # Don't let a single lucky sample override the caller's locality preference.
+        raise InferenceError(
+            "ROUTE_UNAVAILABLE",
+            f"no route supports {capability} under policy {normalized_policy}",
+            False,
+            400,
+        )
+    # Historical quality dominates once enough samples exist; locality is the
+    # deterministic cold-start/tie-breaker, not a way for one lucky sample to
+    # override policy.
     candidates.sort(
-        key=lambda row: (row[4], -(row[1] if row[5] >= 3 else 0), -row[2], row[3], row[0])
+        key=lambda row: (
+            -(row[1] if row[5] >= 3 else 0),
+            -(row[2] if row[5] >= 3 else 0),
+            (row[3] if row[5] >= 3 else 1e9),
+            row[4],
+            row[0],
+        )
     )
     return candidates[0][0]

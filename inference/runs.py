@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+import math
 import time
+import uuid
 from collections import deque
 from copy import deepcopy
 from datetime import UTC, datetime
@@ -10,6 +12,27 @@ from typing import Any
 
 MAX_RUNS = 1000
 _TENANT_TOKEN_EVENTS_MAX = 4096  # bound per-tenant rolling-window event deque
+
+
+def _safe_int(value: Any, default: int = 0) -> int:
+    if isinstance(value, bool):
+        return default
+    try:
+        number = int(float(value))
+    except (TypeError, ValueError, OverflowError):
+        return default
+    return number
+
+
+def _safe_float(value: Any, default: float = 0.0) -> float:
+    if isinstance(value, bool):
+        return default
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    return number if math.isfinite(number) else default
+
 
 _runs: deque[dict[str, Any]] = deque(maxlen=MAX_RUNS)
 _lock = Lock()
@@ -25,7 +48,11 @@ _tenant_token_events: dict[str, deque[tuple[float, int]]] = {}
 def _run_epoch(item: dict[str, Any]) -> float:
     raw = item.get("created_at") or item.get("timestamp") or item.get("started_at")
     if isinstance(raw, (int, float)):
-        return float(raw)
+        value = float(raw)
+        if not math.isfinite(value) or value <= 0:
+            return 0.0
+        # Heuristic: millisecond epoch timestamps are > 1e12; normalize to seconds.
+        return value / 1000.0 if value > 1e12 else value
     if isinstance(raw, str) and raw:
         try:
             dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
@@ -34,25 +61,27 @@ def _run_epoch(item: dict[str, Any]) -> float:
             return dt.timestamp()
         except ValueError:
             pass
-    return time.time()
+    return 0.0
 
 
 def _record_tenant_tokens_locked(item: dict[str, Any]) -> None:
     tenant = item.get("tenant")
-    try:
-        tokens = int(item.get("total_tokens") or 0)
-    except (TypeError, ValueError):
-        tokens = 0
+    tokens = _safe_int(item.get("total_tokens"), 0)
     if not tenant or tokens <= 0:
         return
     _tenant_token_totals[tenant] = _tenant_token_totals.get(tenant, 0) + tokens
     dq = _tenant_token_events.setdefault(tenant, deque())
     dq.append((_run_epoch(item), tokens))
-    # Bound per-tenant event memory: lifetime-quota accounting keeps a total
-    # counter, but the rolling-window event deque must not grow without bound.
+    # Bound per-tenant event memory without dropping unexpired tokens: fold
+    # overflow into the oldest retained entry at the newest dropped timestamp
+    # (conservative: extends expiry rather than granting extra quota).
     if len(dq) > _TENANT_TOKEN_EVENTS_MAX:
-        for _ in range(len(dq) - _TENANT_TOKEN_EVENTS_MAX):
-            dq.popleft()
+        dropped = [dq.popleft() for _ in range(len(dq) - _TENANT_TOKEN_EVENTS_MAX)]
+        extra = sum(tokens_value for _ts, tokens_value in dropped)
+        newest_dropped_ts = max(ts_value for ts_value, _t in dropped)
+        if dq and extra > 0:
+            oldest_ts, oldest_tokens = dq[0]
+            dq[0] = (max(oldest_ts, newest_dropped_ts), oldest_tokens + extra)
 
 
 def tenant_token_total(tenant: str) -> int:
@@ -87,6 +116,10 @@ def tenant_token_events(
             return shared_events
         except Exception:
             pass
+    if store is not None:
+        # Shared store configured but read failed: avoid returning partial
+        # data; use the local fallback deque below if one exists.
+        pass
     cutoff = now - period_seconds if period_seconds and period_seconds > 0 else None
     with _lock:
         events = list(_tenant_token_events.get(tenant, ()))
@@ -101,31 +134,34 @@ def tenant_token_events(
     return sorted(events)
 
 
-def record_run(run: dict[str, Any]) -> dict[str, Any]:
+def record_run(run: dict[str, Any], *, dedupe: bool = False) -> dict[str, Any]:
     error_code = run.get("error_code")
     if error_code is None:
         error_code = run.get("error")
     error_message = run.get("error_message")
+    run_id = str(run.get("run_id") or run.get("request_id") or "")
+    if not run_id:
+        run_id = f"run-{uuid.uuid4().hex}"
     item = {
-        "run_id": run.get("run_id") or run.get("request_id") or "",
-        "request_id": run.get("request_id") or run.get("run_id") or "",
+        "run_id": run_id,
+        "request_id": str(run.get("request_id") or run_id),
         "created_at": run.get("created_at") or datetime.now(UTC).isoformat(),
         "model": run.get("model") or "unknown",
         "provider": run.get("provider") or "",
         "status": run.get("status") or "succeeded",
         "kind": run.get("kind") or "chat",
         "stream": bool(run.get("stream", False)),
-        "prompt_tokens": int(run.get("prompt_tokens") or 0),
-        "completion_tokens": int(run.get("completion_tokens") or 0),
-        "total_tokens": int(run.get("total_tokens") or 0),
-        "output_images": int(run.get("output_images") or 0),
-        "audio_seconds": float(run.get("audio_seconds") or 0),
-        "video_seconds": float(run.get("video_seconds") or 0),
+        "prompt_tokens": max(0, _safe_int(run.get("prompt_tokens"), 0)),
+        "completion_tokens": max(0, _safe_int(run.get("completion_tokens"), 0)),
+        "total_tokens": max(0, _safe_int(run.get("total_tokens"), 0)),
+        "output_images": max(0, _safe_int(run.get("output_images"), 0)),
+        "audio_seconds": max(0.0, _safe_float(run.get("audio_seconds"), 0.0)),
+        "video_seconds": max(0.0, _safe_float(run.get("video_seconds"), 0.0)),
         "estimated_cost_usd": run.get("estimated_cost_usd"),
         "billed_cost_usd": run.get("billed_cost_usd"),
-        "cached_tokens": int(run.get("cached_tokens") or 0),
-        "reasoning_tokens": int(run.get("reasoning_tokens") or 0),
-        "latency_ms": int(run.get("latency_ms") or 0),
+        "cached_tokens": max(0, _safe_int(run.get("cached_tokens"), 0)),
+        "reasoning_tokens": max(0, _safe_int(run.get("reasoning_tokens"), 0)),
+        "latency_ms": max(0, _safe_int(run.get("latency_ms"), 0)),
         "queue_seconds": run.get("queue_seconds"),
         "wall_seconds": run.get("wall_seconds"),
         "load_seconds": run.get("load_seconds"),
@@ -142,35 +178,48 @@ def record_run(run: dict[str, Any]) -> dict[str, Any]:
         "usage": run.get("usage") or {},
         "timing": run.get("timing") or {},
     }
-    with _lock:
-        _runs.appendleft(item)
-        globals()["_run_seq"] = globals().get("_run_seq", 0) + 1
-        _record_tenant_tokens_locked(item)
     store = _shared_run_store()
     if store is not None:
         try:
-            store.append_run(item)
+            inserted = store.record_run_once(
+                item,
+                tenant=item.get("tenant"),
+                tokens=int(item["total_tokens"]),
+                ts=_run_epoch(item),
+            )
+            if inserted is False and dedupe:
+                existing = store.get_run(run_id)
+                return existing or item
         except Exception:
-            pass
-        _tenant = item.get("tenant")
-        try:
-            _tokens = int(float(item.get("total_tokens") or 0))  # type: ignore[arg-type]
-        except (TypeError, ValueError):
-            _tokens = 0
-        if _tenant and _tokens > 0:
             try:
-                store.incr(f"tenant_tokens:{_tenant}", _tokens)
+                store.append_run(item)
+                _tenant = item.get("tenant")
+                _tokens = int(item["total_tokens"])
+                if _tenant and _tokens > 0:
+                    try:
+                        store.incr(f"tenant_tokens:{_tenant}", _tokens)
+                    except Exception:
+                        pass
+                    try:
+                        store.append_tenant_token_event(_tenant, _run_epoch(item), _tokens)
+                    except Exception:
+                        pass
             except Exception:
                 pass
-            try:
-                store.append_tenant_token_event(_tenant, _run_epoch(item), _tokens)
-            except Exception:
-                pass
+    with _lock:
+        if dedupe and any(row.get("run_id") == run_id for row in _runs):
+            existing_local = next((row for row in _runs if row.get("run_id") == run_id), item)
+            return deepcopy(existing_local)
+        _runs.appendleft(item)
+        globals()["_run_seq"] = globals().get("_run_seq", 0) + 1
+        _record_tenant_tokens_locked(item)
     return item
 
 
-async def arecord_run(run: dict[str, Any]) -> dict[str, Any]:
+async def arecord_run(run: dict[str, Any], *, dedupe: bool = False) -> dict[str, Any]:
     """Record a run off the event loop (the shared SQLite store may block)."""
+    if dedupe:
+        return await asyncio.to_thread(record_run, run, dedupe=True)
     return await asyncio.to_thread(record_run, run)
 
 
@@ -190,51 +239,81 @@ def list_runs(
     tenant: str | None = None,
     kind: str | None = None,
     offset: int = 0,
+    unscoped_only: bool = False,
 ) -> list[dict[str, Any]]:
     with _lock:
         rows = list(_runs)
     store = _shared_run_store()
     if store is not None:
         try:
-            # Fetch one window past the requested page so the in-memory
-            # merge/dedupe below can still fill it; SQL filtering keeps
-            # this bounded by newest rows instead of the whole table.
+            # Fetch a window past the requested page so the merge can fill it.
             shared_rows = store.list_runs(
-                limit=MAX_RUNS + offset + limit, model=model, tenant=tenant
+                limit=MAX_RUNS + offset + limit,
+                model=model,
+                tenant=tenant,
+                kind=kind,
             )
             rows = shared_rows + rows
         except Exception:
             pass
     # Shared-store rows and in-memory rows overlap (record_run writes both);
-    # dedupe by run identity keeping the first (shared-store) occurrence.
-    seen: set[tuple[Any, Any, Any]] = set()
+    # dedupe by unique run identity and keep newest-first ordering.
+    seen: set[Any] = set()
     deduped: list[dict[str, Any]] = []
     for row in rows:
-        identity = (row.get("run_id"), row.get("created_at"), row.get("model"))
+        run_id = row.get("run_id")
+        identity = (
+            ("id", run_id)
+            if run_id
+            else (
+                "content",
+                row.get("created_at"),
+                row.get("model"),
+                row.get("tenant"),
+                row.get("kind"),
+                row.get("status"),
+                row.get("total_tokens"),
+            )
+        )
         if identity in seen:
             continue
         seen.add(identity)
         deduped.append(row)
+    deduped.sort(key=lambda r: str(r.get("created_at") or ""), reverse=True)
     rows = deduped
     if model:
         rows = [r for r in rows if r.get("model") == model]
     if tenant:
         rows = [r for r in rows if r.get("tenant") == tenant]
+    if unscoped_only:
+        rows = [r for r in rows if not r.get("tenant")]
     if kind:
         rows = [r for r in rows if r.get("kind") == kind]
     return rows[max(0, offset) : max(0, offset) + max(1, min(limit, MAX_RUNS))]
 
 
 def count_runs(
-    *, model: str | None = None, tenant: str | None = None, kind: str | None = None
+    *,
+    model: str | None = None,
+    tenant: str | None = None,
+    kind: str | None = None,
+    unscoped_only: bool = False,
 ) -> int:
     """Total runs matching filters (shared-store count when available)."""
-    if kind:
-        return len(list_runs(limit=MAX_RUNS, model=model, tenant=tenant, kind=kind))
+    if unscoped_only:
+        return len(
+            list_runs(
+                limit=MAX_RUNS,
+                model=model,
+                tenant=tenant,
+                kind=kind,
+                unscoped_only=True,
+            )
+        )
     store = _shared_run_store()
     if store is not None:
         try:
-            return int(store.count_runs(model=model, tenant=tenant))
+            return int(store.count_runs(model=model, tenant=tenant, kind=kind))
         except Exception:
             pass
     with _lock:
@@ -243,6 +322,8 @@ def count_runs(
         rows = [r for r in rows if r.get("model") == model]
     if tenant:
         rows = [r for r in rows if r.get("tenant") == tenant]
+    if kind:
+        rows = [r for r in rows if r.get("kind") == kind]
     return len(rows)
 
 
@@ -254,21 +335,24 @@ def get_run(run_id: str) -> dict[str, Any] | None:
     store = _shared_run_store()
     if store is not None:
         try:
-            for r in store.list_runs(limit=MAX_RUNS):
-                if r.get("run_id") == run_id or r.get("request_id") == run_id:
-                    return r
+            found = store.get_run(run_id)
+            if found is not None:
+                return found
         except Exception:
             pass
     return None
 
 
-def stats(tenant: str | None = None) -> dict[str, Any]:
+def stats(tenant: str | None = None, *, unscoped_only: bool = False) -> dict[str, Any]:
     with _lock:
         seq = _run_seq
-    cache_key = (tenant, seq)
+    cache_key = (tenant, unscoped_only, seq)
     if _stats_cache.get("key") == cache_key:
         return deepcopy(_stats_cache["value"])
-    rows = list_runs(limit=MAX_RUNS, tenant=tenant)
+    if unscoped_only:
+        rows = list_runs(limit=MAX_RUNS, tenant=tenant, unscoped_only=True)
+    else:
+        rows = list_runs(limit=MAX_RUNS, tenant=tenant)
     total = len(rows)
     total_tokens = sum(int(r.get("total_tokens") or 0) for r in rows)
     completion = sum(int(r.get("completion_tokens") or 0) for r in rows)
@@ -384,6 +468,7 @@ def stats(tenant: str | None = None) -> dict[str, Any]:
         "by_kind": kinds,
         "models": model_rows,
     }
-    _stats_cache["key"] = cache_key
-    _stats_cache["value"] = result
-    return result
+    with _lock:
+        _stats_cache["key"] = cache_key
+        _stats_cache["value"] = deepcopy(result)
+    return deepcopy(result)

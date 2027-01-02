@@ -48,6 +48,14 @@ def translate_messages(payload: dict[str, Any]) -> tuple[str | None, list[dict[s
     """Return ``(system_instruction, gemini_contents)`` from an OpenAI payload."""
     system_parts: list[str] = []
     contents: list[dict[str, Any]] = []
+    tool_names: dict[str, str] = {}
+
+    def append_content(role: str, parts: list[dict[str, Any]]) -> None:
+        if contents and contents[-1].get("role") == role:
+            contents[-1]["parts"].extend(parts)
+        else:
+            contents.append({"role": role, "parts": parts})
+
     for message in payload.get("messages") or []:
         if not isinstance(message, dict):
             continue
@@ -57,38 +65,55 @@ def translate_messages(payload: dict[str, Any]) -> tuple[str | None, list[dict[s
                 if isinstance(part.get("text"), str):
                     system_parts.append(part["text"])
             continue
+        if role == "tool":
+            call_id = str(message.get("tool_call_id") or "")
+            name = str(message.get("name") or tool_names.get(call_id) or "")
+            append_content(
+                "user",
+                [
+                    {
+                        "functionResponse": {
+                            "name": name,
+                            "response": {"content": _parts_text(message.get("content"))},
+                        }
+                    }
+                ],
+            )
+            continue
         parts: list[dict[str, Any]] = []
         for part in _parts(message.get("content")):
             if isinstance(part.get("text"), str):
                 parts.append({"text": part["text"]})
-        if role == "tool":
-            parts.append(
-                {
-                    "functionResponse": {
-                        "name": str(message.get("name") or ""),
-                        "response": {"content": message.get("content")},
-                    }
-                }
-            )
         for call in message.get("tool_calls") or []:
             if not isinstance(call, dict):
                 continue
             function = _mapping(call.get("function"))
+            name = str(function.get("name") or "")
+            call_id = str(call.get("id") or "")
+            if call_id and name:
+                tool_names[call_id] = name
             parts.append(
                 {
                     "functionCall": {
-                        "name": str(function.get("name") or ""),
+                        "name": name,
                         "args": _parse_arguments(function.get("arguments")),
                     }
                 }
             )
-        contents.append(
-            {
-                "role": "model" if role == "assistant" else "user",
-                "parts": parts,
-            }
-        )
+        append_content("model" if role == "assistant" else "user", parts)
     return ("\n\n".join(system_parts) or None), contents
+
+
+def _parts_text(value: Any) -> str:
+    if isinstance(value, str):
+        return value
+    if isinstance(value, list):
+        return "".join(
+            item if isinstance(item, str) else str(item.get("text") or "")
+            for item in value
+            if isinstance(item, (str, dict))
+        )
+    return ""
 
 
 def _parse_arguments(value: Any) -> dict[str, Any]:
@@ -195,6 +220,7 @@ class GeminiBackend(NativeRemoteBackend):
         connect_timeout_seconds: float | None = None,
         max_connections: int = 4,
         name: str = "gemini",
+        max_batch_size: int | None = None,
     ) -> None:
         super().__init__(
             base_url or _DEFAULT_BASE_URL,
@@ -204,6 +230,7 @@ class GeminiBackend(NativeRemoteBackend):
             max_connections=max_connections,
             name=name,
             key_header="x-goog-api-key",
+            max_batch_size=max_batch_size,
         )
 
     def _request_body(self, model: str, payload: dict[str, Any]) -> dict[str, Any]:

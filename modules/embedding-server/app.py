@@ -157,9 +157,12 @@ async def embeddings(req: EmbeddingRequest):
             if _runtime is None:
                 _runtime = await run_blocking(load)
             vectors = await run_blocking(encode, _runtime, texts)
-            _last_used = time.monotonic()
         except Exception as exc:
             raise HTTPException(503, "Embedding engine unavailable") from exc
+        finally:
+            # Refresh on cancellation too: native inference may have completed
+            # in the worker thread even though the client went away.
+            _last_used = time.monotonic()
     return {
         "object": "list",
         "model": MODEL_ID,
