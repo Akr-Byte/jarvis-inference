@@ -23,7 +23,9 @@ class OllamaBackend:
         max_connections: int | None = None,
         api_key: str | None = None,
         connect_timeout_seconds: float | None = None,
+        max_batch_size: int | None = None,
     ) -> None:
+        self.max_batch_size = max_batch_size or 32
         # Keep the legacy environment lookup dynamic when no explicit URL was
         # supplied: existing tests and operators change OLLAMA_URL at runtime.
         self._explicit_base_url = base_url.rstrip("/") if base_url else None

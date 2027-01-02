@@ -202,6 +202,8 @@ def model_details(model_id: str) -> dict[str, object] | None:
 
 
 def registry_status() -> dict[str, object]:
+    from pathlib import Path as _Path
+
     discovered = discover_gguf()
     registered = set(settings.inference_models)
     state = model_manager.status()
@@ -209,8 +211,15 @@ def registry_status() -> dict[str, object]:
     available_raw = state.get("available_models") or []
     loaded = {str(m) for m in loaded_raw} if isinstance(loaded_raw, list) else set()
     available = {str(m) for m in available_raw} if isinstance(available_raw, list) else set()
+    discovered_rows: list[dict[str, object]] = []
+    for item in discovered:
+        row = asdict(item)
+        # Never expose absolute host paths to authenticated clients.
+        row["path"] = _Path(item.path).name
+        row["shards"] = [_Path(shard).name for shard in item.shards]
+        discovered_rows.append(row)
     return {
-        "discovered_models": [asdict(item) for item in discovered],
+        "discovered_models": discovered_rows,
         "registered_models": sorted(registered),
         "loaded_models": sorted(loaded),
         "available_models": sorted(registered & available),

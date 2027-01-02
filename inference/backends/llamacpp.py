@@ -42,7 +42,9 @@ class LlamaCppBackend:
         max_connections: int | None = None,
         api_key: str | None = None,
         connect_timeout_seconds: float | None = None,
+        max_batch_size: int | None = None,
     ) -> None:
+        self.max_batch_size = max_batch_size or 32
         self._token_count_route_supported: bool | None = None
         self._token_count_unavailable_until: float = 0.0
         # Preserve dynamic legacy settings lookups when no explicit URL was
@@ -245,12 +247,15 @@ class LlamaCppBackend:
         if not isinstance(timings, dict):
             return {}
         inference: dict[str, Any] = {}
-        predicted_ms = float(timings.get("predicted_ms") or 0)
-        if predicted_ms > 0:
-            inference["generation_seconds"] = predicted_ms / 1000.0
-        prompt_ms = float(timings.get("prompt_ms") or 0)
-        if prompt_ms > 0:
-            inference["prompt_seconds"] = prompt_ms / 1000.0
+        try:
+            predicted_ms = float(timings.get("predicted_ms") or 0)
+            if predicted_ms > 0 and predicted_ms < 1e15:
+                inference["generation_seconds"] = predicted_ms / 1000.0
+            prompt_ms = float(timings.get("prompt_ms") or 0)
+            if prompt_ms > 0 and prompt_ms < 1e15:
+                inference["prompt_seconds"] = prompt_ms / 1000.0
+        except (TypeError, ValueError, OverflowError):
+            return {}
         return inference
 
     async def chat(self, model: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -306,7 +311,16 @@ class LlamaCppBackend:
             ) from exc
         except httpx.HTTPError as exc:
             raise InferenceError("BACKEND_UNAVAILABLE", str(exc), True, 503) from exc
-        result = response.json()
+        try:
+            result = response.json()
+        except ValueError as exc:
+            raise InferenceError(
+                "BACKEND_ERROR", "llama.cpp returned malformed JSON", True, 503
+            ) from exc
+        if not isinstance(result, dict):
+            raise InferenceError(
+                "BACKEND_ERROR", "llama.cpp returned a non-object response", True, 503
+            )
         inference = self._inference_from_timings(
             result.get("timings") if isinstance(result, dict) else None
         )

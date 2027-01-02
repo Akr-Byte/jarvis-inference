@@ -50,9 +50,13 @@ def _route_available(route) -> bool:
     registry = scheduler.registry
     if registry is None:
         return True
-    service_only = route.supports("image_generation") or (
-        (route.supports("audio_speech") or route.supports("audio_transcription"))
-        and not (route.supports("chat") or route.supports("embeddings"))
+    service_only = (
+        route.supports("image_generation")
+        or route.supports("video_generation")
+        or (
+            (route.supports("audio_speech") or route.supports("audio_transcription"))
+            and not (route.supports("chat") or route.supports("embeddings"))
+        )
     )
     if service_only:
         runtime = registry.provider(route.provider)
@@ -227,8 +231,8 @@ async def capabilities(
             "and forwarded; honoring depends on the backend build",
             "structured output validation + one self-repair retry is applied "
             "for non-streaming and buffered-streaming response_format "
-            "json_object/json_schema; structured streaming responses are emitted "
-            "after validation unless include_usage disables repair",
+            "json_object/json_schema; structured streaming responses are buffered "
+            "and emitted after validation",
         ],
         "models": models,
         "providers": sorted(scheduler.providers_status()),
@@ -271,8 +275,9 @@ async def providers(
     request: Request,
     authorization: str | None = Header(default=None),
 ) -> dict[str, object]:
-    """Authenticated provider health, circuit and routing status."""
+    """Authenticated provider health, circuit and routing status (admin)."""
     await _auth(_bearer(authorization), request)
+    _require_admin(request)
     reg = scheduler.registry
     provider_rows = scheduler.providers_status()
     # Enrich with local/hosted classification and non-secret config metadata.
@@ -345,11 +350,19 @@ async def routing_resolve(
 ) -> dict[str, object]:
     """Resolve role/workload/policy to a model selection (no execution)."""
     await _auth(_bearer(authorization), request)
-    body = (
-        await request.json()
-        if request.headers.get("content-type", "").startswith("application/json")
-        else {}
-    )
+    try:
+        body = (
+            await request.json()
+            if request.headers.get("content-type", "").startswith("application/json")
+            else {}
+        )
+    except Exception:
+        return _error_response(
+            InferenceError("VALIDATION_ERROR", "invalid JSON body", False, 400),
+            _request_id(request),
+            _correlation_id(request),
+            request,
+        )
     if not isinstance(body, dict):
         body = {}
     from inference.routing import resolve_model_for_request
@@ -408,6 +421,7 @@ async def inference_status(
     authorization: str | None = Header(default=None),
 ) -> dict[str, object]:
     await _auth(_bearer(authorization), request)
+    _require_admin(request)
     from importlib.metadata import PackageNotFoundError
     from importlib.metadata import version as package_version
 
@@ -415,12 +429,14 @@ async def inference_status(
         ver = package_version("jarvis-inference")
     except PackageNotFoundError:
         ver = "0.0.0.dev0"
+    import asyncio
+
     return {
         "service": {"name": "jarvis-inference", "version": ver},
-        "runtime": scheduler.status(),
-        "engine_runtime": runtime.status(),
-        "model_registry": registry_status(),
-        "resources": resource_status(),
+        "runtime": await asyncio.to_thread(scheduler.status),
+        "engine_runtime": await asyncio.to_thread(runtime.status),
+        "model_registry": await asyncio.to_thread(registry_status),
+        "resources": await asyncio.to_thread(resource_status),
         "providers": scheduler.providers_status(),
     }
 
@@ -430,9 +446,12 @@ async def runtime_status(
     request: Request, authorization: str | None = Header(default=None)
 ) -> dict[str, object]:
     await _auth(_bearer(authorization), request)
+    _require_admin(request)
+    import asyncio
+
     return {
-        "runtime": runtime.status(),
-        "scheduler": scheduler.status(),
+        "runtime": await asyncio.to_thread(runtime.status),
+        "scheduler": await asyncio.to_thread(scheduler.status),
         "providers": scheduler.providers_status(),
     }
 
@@ -443,6 +462,7 @@ async def runtime_capabilities(
     authorization: str | None = Header(default=None),
 ) -> dict[str, object]:
     await _auth(_bearer(authorization), request)
+    _require_admin(request)
     return runtime.capabilities()
 
 
@@ -452,7 +472,10 @@ async def model_registry_status(
     authorization: str | None = Header(default=None),
 ) -> dict[str, object]:
     await _auth(_bearer(authorization), request)
-    return registry_status()
+    _require_admin(request)
+    import asyncio
+
+    return await asyncio.to_thread(registry_status)
 
 
 @router.get("/v1/models/{model_id}")
@@ -460,8 +483,10 @@ async def model_metadata(
     model_id: str, request: Request, authorization: str | None = Header(default=None)
 ) -> object:
     await _auth(_bearer(authorization), request)
+    import asyncio
+
     resolved_id = settings.model_aliases.get(model_id, model_id)
-    details = model_details(resolved_id)
+    details = await asyncio.to_thread(model_details, resolved_id)
     if details is not None and resolved_id != model_id:
         details = {**details, "id": model_id, "alias_of": resolved_id}
     if details is None:
@@ -479,8 +504,10 @@ async def model_runtime_status(
     model_id: str, request: Request, authorization: str | None = Header(default=None)
 ) -> object:
     await _auth(_bearer(authorization), request)
+    import asyncio
+
     resolved_id = settings.model_aliases.get(model_id, model_id)
-    details = model_details(resolved_id)
+    details = await asyncio.to_thread(model_details, resolved_id)
     if details is not None and resolved_id != model_id:
         details = {**details, "id": model_id, "alias_of": resolved_id}
     if details is None:
@@ -506,6 +533,7 @@ async def _model_lifecycle(model_id: str, load: bool, request: Request | None = 
         )
 
     _require_admin(request)  # model lifecycle is an admin operation
+    model_id = settings.model_aliases.get(model_id, model_id)
     details = model_details(model_id)
     if details is None or not details["registered"]:
         return _lifecycle_error("UNKNOWN_MODEL", f"Model '{model_id}' is not registered", 404)
@@ -543,6 +571,15 @@ async def _model_lifecycle(model_id: str, load: bool, request: Request | None = 
                 "MODEL_FILE_MISSING",
                 f"The configured GGUF for '{model_id}' is missing or not a file; "
                 "the current model was left loaded",
+                409,
+            )
+        try:
+            runtime.preflight_model(model_id)
+        except (RuntimeError, OSError) as exc:
+            scheduler.end_runtime_maintenance()
+            return _lifecycle_error(
+                "MODEL_PREFLIGHT_FAILED",
+                _safe_exc_text(exc),
                 409,
             )
     try:

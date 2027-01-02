@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import threading
 from datetime import UTC
 
 from fastapi import HTTPException, Request
@@ -11,6 +12,7 @@ from inference.runs import tenant_token_events, tenant_token_total
 
 _TENANT_REQUEST_COUNTS: dict[str, int] = {}
 _TENANT_REQUEST_WINDOWS: dict[str, list[float]] = {}
+_MEMORY_QUOTA_LOCK = threading.RLock()
 
 
 def _tenant_quota_period_seconds() -> float:
@@ -154,21 +156,22 @@ def _enforce_tenant_quota_rolling(tenant: str, period_seconds: float) -> None:
 def _memory_rolling_request(
     tenant: str, period_seconds: float, req_quota: int, now: float
 ) -> tuple[bool, float]:
-    """In-process check-then-record; rejected requests are not appended."""
+    """Atomically check-then-record in-process; rejected requests are not appended."""
     import math
 
-    cutoff = now - period_seconds
-    arr = [t for t in _TENANT_REQUEST_WINDOWS.get(tenant, []) if t >= cutoff]
-    if req_quota <= 0:
+    with _MEMORY_QUOTA_LOCK:
+        cutoff = now - period_seconds
+        arr = [t for t in _TENANT_REQUEST_WINDOWS.get(tenant, []) if t >= cutoff]
+        if req_quota <= 0:
+            _TENANT_REQUEST_WINDOWS[tenant] = arr
+            return False, float(max(1, int(math.ceil(period_seconds or 1))))
+        if len(arr) >= req_quota:
+            retry_after = max(0.0, arr[0] + period_seconds - now)
+            _TENANT_REQUEST_WINDOWS[tenant] = arr
+            return False, float(math.ceil(retry_after))
+        arr.append(now)
         _TENANT_REQUEST_WINDOWS[tenant] = arr
-        return False, float(max(1, int(math.ceil(period_seconds or 1))))
-    if len(arr) >= req_quota:
-        retry_after = max(0.0, arr[0] + period_seconds - now)
-        _TENANT_REQUEST_WINDOWS[tenant] = arr
-        return False, float(math.ceil(retry_after))
-    arr.append(now)
-    _TENANT_REQUEST_WINDOWS[tenant] = arr
-    return True, 0.0
+        return True, 0.0
 
 
 def _enforce_tenant_quota(request: Request | None) -> None:
@@ -210,31 +213,54 @@ def _enforce_tenant_quota(request: Request | None) -> None:
             except Exception:
                 pass
         else:
-            current = _TENANT_REQUEST_COUNTS.get(tenant, 0)
-            _TENANT_REQUEST_COUNTS[tenant] = max(0, current - 1)
+            with _MEMORY_QUOTA_LOCK:
+                current = _TENANT_REQUEST_COUNTS.get(tenant, 0)
+                _TENANT_REQUEST_COUNTS[tenant] = max(0, current - 1)
 
     req_quota = _tenant_request_quota(tenant)
     if req_quota is not None:
         if shared is not None:
             # Cross-process shared counter (multi-worker). `incr` is atomic;
-            # revert our contribution when quota checks reject.
-            used = shared.incr(_request_key(), 1) - 1
+            # revert our contribution when quota checks reject. Fall back to
+            # the locked in-memory counter if the shared store fails.
+            try:
+                used = shared.incr(_request_key(), 1) - 1
+                if used >= req_quota:
+                    try:
+                        shared.incr(_request_key(), -1)
+                    except Exception:
+                        pass
+                    raise HTTPException(
+                        429,
+                        f"per-tenant request quota exceeded ({req_quota})",
+                        headers={"Retry-After": "1"},
+                    )
+                request_counted = True
+            except HTTPException:
+                raise
+            except Exception:
+                shared = None
+                with _MEMORY_QUOTA_LOCK:
+                    used = _TENANT_REQUEST_COUNTS.get(tenant, 0)
+                    if used >= req_quota:
+                        raise HTTPException(
+                            429,
+                            f"per-tenant request quota exceeded ({req_quota})",
+                            headers={"Retry-After": "1"},
+                        )
+                    _TENANT_REQUEST_COUNTS[tenant] = used + 1
+                    request_counted = True
         else:
-            used = _TENANT_REQUEST_COUNTS.get(tenant, 0)
-        if used >= req_quota:
-            if shared is not None:
-                try:
-                    shared.incr(_request_key(), -1)
-                except Exception:
-                    pass
-            raise HTTPException(
-                429,
-                f"per-tenant request quota exceeded ({req_quota})",
-                headers={"Retry-After": "1"},
-            )
-        if shared is None:
-            _TENANT_REQUEST_COUNTS[tenant] = used + 1
-        request_counted = True
+            with _MEMORY_QUOTA_LOCK:
+                used = _TENANT_REQUEST_COUNTS.get(tenant, 0)
+                if used >= req_quota:
+                    raise HTTPException(
+                        429,
+                        f"per-tenant request quota exceeded ({req_quota})",
+                        headers={"Retry-After": "1"},
+                    )
+                _TENANT_REQUEST_COUNTS[tenant] = used + 1
+                request_counted = True
     tok_quota = _tenant_token_quota(tenant)
     if tok_quota is not None:
         used_tokens = _tenant_used_tokens(tenant)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import threading
 from typing import Any
@@ -26,10 +27,39 @@ def _safe_int(value: Any, default: int = 0) -> int:
 
 
 def _safe_num(value: Any, default: float = 0.0) -> float:
-    try:
-        return float(value)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
+    if isinstance(value, bool) or value is None:
         return float(default)
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return float(default)
+    return number if math.isfinite(number) else float(default)
+
+
+def _require_nonnegative(value: Any, label: str) -> float:
+    if isinstance(value, bool):
+        raise InferenceError(
+            "INVALID_TASK_INPUT", f"{label} must be a finite non-negative number", False, 400
+        )
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise InferenceError(
+            "INVALID_TASK_INPUT", f"{label} must be a finite non-negative number", False, 400
+        ) from exc
+    if not math.isfinite(number) or number < 0:
+        raise InferenceError(
+            "INVALID_TASK_INPUT", f"{label} must be a finite non-negative number", False, 400
+        )
+    return number
+
+
+def _usage_value(usage: dict[str, Any], *keys: str) -> Any:
+    """Return the first present key's value, preserving a legitimate zero."""
+    for key in keys:
+        if key in usage and usage.get(key) is not None:
+            return usage.get(key)
+    return None
 
 
 def _tenant_limits() -> dict[str, float]:
@@ -43,7 +73,7 @@ def _tenant_limits() -> dict[str, float]:
             amount = float(value)
         except ValueError:
             continue
-        if tenant.strip() and amount >= 0:
+        if tenant.strip() and math.isfinite(amount) and amount >= 0:
             result[tenant.strip()] = amount
     return result
 
@@ -77,7 +107,7 @@ def estimate_cost(
                 kind=step["kind"],
                 model=step.get("model") or model,
                 input=step.get("input") or {},
-                constraints=request.constraints,
+                constraints=request.constraints.model_copy(),
             )
             child_model = child.model
             if child_model is None and registry is not None:
@@ -91,7 +121,9 @@ def estimate_cost(
         if result and isinstance(result.get("usage"), dict):
             actual = result["usage"].get("billed_cost_usd")
             if actual is not None:
-                return float(actual)
+                return _require_nonnegative(actual, "billed_cost_usd")
+            if result.get("cost_known") is False:
+                return None
         return total
     route = registry.route(model) if registry is not None and model else None
     runtime = (
@@ -117,21 +149,24 @@ def estimate_cost(
         if route.input_cost_per_million_tokens is None:
             return None
         source = json.dumps(request.input, ensure_ascii=False)
-        input_tokens = _safe_int(
-            usage.get("prompt_tokens") or usage.get("input_tokens") or max(1, len(source) // 3)
+        raw_prompt = _usage_value(usage, "prompt_tokens", "input_tokens")
+        input_tokens = (
+            max(0, _safe_int(raw_prompt)) if raw_prompt is not None else max(1, len(source) // 3)
         )
         return input_tokens * route.input_cost_per_million_tokens / 1_000_000
     if request.kind in {"chat", "vision", "ocr", "reranking"}:
         source = json.dumps(request.input, ensure_ascii=False)
-        input_tokens = _safe_int(
-            usage.get("prompt_tokens") or usage.get("input_tokens") or max(1, len(source) // 3)
+        raw_prompt = _usage_value(usage, "prompt_tokens", "input_tokens")
+        input_tokens = (
+            max(0, _safe_int(raw_prompt)) if raw_prompt is not None else max(1, len(source) // 3)
         )
-        output_tokens = _safe_int(
-            usage.get("completion_tokens")
-            or usage.get("output_tokens")
-            or request.input.get("max_tokens")
-            or 1024
-        )
+        raw_completion = _usage_value(usage, "completion_tokens", "output_tokens")
+        if raw_completion is not None:
+            output_tokens = max(0, _safe_int(raw_completion))
+        elif request.input.get("max_tokens") is not None:
+            output_tokens = int(_require_nonnegative(request.input["max_tokens"], "max_tokens"))
+        else:
+            output_tokens = 1024
         if (
             route.input_cost_per_million_tokens is None
             or route.output_cost_per_million_tokens is None
@@ -148,20 +183,24 @@ def estimate_cost(
     if request.kind in {"video_generation", "text_to_video", "image_to_video"}:
         if route.video_cost_per_second_usd is None:
             return None
-        settings = request.input.get("settings") or {}
-        seconds = _safe_num(settings.get("duration") or request.input.get("duration") or 5, 5.0)
+        inner = request.input.get("settings")
+        inner_dict = inner if isinstance(inner, dict) else {}
+        raw_seconds = inner_dict.get("duration")
+        if raw_seconds is None:
+            raw_seconds = request.input.get("duration")
+        seconds = 5.0 if raw_seconds is None else _require_nonnegative(raw_seconds, "duration")
         return route.video_cost_per_second_usd * seconds
     if request.kind in {"audio_speech", "audio_transcription"}:
         if route.audio_cost_per_second_usd is None:
             return None
-        # Prefer measured audio from the result (usage/result audio_seconds);
-        # the client-supplied duration alone let hosted TTS/STT settle at 0.
-        seconds = _safe_num(
-            usage.get("audio_seconds")
-            or result_dict.get("audio_seconds")
-            or request.input.get("duration_seconds")
-            or 0
-        )
+        # Prefer measured audio from the result (usage/result audio_seconds),
+        # preserving an explicit 0; fall back to client duration only if absent.
+        raw_audio = _usage_value(usage, "audio_seconds")
+        if raw_audio is None:
+            raw_audio = _usage_value(result_dict, "audio_seconds")
+        if raw_audio is None:
+            raw_audio = request.input.get("duration_seconds")
+        seconds = 0.0 if raw_audio is None else _require_nonnegative(raw_audio, "audio_seconds")
         return route.audio_cost_per_second_usd * seconds
     return 0.0
 
@@ -170,7 +209,11 @@ def reserve(
     tenant: str | None, task_id: str, request: TaskRequest, model: str | None
 ) -> float | None:
     estimate = estimate_cost(request, model)
+    if estimate is not None:
+        estimate = _require_nonnegative(estimate, "estimated_cost_usd")
     cap = request.constraints.max_cost_usd
+    if cap is not None:
+        cap = _require_nonnegative(cap, "max_cost_usd")
     if cap is not None and estimate is None:
         raise InferenceError(
             "COST_ESTIMATE_UNAVAILABLE",
@@ -204,9 +247,13 @@ def reserve(
             allowed = store.reserve_budget(tenant, task_id, amount, limit)
         else:
             with _BUDGET_LOCK:
+                existing = _MEMORY_RESERVATIONS.get(task_id)
+                if existing is not None:
+                    return existing[1]
                 state = _MEMORY_BUDGETS.setdefault(
                     tenant, {"spent": 0.0, "reserved": 0.0, "limit": limit}
                 )
+                state["limit"] = limit
                 allowed = state["spent"] + state["reserved"] + amount <= limit
                 if allowed:
                     state["reserved"] += amount
@@ -219,7 +266,8 @@ def reserve(
 
 
 def settle(tenant: str | None, task_id: str, actual: float | None) -> None:
-    amount = max(0.0, actual or 0.0)
+    amount = _safe_num(actual, 0.0)
+    amount = max(0.0, amount)
     from inference.shared_store import get_shared_store
 
     store = get_shared_store()
@@ -241,17 +289,21 @@ def budget_status(tenant: str | None) -> dict[str, float] | None:
     from inference.shared_store import get_shared_store
 
     store = get_shared_store()
-    state = store.kv_get(f"budget:{tenant}") if store is not None else _MEMORY_BUDGETS.get(tenant)
-    if not isinstance(state, dict):
+    with _BUDGET_LOCK:
+        raw_state = (
+            store.kv_get(f"budget:{tenant}") if store is not None else _MEMORY_BUDGETS.get(tenant)
+        )
+        state = dict(raw_state) if isinstance(raw_state, dict) else None
+    if state is None:
         limit = _tenant_limits().get(tenant)
         return (
             {"limit_usd": limit, "spent_usd": 0.0, "reserved_usd": 0.0}
             if limit is not None
             else None
         )
-    limit = float(state.get("limit", 0))
-    spent = float(state.get("spent", 0))
-    reserved = float(state.get("reserved", 0))
+    limit = _safe_num(state.get("limit", 0))
+    spent = _safe_num(state.get("spent", 0))
+    reserved = _safe_num(state.get("reserved", 0))
     return {
         "limit_usd": limit,
         "spent_usd": spent,

@@ -57,6 +57,27 @@ def _is_finite_number(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
 
+def _json_equal(left: Any, right: Any) -> bool:
+    """JSON equality: booleans are distinct from numbers (True != 1)."""
+    if isinstance(left, bool) or isinstance(right, bool):
+        return isinstance(left, bool) and isinstance(right, bool) and left == right
+    if isinstance(left, (int, float)) and isinstance(right, (int, float)):
+        if not (math.isfinite(left) and math.isfinite(right)):
+            return False
+        return left == right
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, list):
+        return len(left) == len(right) and all(
+            _json_equal(a, b) for a, b in zip(left, right, strict=True)
+        )
+    if isinstance(left, dict):
+        return left.keys() == right.keys() and all(
+            _json_equal(left[key], right[key]) for key in left
+        )
+    return left == right
+
+
 def _safe_int(value: Any, default: int = 0) -> int:
     try:
         if isinstance(value, bool):
@@ -117,7 +138,10 @@ def _validate_json_schema_body(
     # Pointers resolve against the document root, not the current subschema;
     # an unresolvable local ref is a schema error, not a silent pass.
     ref = schema.get("$ref")
-    if isinstance(ref, str) and ref.startswith("#/"):
+    if isinstance(ref, str):
+        if not ref.startswith("#/"):
+            errors.append(f"{_path}: unsupported non-local $ref {ref!r}")
+            return errors
         target = _resolve_local_ref(_root if _root is not None else schema, ref)
         if target is None:
             errors.append(f"{_path}: unresolvable $ref {ref!r}")
@@ -147,10 +171,10 @@ def _validate_json_schema_body(
         for sub in all_of:
             errors.extend(validate_json_schema(sub, instance, _path=_path, _root=_root))
 
-    if "const" in schema and instance != schema["const"]:
+    if "const" in schema and not _json_equal(instance, schema["const"]):
         errors.append(f"{_path}: const mismatch")
     enum = schema.get("enum")
-    if isinstance(enum, list) and not any(instance == e for e in enum):
+    if isinstance(enum, list) and not any(_json_equal(instance, e) for e in enum):
         errors.append(f"{_path}: not in enum")
 
     tname = schema.get("type")
@@ -167,11 +191,14 @@ def _validate_json_schema_body(
             errors.append(f"{_path}: longer than maxLength")
         pat = schema.get("pattern")
         if isinstance(pat, str):
-            try:
-                if re.search(pat, instance) is None:
-                    errors.append(f"{_path}: pattern mismatch")
-            except re.error:
-                pass
+            if len(pat) > 512:
+                errors.append(f"{_path}: pattern is too complex")
+            else:
+                try:
+                    if re.search(pat, instance) is None:
+                        errors.append(f"{_path}: pattern mismatch")
+                except re.error:
+                    pass
 
     if _is_finite_number(instance):
         # Draft-04 boolean form: exclusiveMinimum:true makes `minimum`
@@ -204,8 +231,13 @@ def _validate_json_schema_body(
             and mult
             and math.isfinite(mult)
         ):
-            q = instance / mult
-            if not math.isclose(q, round(q), rel_tol=1e-9, abs_tol=1e-9):
+            try:
+                q = instance / mult
+                if not math.isfinite(q) or not math.isclose(
+                    q, round(q), rel_tol=1e-9, abs_tol=1e-9
+                ):
+                    errors.append(f"{_path}: not a multipleOf")
+            except (OverflowError, ValueError):
                 errors.append(f"{_path}: not a multipleOf")
     elif isinstance(instance, float) and not math.isfinite(instance):
         errors.append(f"{_path}: non-finite number not allowed")
@@ -415,12 +447,17 @@ def structured_output_repair_instruction(payload: dict[str, Any], problems: list
 # --- Tool calling -----------------------------------------------------------
 
 
+def _tool_function(tool: dict[str, Any]) -> dict[str, Any]:
+    fn = tool.get("function")
+    return fn if isinstance(fn, dict) else {}
+
+
 def _tool_names(tools: Any) -> list[str]:
     names: list[str] = []
     if isinstance(tools, list):
         for tool in tools:
             if isinstance(tool, dict):
-                fn = tool.get("function") or {}
+                fn = _tool_function(tool)
                 name = fn.get("name") or tool.get("name")
                 if name:
                     names.append(str(name))
@@ -458,7 +495,12 @@ def normalize_tool_choice(
     if isinstance(tool_choice, dict):
         ttype = str(tool_choice.get("type") or "").strip().lower()
         if ttype == "function":
-            fn = tool_choice.get("function") or {}
+            fn = tool_choice.get("function")
+            if not isinstance(fn, dict):
+                raise _err(
+                    "UNSUPPORTED_PARAMETER",
+                    "tool_choice.function must be an object",
+                )
             name = fn.get("name") or tool_choice.get("name")
             if not name:
                 raise _err(
@@ -474,8 +516,7 @@ def normalize_tool_choice(
             narrowed = [
                 t
                 for t in (tools or [])
-                if isinstance(t, dict)
-                and ((t.get("function") or {}).get("name") or t.get("name")) == name
+                if isinstance(t, dict) and (_tool_function(t).get("name") or t.get("name")) == name
             ]
             return narrowed, {"type": "function", "function": {"name": name}}, str(name)
         if ttype in {"auto", "none", "required"}:
@@ -490,7 +531,7 @@ def tool_parameters_by_name(tools: Any) -> dict[str, dict[str, Any]]:
         for tool in tools:
             if not isinstance(tool, dict):
                 continue
-            fn = tool.get("function") or {}
+            fn = _tool_function(tool)
             name = fn.get("name") or tool.get("name")
             params = fn.get("parameters") or tool.get("parameters") or {}
             if name:
@@ -500,8 +541,14 @@ def tool_parameters_by_name(tools: Any) -> dict[str, dict[str, Any]]:
 
 def validate_tool_calls(message: dict[str, Any], tools: Any) -> list[str]:
     """Validate ``tool_calls`` JSON args against each tool's JSON schema."""
+    if "tool_calls" not in message:
+        return []
     calls = message.get("tool_calls")
-    if not isinstance(calls, list) or not calls:
+    if calls is None:
+        return []
+    if not isinstance(calls, list):
+        return ["tool_calls: must be a list"]
+    if not calls:
         return []
     params = tool_parameters_by_name(tools)
     problems: list[str] = []
@@ -509,7 +556,10 @@ def validate_tool_calls(message: dict[str, Any], tools: Any) -> list[str]:
         if not isinstance(call, dict):
             problems.append(f"tool_calls[{idx}]: not an object")
             continue
-        fn = call.get("function") or {}
+        fn = call.get("function")
+        if not isinstance(fn, dict):
+            problems.append(f"tool_calls[{idx}]: function must be an object")
+            continue
         name = fn.get("name")
         if not name:
             problems.append(f"tool_calls[{idx}]: missing function.name")
@@ -571,7 +621,9 @@ def normalize_reasoning(payload: dict[str, Any]) -> dict[str, Any]:
                 "unsupported reasoning_effort '" + eff + "'",
             )
         out["reasoning_effort"] = eff or None
-    # `enable_thinking` alias for `think`.
-    if "enable_thinking" in out and out.get("think") is None:
-        out["think"] = out.get("enable_thinking")
+    # `enable_thinking` alias for `think`; do not forward the alias itself.
+    if "enable_thinking" in out:
+        if out.get("think") is None:
+            out["think"] = out.get("enable_thinking")
+        out.pop("enable_thinking", None)
     return out

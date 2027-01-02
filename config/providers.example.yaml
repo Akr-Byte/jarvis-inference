@@ -340,6 +340,7 @@ embedding_model: nomic-embed-text
 #     base_url: http://embedding-accelerated:8080/v1
 #     required: false
 #     max_concurrency: 1
+#     max_batch_size: 8   # must match the sidecar EMBEDDING_BATCH_SIZE (default 8)
 # models:
 #   accelerated-embedding:
 #     provider: accelerated

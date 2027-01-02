@@ -97,8 +97,10 @@ async def gateway_ocr(
         **_attribution_headers(request),
     }
     limit = max(1, int(settings.ocr_max_upload_mib)) * 1024 * 1024
-    raw = await file.read(limit + 1)
-    if len(raw) > limit:
+    file.file.seek(0, 2)
+    size = int(file.file.tell())
+    file.file.seek(0)
+    if size > limit:
         return _error_response(
             InferenceError(
                 "OCR_UPLOAD_TOO_LARGE",
@@ -120,7 +122,13 @@ async def gateway_ocr(
             f"{url}/ocr",
             params={"lang": lang},
             headers=headers,
-            files={"file": ("upload", raw, file.content_type or "application/octet-stream")},
+            files={
+                "file": (
+                    file.filename or "upload",
+                    file.file,
+                    file.content_type or "application/octet-stream",
+                )
+            },
             timeout=settings.ocr_timeout_seconds,
         )
 
@@ -132,11 +140,11 @@ async def gateway_ocr(
             source=source,
             started=started,
             lang=lang,
-            size_bytes=len(raw),
+            size_bytes=size,
             error=error,
         )
 
-    try:
+    async def run_task() -> httpx.Response:
         async with scheduler.admit_service_task(
             model="ocr",
             request_id=run_id,
@@ -144,20 +152,19 @@ async def gateway_ocr(
             tenant=tenant,
             source=source,
         ):
-            response = await _await_until_disconnect(request, forward())
+            return await forward()
+
+    try:
+        response = await _await_until_disconnect(request, run_task())
     except _ClientDisconnected:
         await record("failed", "client disconnected")
-        return JSONResponse(
-            status_code=499,
-            content={
-                "error": {
-                    "code": "CLIENT_DISCONNECTED",
-                    "message": "client disconnected; request cancelled",
-                    "retryable": False,
-                    "request_id": request_id,
-                }
-            },
-            headers=headers_out,
+        return _error_response(
+            InferenceError(
+                "CLIENT_DISCONNECTED", "client disconnected; request cancelled", False, 499
+            ),
+            request_id,
+            correlation_id,
+            request,
         )
     except InferenceError as exc:
         await record("failed", exc.code)
@@ -189,15 +196,18 @@ async def gateway_ocr(
             request,
         )
     if response.status_code >= 400:
-        # Preserve sidecar detail when possible, but keep gateway envelope stable.
+        # Preserve bounded, redacted sidecar detail in the gateway envelope.
+        from inference.errors import safe_text
+
         detail = ""
         if isinstance(body, dict):
             detail = str(body.get("detail") or body.get("error") or "").strip()
+        safe_detail = safe_text(detail, [settings.ocr_api_key], limit=300) if detail else ""
         await record("failed", f"HTTP {response.status_code}")
         return _error_response(
             InferenceError(
                 "OCR_ERROR",
-                detail or f"OCR request failed with status {response.status_code}",
+                safe_detail or f"OCR request failed with status {response.status_code}",
                 response.status_code >= 500,
                 response.status_code,
             ),

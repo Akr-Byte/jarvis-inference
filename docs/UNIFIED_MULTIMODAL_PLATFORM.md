@@ -108,7 +108,7 @@ The unified asynchronous surface is:
 
 Task jobs and their inputs are persisted in the configured SQLite shared store. Queued jobs are recovered after restart; jobs interrupted while running are marked failed with a retryable worker-restart error. Without `INFERENCE_SHARED_STORE`, persistence is process-local only and does not survive restart.
 
-Supported built-in task adapters include chat, vision, embeddings, SD txt2img/img2img, TTS, Whisper transcription, OCR via a vision-capable chat route, LLM-assisted reranking, Kling text/image-to-video, and dependency-aware batch workflows. Batch input is `{ "steps": [{ "id": "step-id", "kind": "chat", "input": { ... }, "depends_on": [] }] }`; a value shaped as `{ "$ref": "step-id" }` injects a completed step's result. Maximum batch size is 32 steps.
+Supported built-in task adapters include chat, vision, embeddings, SD txt2img/img2img, TTS, Whisper transcription, OCR (via the bundled Tesseract sidecar by default, with a vision-capable chat route as fallback), LLM-assisted reranking, Kling/Runway/local text/image-to-video, and dependency-aware batch workflows. Batch input is `{ "steps": [{ "id": "step-id", "kind": "chat", "input": { ... }, "depends_on": [] }] }`; a value shaped as `{ "$ref": "step-id" }` injects a completed step's result. Maximum batch size is 32 steps.
 
 Kling uses the current document API: POST `/text-to-video/{model}` or `/image-to-video/{model}`, then polls GET `/tasks?task_ids=...`. Configure a provider with `type: kling`, `base_url: https://api-singapore.klingai.com`, and `api_key_env: KLING_API_KEY`. The provider supports the model route's `upstream_model` as the Kling model slug.
 

@@ -48,10 +48,15 @@ def _enforce_request_capabilities(route: ResolvedRoute, payload: dict[str, Any])
         _require_capability(route, "structured_output", "response_format")
     if _has_image_content(payload.get("messages")):
         _require_capability(route, "vision", "image inputs")
-    if any(
-        payload.get(k) is not None
-        for k in ("think", "enable_thinking", "reasoning_effort", "reasoning")
-    ):
+    reasoning_requested = False
+    if payload.get("think") is True or payload.get("enable_thinking") is True:
+        reasoning_requested = True
+    if payload.get("reasoning") not in (None, False, "", "off", "none"):
+        reasoning_requested = True
+    effort = payload.get("reasoning_effort")
+    if isinstance(effort, str) and effort.strip().lower() not in {"", "none"}:
+        reasoning_requested = True
+    if reasoning_requested:
         _require_capability(route, "reasoning", "reasoning controls")
 
 

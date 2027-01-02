@@ -45,6 +45,7 @@ class ModelManager:
     def __init__(self) -> None:
         self._lock = Lock()
         self._refresh_lock = asyncio.Lock()
+        self._refresh_locks: dict[str, asyncio.Lock] = {}
         self._active: str | None = None
         self._available: set[str] = set()
         self._loaded: set[str] = set()
@@ -77,7 +78,12 @@ class ModelManager:
         return self._spec(resolved, settings.models)
 
     async def _fetch_models(self, backend: Any) -> tuple[set[str], set[str]]:
-        available = set(await backend.available_models())
+        available_fn = getattr(backend, "available_models", None)
+        if not callable(available_fn):
+            # Service backends without a model catalog still have to refresh
+            # successfully so their health-based availability can be assessed.
+            return set(), set()
+        available = set(await available_fn())
         if (
             getattr(backend, "reuse_model_catalog", False)
             or getattr(backend, "name", "") == "llama.cpp"
@@ -86,13 +92,23 @@ class ModelManager:
             # same catalog for available and loaded models.
             loaded = set(available)
         else:
-            loaded = set(await backend.loaded_models())
+            loaded_fn = getattr(backend, "loaded_models", None)
+            loaded = set(await loaded_fn()) if callable(loaded_fn) else set(available)
         return available, loaded
+
+    def _refresh_lock_for(self, cache_key: str | None) -> asyncio.Lock:
+        key = cache_key or "__legacy__"
+        with self._lock:
+            lock = self._refresh_locks.get(key)
+            if lock is None:
+                lock = asyncio.Lock()
+                self._refresh_locks[key] = lock
+            return lock
 
     async def refresh(
         self, backend: Any, force: bool = False, cache_key: str | None = None
     ) -> bool:
-        async with self._refresh_lock:
+        async with self._refresh_lock_for(cache_key):
             now = time.monotonic()
             if cache_key is None:
                 if not force and now - self._last_refresh < settings.model_refresh_seconds:
@@ -204,13 +220,28 @@ class ModelManager:
 
     def status(self) -> dict[str, object]:
         with self._lock:
-            loaded = sorted(self._loaded)
+            available = set(self._available)
+            loaded = set(self._loaded)
+            provider_models: dict[str, dict[str, object]] = {}
+            for key, state in self._provider_states.items():
+                available |= state.available
+                loaded |= state.loaded
+                provider_models[key] = {
+                    "available": sorted(state.available),
+                    "loaded": sorted(state.loaded),
+                    "last_refresh_seconds_ago": (
+                        round(max(0.0, time.monotonic() - state.last_refresh), 2)
+                        if state.last_refresh
+                        else None
+                    ),
+                }
+            loaded_sorted = sorted(loaded)
             return {
                 "active_model": self._active,
                 "configured_models": list(settings.models),
-                "available_models": sorted(self._available),
-                "loaded_models": loaded,
-                "warm_models": loaded,
+                "available_models": sorted(available),
+                "loaded_models": loaded_sorted,
+                "warm_models": loaded_sorted,
                 "max_loaded_models": settings.max_loaded_models,
                 "warm_requests": self._warm_requests,
                 "cold_requests": self._cold_requests,
@@ -219,18 +250,7 @@ class ModelManager:
                     if self._last_refresh
                     else None
                 ),
-                "provider_models": {
-                    key: {
-                        "available": sorted(state.available),
-                        "loaded": sorted(state.loaded),
-                        "last_refresh_seconds_ago": (
-                            round(max(0.0, time.monotonic() - state.last_refresh), 2)
-                            if state.last_refresh
-                            else None
-                        ),
-                    }
-                    for key, state in self._provider_states.items()
-                },
+                "provider_models": provider_models,
             }
 
 

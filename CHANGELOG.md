@@ -2,7 +2,14 @@
 
 ## Unreleased
 
+### Fixed
+- Scheduler: fixed context-overflow compaction retry (correct `_compact_payload` signature, stream lease route context, per-route context admission/fallback payload preservation), streaming route capability enforcement, shared-store lease handling, circuit half-open trial token ownership, service-task sweeper budgets, embedding batch cancellation, cache-hit circuit mutation, and tenant attribution on cached/failed embeddings.
+- Tasks/shared store: fixed unified-task service admission (double admission/deadlock and `route.semaphore`), cross-worker cancellation/lost updates/heartbeat, atomic queued-task claiming, terminal finalization idempotency, callback delivery retries, shared-admission lease leak, budget input validation (negative/NaN), batch usage aggregation/cost-known handling, provider-mode model status aggregation, and malformed-usage parsing.
+- API/security: admin key now authenticates; shared-key admin separation enforced on runs/stats/tasks/operator routes; structured-output repair respects routing policy/tenant attribution and no longer forwards `request_id`; auth gate rejects unauthenticated requests before body parsing; upload body limits work per endpoint with streamed file forwarding; consistent OpenAI error envelopes and `Retry-After`; malformed tool/schema inputs return 400 instead of 500; verified tenant attribution on failures.
+- Clients/modules: Anthropic/Gemini multi-tool message translation, frontier schema validation edge cases, local video pooled HTTP client/catalog, hosted video health/cancel behavior, whisper non-blocking transcription, TTS timeout handling, embedding-server idle refresh, WAN worker auth/body cap, and deployment `.env` model directory handling.
+
 ### Added
+- Per-provider `max_batch_size` embedding batch limit (documented for the accelerated ONNX route).
 
 - Audio passthrough capabilities: `audio_speech` and `audio_transcription` provider routes plus OpenAI-compatible `POST /v1/audio/speech`, `POST /v1/audio/transcriptions` and `GET /v1/inference/audio-status`. Requests are scheduler-admitted and run-accounted like image passthrough. Optional `tts-server` (Piper/espeak) and `whisper-server` (whisper.cpp) engines live under `modules/` behind the Compose `audio` profile; FFmpeg video composition stays in consuming media services.
 - Multi-engine i7-14700 profile (`.env.i7-14700.example`, `docker-compose.i7-14700.example.yml`) and additive engine options: `llama-coder-server` (Qwen3-Coder-30B-A3B), `llama-qwen4-server` (Qwen4-35B-A3B, lazy mmap + Engram-offload + draft MTP, profile `qwen4`), and `llama-ik-server` (`ik_llamacpp` provider/backend, profile `ik`) for A/B benchmarking. Older llama.cpp/ollama/vLLM/SGLang provider paths remain supported.

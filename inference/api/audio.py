@@ -19,16 +19,20 @@ import uuid
 
 import httpx
 from fastapi import File, Form, Header, Request, UploadFile
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import Response
 
 from inference.api._common import (
     _await_until_disconnect,
     _ClientDisconnected,
+    _correlation_id,
+    _error_response,
+    _request_id,
     _source_from_user_agent,
     router,
 )
 from inference.api.auth import _auth, _bearer
 from inference.config import settings
+from inference.errors import InferenceError
 from inference.runs import arecord_run
 
 MAX_AUDIO_UPLOAD_BYTES = 100 * 1024 * 1024
@@ -148,6 +152,23 @@ async def _record(
         pass
 
 
+def _err(code: str, message: str, status: int, request: Request, *, retryable: bool = False):
+    return _error_response(
+        InferenceError(code, message, retryable, status),
+        _request_id(request),
+        _correlation_id(request),
+        request,
+    )
+
+
+def _upload_size(upload: UploadFile) -> int:
+    handle = upload.file
+    handle.seek(0, 2)
+    size = handle.tell()
+    handle.seek(0)
+    return int(size)
+
+
 @router.post("/v1/audio/speech")
 async def audio_speech(
     request: Request, authorization: str | None = Header(default=None)
@@ -156,14 +177,14 @@ async def audio_speech(
     try:
         payload = await request.json()
     except Exception:
-        return JSONResponse(status_code=400, content={"detail": "invalid JSON body"})
+        return _err("VALIDATION_ERROR", "invalid JSON body", 400, request)
     if not isinstance(payload, dict):
-        return JSONResponse(status_code=400, content={"detail": "JSON object expected"})
+        return _err("VALIDATION_ERROR", "JSON object expected", 400, request)
     text = payload.get("input")
     if not isinstance(text, str) or not text.strip():
-        return JSONResponse(status_code=400, content={"detail": "input is required"})
+        return _err("VALIDATION_ERROR", "input is required", 400, request)
     if len(text) > 20000:
-        return JSONResponse(status_code=400, content={"detail": "input is too long"})
+        return _err("VALIDATION_ERROR", "input is too long", 400, request)
     model = str(payload.get("model") or DEFAULT_SPEECH_MODEL)
     from inference.scheduler import scheduler
 
@@ -186,7 +207,7 @@ async def audio_speech(
             await response.aread(),
         )
 
-    try:
+    async def _run() -> tuple[int, str, bytes]:
         async with scheduler.admit_service_task(
             model=model,
             request_id=run_id,
@@ -194,7 +215,10 @@ async def audio_speech(
             tenant=tenant,
             source=source,
         ):
-            status_code, content_type, body = await _await_until_disconnect(request, _post())
+            return await _post()
+
+    try:
+        status_code, content_type, body = await _await_until_disconnect(request, _run())
     except _ClientDisconnected:
         await _record(
             run_id=run_id,
@@ -208,9 +232,21 @@ async def audio_speech(
             timing={"bytes": 0},
             error="client disconnected",
         )
-        return JSONResponse(
-            status_code=499, content={"detail": "client disconnected; request cancelled"}
+        return _err("CLIENT_DISCONNECTED", "client disconnected; request cancelled", 499, request)
+    except InferenceError as exc:
+        await _record(
+            run_id=run_id,
+            model=model,
+            provider="tts-server",
+            kind="audio_speech",
+            status="failed",
+            tenant=tenant,
+            source=source,
+            started=started,
+            timing={"bytes": 0},
+            error=exc.code,
         )
+        return _error_response(exc, _request_id(request), _correlation_id(request), request)
     except httpx.TimeoutException:
         await _record(
             run_id=run_id,
@@ -224,7 +260,7 @@ async def audio_speech(
             timing={"bytes": 0},
             error="tts-server timed out",
         )
-        return JSONResponse(status_code=504, content={"detail": "tts-server timed out"})
+        return _err("TTS_TIMEOUT", "tts-server timed out", 504, request, retryable=True)
     except httpx.HTTPError as exc:
         await _record(
             run_id=run_id,
@@ -238,9 +274,12 @@ async def audio_speech(
             timing={"bytes": 0},
             error=type(exc).__name__,
         )
-        return JSONResponse(
-            status_code=502,
-            content={"detail": f"tts-server unreachable: {type(exc).__name__}"},
+        return _err(
+            "TTS_UNAVAILABLE",
+            f"tts-server unreachable: {type(exc).__name__}",
+            502,
+            request,
+            retryable=True,
         )
 
     await _record(
@@ -255,6 +294,14 @@ async def audio_speech(
         timing={"bytes": len(body), "voice": payload.get("voice")},
         error=None if status_code < 400 else f"HTTP {status_code}",
     )
+    if status_code >= 400:
+        return _err(
+            "TTS_UPSTREAM_ERROR",
+            f"tts-server returned HTTP {status_code}",
+            status_code if 400 <= status_code < 600 else 502,
+            request,
+            retryable=status_code >= 500,
+        )
     return Response(content=body, status_code=status_code, media_type=content_type)
 
 
@@ -270,11 +317,11 @@ async def audio_transcriptions(
     authorization: str | None = Header(default=None),
 ) -> object:
     tenant = await _auth(_bearer(authorization), request)
-    data = await file.read(MAX_AUDIO_UPLOAD_BYTES + 1)
-    if not data:
-        return JSONResponse(status_code=400, content={"detail": "file is required"})
-    if len(data) > MAX_AUDIO_UPLOAD_BYTES:
-        return JSONResponse(status_code=413, content={"detail": "audio file is too large"})
+    size = await asyncio.to_thread(_upload_size, file)
+    if size == 0:
+        return _err("VALIDATION_ERROR", "file is required", 400, request)
+    if size > MAX_AUDIO_UPLOAD_BYTES:
+        return _err("AUDIO_FILE_TOO_LARGE", "audio file is too large", 413, request)
     from inference.scheduler import scheduler
 
     scheduler.validate_service_capability(model, "audio_transcription")
@@ -299,7 +346,7 @@ async def audio_transcriptions(
             files={
                 "file": (
                     file.filename or "audio.wav",
-                    data,
+                    file.file,
                     file.content_type or "application/octet-stream",
                 )
             },
@@ -313,7 +360,7 @@ async def audio_transcriptions(
             await response.aread(),
         )
 
-    try:
+    async def _run() -> tuple[int, str, bytes]:
         async with scheduler.admit_service_task(
             model=model,
             request_id=run_id,
@@ -321,7 +368,10 @@ async def audio_transcriptions(
             tenant=tenant,
             source=source,
         ):
-            status_code, content_type, body = await _await_until_disconnect(request, _post())
+            return await _post()
+
+    try:
+        status_code, content_type, body = await _await_until_disconnect(request, _run())
     except _ClientDisconnected:
         await _record(
             run_id=run_id,
@@ -332,12 +382,24 @@ async def audio_transcriptions(
             tenant=tenant,
             source=source,
             started=started,
-            timing={"bytes": len(data)},
+            timing={"bytes": size},
             error="client disconnected",
         )
-        return JSONResponse(
-            status_code=499, content={"detail": "client disconnected; request cancelled"}
+        return _err("CLIENT_DISCONNECTED", "client disconnected; request cancelled", 499, request)
+    except InferenceError as exc:
+        await _record(
+            run_id=run_id,
+            model=model,
+            provider="whisper-server",
+            kind="audio_transcription",
+            status="failed",
+            tenant=tenant,
+            source=source,
+            started=started,
+            timing={"bytes": size},
+            error=exc.code,
         )
+        return _error_response(exc, _request_id(request), _correlation_id(request), request)
     except httpx.TimeoutException:
         await _record(
             run_id=run_id,
@@ -348,10 +410,10 @@ async def audio_transcriptions(
             tenant=tenant,
             source=source,
             started=started,
-            timing={"bytes": len(data)},
+            timing={"bytes": size},
             error="whisper-server timed out",
         )
-        return JSONResponse(status_code=504, content={"detail": "whisper-server timed out"})
+        return _err("WHISPER_TIMEOUT", "whisper-server timed out", 504, request, retryable=True)
     except httpx.HTTPError as exc:
         await _record(
             run_id=run_id,
@@ -362,12 +424,15 @@ async def audio_transcriptions(
             tenant=tenant,
             source=source,
             started=started,
-            timing={"bytes": len(data)},
+            timing={"bytes": size},
             error=type(exc).__name__,
         )
-        return JSONResponse(
-            status_code=502,
-            content={"detail": f"whisper-server unreachable: {type(exc).__name__}"},
+        return _err(
+            "WHISPER_UNAVAILABLE",
+            f"whisper-server unreachable: {type(exc).__name__}",
+            502,
+            request,
+            retryable=True,
         )
 
     await _record(
@@ -379,7 +444,15 @@ async def audio_transcriptions(
         tenant=tenant,
         source=source,
         started=started,
-        timing={"bytes": len(data), "language": language},
+        timing={"bytes": size, "language": language},
         error=None if status_code < 400 else f"HTTP {status_code}",
     )
+    if status_code >= 400:
+        return _err(
+            "WHISPER_UPSTREAM_ERROR",
+            f"whisper-server returned HTTP {status_code}",
+            status_code if 400 <= status_code < 600 else 502,
+            request,
+            retryable=status_code >= 500,
+        )
     return Response(content=body, status_code=status_code, media_type=content_type)

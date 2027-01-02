@@ -7,6 +7,8 @@ JSON/text/SRT/VTT. Models are mounted, never baked into the image.
 
 from __future__ import annotations
 
+import asyncio
+import hmac
 import json
 import os
 import shutil
@@ -38,7 +40,8 @@ def _available() -> bool:
 def _check_auth(authorization: str | None) -> None:
     if not API_KEY:
         return
-    if authorization != f"Bearer {API_KEY}":
+    supplied = authorization.removeprefix("Bearer ").strip() if authorization else ""
+    if not hmac.compare_digest(supplied, API_KEY):
         raise HTTPException(status_code=401, detail="invalid API key")
 
 
@@ -179,7 +182,7 @@ async def transcribe(
         workdir = Path(raw_dir)
         source, wav = _work_paths(workdir, file.filename or "")
         source.write_bytes(data)
-        _convert(source, wav)
+        await asyncio.to_thread(_convert, source, wav)
         prefix = workdir / "result"
         command = [
             WHISPER_BIN,
@@ -195,7 +198,16 @@ async def transcribe(
             command.extend(["-l", language])
         if prompt:
             command.extend(["--prompt", prompt])
-        result = subprocess.run(command, capture_output=True, text=True, timeout=TIMEOUT_SECONDS)
+        try:
+            result = await asyncio.to_thread(
+                subprocess.run,
+                command,
+                capture_output=True,
+                text=True,
+                timeout=TIMEOUT_SECONDS,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise HTTPException(status_code=504, detail="whisper.cpp timed out") from exc
         json_path = prefix.with_suffix(".json")
         if result.returncode != 0 or not json_path.is_file():
             raise HTTPException(

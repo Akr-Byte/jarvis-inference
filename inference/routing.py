@@ -139,7 +139,7 @@ def resolve_model_for_request(
             )
         # Workload implied a role that is not configured (e.g. remote not set).
         # Fall back to coding, then smaller/default, preserving local safety.
-        if resolved_role == "remote":
+        if str(resolved_role).strip().lower() == "remote":
             fallback = resolve_role_model("coding") or settings.default_model
             return fallback, resolved_policy, "coding", workload
         fallback = settings.default_model

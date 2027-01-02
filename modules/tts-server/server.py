@@ -7,6 +7,7 @@ This service owns no workflow state; it is a thin, replaceable model host.
 
 from __future__ import annotations
 
+import hmac
 import os
 import re
 import shutil
@@ -41,7 +42,8 @@ class SpeechRequest(BaseModel):
 def _check_auth(authorization: str | None) -> None:
     if not API_KEY:
         return
-    if authorization != f"Bearer {API_KEY}":
+    supplied = authorization.removeprefix("Bearer ").strip() if authorization else ""
+    if not hmac.compare_digest(supplied, API_KEY):
         raise HTTPException(status_code=401, detail="invalid API key")
 
 
@@ -91,28 +93,36 @@ def _synthesize_wav(text: str, voice: str | None, speed: float, workdir: Path) -
             "--length_scale",
             f"{1.0 / max(0.25, speed):.3f}",
         ]
-        result = subprocess.run(command, input=text, capture_output=True, text=True, timeout=300)
+        try:
+            result = subprocess.run(
+                command, input=text, capture_output=True, text=True, timeout=300
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise HTTPException(status_code=504, detail="piper synthesis timed out") from exc
         if result.returncode == 0 and output.is_file():
             return output
     if ESPEAK_BIN:
         text_file = workdir / "speech.txt"
         text_file.write_text(text, encoding="utf-8")
-        result = subprocess.run(
-            [
-                ESPEAK_BIN,
-                "-v",
-                _espeak_voice(voice),
-                "-s",
-                str(int(BASE_WPM * speed)),
-                "-w",
-                str(output),
-                "-f",
-                str(text_file),
-            ],
-            capture_output=True,
-            text=True,
-            timeout=300,
-        )
+        try:
+            result = subprocess.run(
+                [
+                    ESPEAK_BIN,
+                    "-v",
+                    _espeak_voice(voice),
+                    "-s",
+                    str(int(BASE_WPM * speed)),
+                    "-w",
+                    str(output),
+                    "-f",
+                    str(text_file),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=300,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise HTTPException(status_code=504, detail="espeak synthesis timed out") from exc
         if result.returncode == 0 and output.is_file():
             return output
         raise HTTPException(status_code=502, detail=f"espeak failed: {result.stderr.strip()[:300]}")
@@ -142,7 +152,10 @@ def _convert(source: Path, response_format: str, workdir: Path) -> tuple[bytes, 
         )
     media_type, args = codecs[response_format]
     command = [FFMPEG_BIN, "-y", "-loglevel", "error", "-i", str(source), *args]
-    result = subprocess.run(command, cwd=workdir, capture_output=True, text=True, timeout=300)
+    try:
+        result = subprocess.run(command, cwd=workdir, capture_output=True, text=True, timeout=300)
+    except subprocess.TimeoutExpired as exc:
+        raise HTTPException(status_code=504, detail="audio conversion timed out") from exc
     if result.returncode != 0:
         raise HTTPException(
             status_code=502, detail=f"audio conversion failed: {result.stderr[:300]}"

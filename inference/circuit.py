@@ -17,7 +17,59 @@ __all__ = ["CircuitBreaker", "CircuitOpenError", "CircuitState"]
 
 
 class CircuitBreaker(_CoreCircuitBreaker):
-    """Core circuit breaker presenting the gateway's status() contract."""
+    """Core circuit breaker presenting the gateway's status() contract.
+
+    Adds a trial token so a slow request that started an earlier half-open
+    trial cannot abandon/succeed a newer trial admitted after the trial timeout.
+    """
+
+    def allow(self) -> None:
+        with self._lock:
+            had_new_trial = self._opened_at is not None and not self._trial_in_progress
+            super().allow()
+            if had_new_trial and self._trial_in_progress:
+                self._trial_token = getattr(self, "_trial_token", 0) + 1
+
+    def current_trial_token(self) -> int:
+        with self._lock:
+            if not self._trial_in_progress:
+                return 0
+            return int(getattr(self, "_trial_token", 0))
+
+    def abandon_trial_if(self, token: int = 0) -> None:
+        if not token:
+            return
+        with self._lock:
+            if token is not True and int(getattr(self, "_trial_token", 0)) != int(token):
+                return
+            if self._trial_in_progress:
+                self.abandon_trial()
+
+    def resolve_success(self, token: int = 0) -> None:
+        with self._lock:
+            if (
+                token is not True
+                and token
+                and (
+                    not self._trial_in_progress
+                    or int(getattr(self, "_trial_token", 0)) != int(token)
+                )
+            ):
+                return
+            self.success()
+
+    def resolve_failure(self, token: int = 0) -> None:
+        with self._lock:
+            if (
+                token is not True
+                and token
+                and (
+                    not self._trial_in_progress
+                    or int(getattr(self, "_trial_token", 0)) != int(token)
+                )
+            ):
+                return
+            self.failure()
 
     def status(self) -> dict[str, object]:
         # Core fields are module-private by convention; this adapter is the

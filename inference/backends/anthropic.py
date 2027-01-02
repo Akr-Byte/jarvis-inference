@@ -54,6 +54,30 @@ def translate_messages(payload: dict[str, Any]) -> tuple[str | None, list[dict[s
     """Return ``(system_prompt, anthropic_messages)`` from an OpenAI payload."""
     system_parts: list[str] = []
     messages: list[dict[str, Any]] = []
+
+    def append_message(role: str, content: Any) -> None:
+        blocks = (
+            content
+            if isinstance(content, list)
+            else (
+                [{"type": "text", "text": content}] if isinstance(content, str) and content else []
+            )
+        )
+        if messages and messages[-1].get("role") == role:
+            previous = messages[-1].get("content")
+            prev_blocks = (
+                previous
+                if isinstance(previous, list)
+                else (
+                    [{"type": "text", "text": previous}]
+                    if isinstance(previous, str) and previous
+                    else []
+                )
+            )
+            messages[-1]["content"] = [*prev_blocks, *blocks]
+        else:
+            messages.append({"role": role, "content": content})
+
     for message in payload.get("messages") or []:
         if not isinstance(message, dict):
             continue
@@ -62,17 +86,15 @@ def translate_messages(payload: dict[str, Any]) -> tuple[str | None, list[dict[s
             system_parts.append(_text_content(message.get("content")))
             continue
         if role == "tool":
-            messages.append(
-                {
-                    "role": "user",
-                    "content": [
-                        {
-                            "type": "tool_result",
-                            "tool_use_id": str(message.get("tool_call_id") or ""),
-                            "content": _text_content(message.get("content")),
-                        }
-                    ],
-                }
+            append_message(
+                "user",
+                [
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": str(message.get("tool_call_id") or ""),
+                        "content": _text_content(message.get("content")),
+                    }
+                ],
             )
             continue
         content: list[dict[str, Any]] = []
@@ -91,11 +113,9 @@ def translate_messages(payload: dict[str, Any]) -> tuple[str | None, list[dict[s
                     "input": _parse_arguments(function.get("arguments")),
                 }
             )
-        messages.append(
-            {
-                "role": "assistant" if role == "assistant" else "user",
-                "content": content or _text_content(message.get("content")),
-            }
+        append_message(
+            "assistant" if role == "assistant" else "user",
+            content or _text_content(message.get("content")),
         )
     return ("\n\n".join(system_parts) or None), messages
 
@@ -200,6 +220,7 @@ class AnthropicBackend(NativeRemoteBackend):
         connect_timeout_seconds: float | None = None,
         max_connections: int = 4,
         name: str = "anthropic",
+        max_batch_size: int | None = None,
     ) -> None:
         super().__init__(
             base_url or _DEFAULT_BASE_URL,
@@ -209,6 +230,7 @@ class AnthropicBackend(NativeRemoteBackend):
             max_connections=max_connections,
             name=name,
             key_header="x-api-key",
+            max_batch_size=max_batch_size,
         )
 
     def _request_body(self, model: str, payload: dict[str, Any], *, stream: bool) -> dict[str, Any]:

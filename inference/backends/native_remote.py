@@ -34,8 +34,10 @@ class NativeRemoteBackend:
         max_connections: int = 4,
         name: str = "native",
         key_header: str = "x-api-key",
+        max_batch_size: int | None = None,
     ) -> None:
         self.name = name
+        self.max_batch_size = max_batch_size or 32
         self._base_url = base_url.rstrip("/")
         self._api_key = api_key or ""
         timeout = httpx.Timeout(

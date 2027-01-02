@@ -15,6 +15,7 @@ Generate is synchronous and single-flight (backend lock); run one replica.
 from __future__ import annotations
 
 import asyncio
+import hmac
 import json
 import os
 import sys
@@ -29,6 +30,9 @@ from inference.backends.local_video import LocalVideoBackend
 from inference.errors import InferenceError
 
 MODEL_ID = os.getenv("WAN_MODEL_ID", "Wan-AI/Wan2.1-T2V-1.3B-Diffusers")
+API_KEY = os.getenv("WAN_SERVER_API_KEY", "").strip()
+MAX_REQUEST_BYTES = max(1, int(os.getenv("WAN_MAX_REQUEST_MIB", "64"))) * 1024 * 1024
+WORKER_HOST = os.getenv("WAN_HOST", "0.0.0.0")
 BACKEND = LocalVideoBackend(MODEL_ID)
 
 
@@ -58,8 +62,16 @@ class Handler(BaseHTTPRequestHandler):
         if self.path != "/generate":
             self._send(404, {"error": "not found"})
             return
+        if API_KEY:
+            supplied = (self.headers.get("Authorization") or "").removeprefix("Bearer ").strip()
+            if not hmac.compare_digest(supplied, API_KEY):
+                self._send(401, {"error": "UNAUTHORIZED", "message": "invalid API key"})
+                return
         try:
             length = int(self.headers.get("Content-Length") or 0)
+            if length < 0 or length > MAX_REQUEST_BYTES:
+                self._send(413, {"error": "REQUEST_TOO_LARGE", "message": "request too large"})
+                return
             req = json.loads(self.rfile.read(length) or b"{}")
             result = asyncio.run(
                 BACKEND.generate(
@@ -80,7 +92,7 @@ class Handler(BaseHTTPRequestHandler):
 
 def main() -> None:
     port = int(os.getenv("WAN_PORT", "8080"))
-    server = ThreadingHTTPServer(("0.0.0.0", port), Handler)
+    server = ThreadingHTTPServer((WORKER_HOST, port), Handler)
     print(f"wan-server listening on :{port} model={MODEL_ID}", flush=True)
     server.serve_forever()
 

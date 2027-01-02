@@ -178,11 +178,19 @@ async def _chat_frontier(
     if instruction:
         msgs.append({"role": "user", "content": instruction})
         repair_body["messages"] = msgs
-        repair_body["request_id"] = request_id
+        repair_body.pop("request_id", None)
+        repair_body.pop("stream_options", None)
+        repair_body["stream"] = False
         try:
-            _repair_kwargs: dict[str, Any] = (
-                {"source": source} if _accepts_kwarg(scheduler.chat, "source") else {}
-            )
+            _repair_kwargs: dict[str, Any] = {}
+            if _accepts_kwarg(scheduler.chat, "source"):
+                _repair_kwargs["source"] = source
+            if _accepts_kwarg(scheduler.chat, "tenant"):
+                _repair_kwargs["tenant"] = tenant
+            if _accepts_kwarg(scheduler.chat, "actor"):
+                _repair_kwargs["actor"] = actor
+            if _accepts_kwarg(scheduler.chat, "allow_fallback"):
+                _repair_kwargs["allow_fallback"] = allow_fallback
             retried = await scheduler.chat(
                 repair_body,
                 request_id=f"{request_id}-repair",
@@ -229,7 +237,9 @@ def _frontier_output_problems(body: dict[str, object], result: dict[str, object]
             isinstance(tool_choice, dict) and (tool_choice.get("type") or "").lower() == "function"
         )
         # `tool_choice=none` forbids any tool call being emitted.
-        if tool_choice == "none" and message.get("tool_calls"):
+        if (tool_choice == "none" or body.get("__jarvis_tool_choice_none") is True) and message.get(
+            "tool_calls"
+        ):
             problems.append("tool_choice=none but a tool call was emitted")
         if message.get("tool_calls") or tool_choice == "required" or forced_function:
             try:

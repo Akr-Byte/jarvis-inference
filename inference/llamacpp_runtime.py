@@ -17,7 +17,7 @@ import httpx
 import psutil
 from jarvis_core import scrub_secret_env
 
-from inference.config import settings
+from inference.config import _model_id_from_path, settings
 from inference.gguf import estimate_kv_memory, read_metadata
 from inference.model_registry import discover_gguf
 from inference.resources import memory_available_gb
@@ -450,6 +450,67 @@ class LlamaCppRuntime:
             return int(trained_context * settings.llamacpp_rope_scale)
         return trained_context
 
+    def preflight_model(self, model_id: str) -> None:
+        """Validate a managed profile (file, metadata, context, memory) without spawning."""
+        active_path = settings.llamacpp_model_map.get(model_id)
+        default_alias = settings.llamacpp_alias or Path(settings.llamacpp_model).expanduser().stem
+        if active_path is None and model_id == (
+            _model_id_from_path(default_alias) or default_alias
+        ):
+            active_path = settings.llamacpp_model
+        if active_path is None:
+            raise RuntimeError(f"no managed llama.cpp model profile is configured for {model_id!r}")
+        model_path = Path(active_path).expanduser()
+        if not model_path.is_file():
+            raise RuntimeError(f"configured GGUF model does not exist: {model_path}")
+        try:
+            metadata = read_metadata(model_path)
+        except (OSError, ValueError) as exc:
+            raise RuntimeError(f"unable to read GGUF metadata from {model_path}: {exc}") from exc
+        architecture = str(metadata.get("general.architecture") or "llama")
+        trained_context = metadata.get(f"{architecture}.context_length")
+        capability = (
+            int(trained_context)
+            if isinstance(trained_context, int) and trained_context > 0
+            else None
+        )
+        if capability is None and settings.max_context_length > 32768:
+            raise RuntimeError(
+                "the GGUF does not declare its trained context length; use a context of "
+                "32768 or less unless the model metadata is corrected"
+            )
+        if capability and settings.max_context_length > self._effective_context_capacity(
+            capability
+        ):
+            raise RuntimeError(
+                f"configured context {settings.max_context_length} exceeds the model's "
+                f"effective context {self._effective_context_capacity(capability)}"
+            )
+        model_bytes = model_path.stat().st_size
+        draft_model_bytes = 0
+        if settings.llamacpp_draft_model:
+            draft_path = Path(settings.llamacpp_draft_model).expanduser()
+            if not draft_path.is_file():
+                raise RuntimeError(
+                    f"configured speculative-decoding draft model is missing: {draft_path}"
+                )
+            draft_model_bytes = draft_path.stat().st_size
+        estimate = estimate_runtime_memory(
+            model_bytes=model_bytes,
+            metadata=metadata,
+            context_tokens=settings.max_context_length,
+            parallel_sequences=settings.llamacpp_parallel,
+            batch_size=settings.llamacpp_batch_size,
+            ubatch_size=settings.llamacpp_ubatch_size,
+            cache_ram_bytes=settings.llamacpp_cache_ram_mib * 1024**2,
+            prompt_cache_enabled=settings.llamacpp_cache_prompt,
+            draft_model_bytes=draft_model_bytes,
+        )
+        estimate_bytes = estimate.estimated_bytes
+        if settings.model_memory_estimate_gb:
+            estimate_bytes = max(estimate_bytes, int(settings.model_memory_estimate_gb * 1024**3))
+        require_memory_capacity(estimate, estimate_bytes=estimate_bytes)
+
     async def start(self, model_id: str | None = None) -> None:
         if not settings.llamacpp_managed:
             return
@@ -738,7 +799,9 @@ class LlamaCppRuntime:
                     if not self._stopping:
                         await asyncio.sleep(settings.llamacpp_restart_delay_seconds)
 
-    async def _stop_owned_child(self, *, close_log: bool = True) -> None:
+    async def _stop_owned_child(
+        self, *, close_log: bool = True, timeout: float | None = None
+    ) -> None:
         process = self.process
         self.process = None
         if process and process.returncode is not None:
@@ -747,9 +810,8 @@ class LlamaCppRuntime:
             # start_new_session=True gives this supervisor a private process
             # group. Signal only that owned group so helper descendants cannot
             # outlive the llama-server child.
-            shutdown_deadline = (
-                asyncio.get_running_loop().time() + settings.shutdown_timeout_seconds
-            )
+            budget = settings.shutdown_timeout_seconds if timeout is None else max(0.1, timeout)
+            shutdown_deadline = asyncio.get_running_loop().time() + budget
             try:
                 os.killpg(process.pid, signal.SIGTERM)
             except ProcessLookupError:
@@ -788,7 +850,7 @@ class LlamaCppRuntime:
             self._log.close()
             self._log = None
 
-    async def stop(self) -> None:
+    async def stop(self, timeout: float | None = None) -> None:
         self._stopping = True
         async with self._lock:
             self.state = RuntimeState.STOPPING
@@ -796,7 +858,7 @@ class LlamaCppRuntime:
             if monitor and monitor is not asyncio.current_task():
                 monitor.cancel()
                 await asyncio.gather(monitor, return_exceptions=True)
-            await self._stop_owned_child()
+            await self._stop_owned_child(timeout=timeout)
             self.state = RuntimeState.STOPPED
 
     def status(self) -> dict[str, object]:
