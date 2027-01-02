@@ -23,6 +23,15 @@ providers:
     # circuit_failure_threshold: 3
     # circuit_recovery_seconds: 15
 
+  # Dedicated FINANCE engine (full deployment):
+  # Qwen3.5-4B Q4_K_M (~2.55GB weights). FINANCE requests route only here
+  # (no cross-model fallback).
+  finance:
+    type: llamacpp
+    base_url: http://llama-finance-server:8080
+    required: false
+    max_concurrency: 1
+
   # Dedicated local embedding engine (docker-compose.yml / lightweight profile).
   embed:
     type: llamacpp
@@ -190,6 +199,12 @@ models:
     # Capability enforcement is honored: declare what the upstream supports.
     capabilities: [chat, streaming, structured_output, tools, reasoning, vision, ocr, reranking]
 
+  qwen3.5-4b:
+    provider: finance
+    upstream_model: qwen3.5-4b
+    capabilities: [chat, streaming, structured_output, tools]
+    context_length: 32768
+
   qwen3-8b:
     provider: moe
     upstream_model: qwen3-8b
@@ -302,6 +317,10 @@ aliases:
   automation: local-chat
   coding: qwen3-coder-30b-a3b
   review: local-chat
+  # Semantic FINANCE profile target (Qwen3.5-4B only; no model fallback).
+  # Repoint this alias to another route later; consumers keep requesting
+  # the FINANCE profile.
+  finance: qwen3.5-4b
   big_coding: qwen3-coder-30b-a3b
   big_coding_ik: qwen3-coder-30b-a3b-ik
   frontier_local: qwen4-35b-a3b
@@ -328,6 +347,7 @@ workloads:
   complex_coding:       { role: remote,  policy: local_first }
   advanced_reasoning:   { role: remote,  policy: local_first }
   sensitive_private:    { role: smaller, policy: local_only }
+  finance:              { profile: finance, policy: local_first }
 
 # Local default embedding model (matches the bundled llama-embed-server).
 embedding_model: nomic-embed-text

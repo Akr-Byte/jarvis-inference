@@ -259,6 +259,7 @@ def _route_task_model(request: TaskRequest) -> str:
         role=request.model_role,
         workload=request.workload,
         policy=request.constraints.policy,
+        profile=request.profile,
     )
     # apply resolved policy back (workload default may have set it)
     if resolved_policy != request.constraints.policy:
@@ -1822,8 +1823,17 @@ class TaskManager:
 
 
 async def _chat_adapter(request: TaskRequest, job_id: str, tenant: str | None) -> dict[str, Any]:
+    from inference.profiles import apply_profile_guardrails
+    from inference.routing import resolve_profile_for_request
+
     payload = dict(request.input)
     payload["model"] = request.model or settings.default_model
+    profile = resolve_profile_for_request(
+        model=request.model, profile=request.profile, workload=request.workload
+    )
+    if profile is not None:
+        payload = apply_profile_guardrails(profile, payload)
+        payload["__jarvis_profile"] = profile.name
     payload.setdefault("stream", False)
     return await scheduler.chat(
         payload,
@@ -2278,6 +2288,8 @@ async def _batch_adapter(request: TaskRequest, job_id: str, tenant: str | None) 
                     update={
                         "kind": step["kind"],
                         "model": step.get("model") or None,
+                        "profile": step.get("profile") or request.profile,
+                        "workload": step.get("workload") or request.workload,
                         "input": _resolve_refs(step.get("input") or {}, results),
                         "constraints": request.constraints.model_copy(),
                     }

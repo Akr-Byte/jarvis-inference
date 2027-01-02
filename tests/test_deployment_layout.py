@@ -268,10 +268,31 @@ def test_two_chat_engine_topology_small_plus_coding() -> None:
     for target in providers["aliases"].values():
         assert target in providers["models"]
 
-    # Optional engines are profile-gated and additive (never started by default).
+    # Dedicated finance engine for the full deployment; no Gemma fallback.
+    finance = services["llama-finance-server"]
+    assert "profiles" not in finance or not finance.get("profiles")
+    assert finance["container_name"] == "jarvis-llama-finance-server"
+    assert any(port.startswith("127.0.0.1:8089:8080") for port in finance["ports"])
+    assert "LLAMA_ALIAS=qwen3.5-4b" in finance["environment"]
+    assert (
+        "LLAMA_MODEL=${FINANCE_MODEL:-/models/qwen3.5-4b/Qwen3.5-4B-Q4_K_M.gguf}"
+        in finance["environment"]
+    )
+    assert "LLAMACPP_REASONING=off" in finance["environment"]
+    assert "LLAMACPP_REASONING_FORMAT=none" in finance["environment"]
+    assert "LLAMACPP_PARALLEL=1" in finance["environment"]
+    assert _compose_default(finance["mem_limit"]) == "8g"
+    assert providers["providers"]["finance"]["required"] is False
+    assert providers["providers"]["finance"]["base_url"] == "http://llama-finance-server:8080"
+    assert providers["models"]["qwen3.5-4b"]["provider"] == "finance"
+    assert providers["models"]["qwen3.5-4b"]["upstream_model"] == "qwen3.5-4b"
+    assert "fallback" not in providers["models"]["qwen3.5-4b"]
+    assert providers["aliases"]["finance"] == "qwen3.5-4b"
     assert services["llama-coder-server"]["profiles"] == ["coder"]
     assert services["llama-qwen4-server"]["profiles"] == ["qwen4"]
     assert services["llama-ik-server"]["profiles"] == ["ik"]
+    deploy_full = (ROOT / "deploy-full.sh").read_text(encoding="utf-8")
+    assert "llama-finance-server" in deploy_full
 
     dockerfile = (ROOT / "modules" / "llama" / "Dockerfile").read_text(encoding="utf-8")
     # b13146+ is required for Qwen4 GGUFs (qwen4 tokenizer); b12671 fails load.

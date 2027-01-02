@@ -251,6 +251,9 @@ class Scheduler:
         )
 
     def _resolve_model(self, model: str) -> ResolvedRoute:
+        from inference.profiles import canonical_model_reference
+
+        model = canonical_model_reference(model)
         if self._registry is None:
             return self._legacy_route(model)
         route = self._registry.route(model)
@@ -1465,9 +1468,24 @@ class Scheduler:
         kind: str = "chat",
         record: bool = True,
     ) -> dict[str, Any]:
-        model = str(payload.get("model") or settings.default_model)
+        from inference.profiles import (
+            apply_profile_guardrails,
+            canonical_model_reference,
+            resolve_profile_for_request,
+        )
+
+        original_model = str(payload.get("model") or settings.default_model)
+        profile = resolve_profile_for_request(
+            model=original_model,
+            profile=payload.get("profile") if isinstance(payload.get("profile"), str) else None,
+        )
+        model = canonical_model_reference(original_model)
         model_manager.validate_chat(model)
         route = self._resolve_model(model)
+        if profile is not None:
+            payload = apply_profile_guardrails(profile, payload)
+            payload["__jarvis_profile"] = profile.name
+        payload = {key: value for key, value in payload.items() if key != "profile"}
         _enforce_request_capabilities(route, payload)
         request_id = request_id or self._new_request_id()
         attempted = {route.model}
@@ -1817,9 +1835,24 @@ class Scheduler:
         allow_fallback: bool = True,
     ) -> StreamLease:
         """Admit a stream before HTTP headers are committed by StreamingResponse."""
-        model = str(payload.get("model") or settings.default_model)
+        from inference.profiles import (
+            apply_profile_guardrails,
+            canonical_model_reference,
+            resolve_profile_for_request,
+        )
+
+        original_model = str(payload.get("model") or settings.default_model)
+        profile = resolve_profile_for_request(
+            model=original_model,
+            profile=payload.get("profile") if isinstance(payload.get("profile"), str) else None,
+        )
+        model = canonical_model_reference(original_model)
         model_manager.validate_chat(model)
         route = self._resolve_model(model)
+        if profile is not None:
+            payload = apply_profile_guardrails(profile, payload)
+            payload["__jarvis_profile"] = profile.name
+        payload = {key: value for key, value in payload.items() if key != "profile"}
         _require_capability(route, "streaming", "stream=true")
         _enforce_request_capabilities(route, payload)
         request_id = request_id or self._new_request_id()

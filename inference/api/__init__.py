@@ -51,6 +51,7 @@ for _route_module in (
     "ocr",
     "audio",
     "tasks",
+    "finance",
     "system_stats",
 ):
     _importlib.import_module(f"inference.api.{_route_module}")
